@@ -1898,10 +1898,22 @@ mod tests {
         };
         let (_, after, changes) = store.update(|d| d.patch_task(&t.id, &moved)).unwrap();
         assert_eq!(after.workspace_id.as_deref(), Some("ws-2"));
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].field, "workspace");
+        // A project belongs to its workspace: a move leaves it behind (spec §9.1).
+        assert_eq!(after.project, None);
+        let fields: Vec<&str> = changes.iter().map(|c| c.field).collect();
+        assert_eq!(fields, vec!["workspace", "project"]);
         assert_eq!(changes[0].before, json!("ws-1"));
         assert_eq!(changes[0].after, json!("ws-2"));
+        assert_eq!(changes[1].before, json!("Thesis"));
+        assert_eq!(changes[1].after, Value::Null);
+        // A move that names a project of the new workspace keeps it.
+        let into = TaskPatch {
+            workspace_id: Some(Some("ws-1".into())),
+            project: Some(Some("Thesis".into())),
+            ..TaskPatch::default()
+        };
+        let (_, back, _) = store.update(|d| d.patch_task(&t.id, &into)).unwrap();
+        assert_eq!(back.project.as_deref(), Some("Thesis"));
 
         let both = TaskPatch {
             workspace_id: Some(Some("ws-3".into())),
@@ -1916,9 +1928,9 @@ mod tests {
         let (_, cleared, changes) = store.update(|d| d.patch_task(&t.id, &clear)).unwrap();
         assert_eq!(cleared.workspace_id, None);
         assert_eq!(cleared.description, "Section 3", "the notes are untouched");
-        assert_eq!(cleared.project.as_deref(), Some("Thesis"));
+        assert_eq!(cleared.project, None, "out of its workspace, out of its project");
         let fields: Vec<&str> = changes.iter().map(|c| c.field).collect();
-        assert_eq!(fields, vec!["workspace"]);
+        assert_eq!(fields, vec!["workspace", "project"]);
         assert_eq!(
             store.load().unwrap().task(&t.id).unwrap().workspace_id,
             None

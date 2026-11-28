@@ -486,7 +486,7 @@ impl HostTool for CreateTaskTool {
             .map_err(|e| tool_error(tool, e))?;
         self.host
             .effects
-            .calendar_changed(CalendarChange::TaskSaved(task.clone()));
+            .calendar_changed(CalendarChange::TaskSaved(Box::new(task.clone())));
         reveal_task(ctx, &task);
         let due_text = task
             .due_date
@@ -917,7 +917,7 @@ fn save_task_patch(
         });
     }
     host.effects
-        .calendar_changed(CalendarChange::TaskSaved(after.clone()));
+        .calendar_changed(CalendarChange::TaskSaved(Box::new(after.clone())));
     Ok(ToolOutput {
         text_for_model: format!(
             "Updated task \"{}\" (id {}): {}.",

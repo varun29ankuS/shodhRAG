@@ -55,7 +55,7 @@ pub fn detach_workspace_tasks(app: &AppHandle, workspace_id: &str) -> Result<usi
     }
     let count = detached.len();
     for task in detached {
-        report(app, CalendarChange::TaskSaved(task));
+        report(app, CalendarChange::TaskSaved(Box::new(task)));
     }
     if count > 0 {
         tracing::info!(workspace_id = %workspace_id, tasks = count, "Tasks of a deleted workspace kept without it");
@@ -213,7 +213,7 @@ pub async fn create_task(
             })
         })
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(task.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(task.clone())));
     tracing::info!(task_id = %task.id, "Created task");
     Ok(task)
 }
@@ -260,7 +260,7 @@ pub async fn update_task(
     let (_, updated, _) = store(&app)?
         .update(|d| d.patch_task(&id, &patch))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(updated.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     tracing::info!(task_id = %updated.id, "Updated task");
     Ok(updated)
 }
@@ -286,7 +286,7 @@ pub async fn add_subtask(
     let updated = store(&app)?
         .update(|d| d.add_subtask(&task_id, &title))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(updated.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     Ok(updated)
 }
 
@@ -299,7 +299,7 @@ pub async fn toggle_subtask(
     let updated = store(&app)?
         .update(|d| d.toggle_subtask(&task_id, &subtask_id))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(updated.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     Ok(updated)
 }
 
@@ -313,7 +313,7 @@ pub async fn rename_subtask(
     let updated = store(&app)?
         .update(|d| d.rename_subtask(&task_id, &subtask_id, &title))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(updated.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     Ok(updated)
 }
 
@@ -326,7 +326,7 @@ pub async fn delete_subtask(
     let updated = store(&app)?
         .update(|d| d.delete_subtask(&task_id, &subtask_id))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(updated.clone()));
+    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     Ok(updated)
 }
 

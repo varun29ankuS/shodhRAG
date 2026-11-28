@@ -700,11 +700,6 @@ impl Repeats {
         self.core.engine.tick(&self.handler).await
     }
 
-    /// When the next tick should be.
-    pub fn next_wake(&self) -> EngineResult<Option<DateTime<Utc>>> {
-        self.core.engine.next_wake(JobKind::TaskRepeat)
-    }
-
     /// The launch: finishes what a crash left half done (a completed latest copy with no
     /// next copy), re-posts every open question, and runs the first tick. Returns the
     /// alerts of questions about times missed while Shodh was closed, for the one launch
@@ -1141,7 +1136,7 @@ impl Repeats {
                     .await
                     .map_err(|e| e.to_string())?;
                 self.core.sink.calendar_changed(&done).await;
-                self.calendar_changed(&CalendarChange::TaskSaved(done))
+                self.calendar_changed(&CalendarChange::TaskSaved(Box::new(done)))
                     .await;
             }
         }
@@ -1474,7 +1469,7 @@ mod tests {
             };
             let (_, done, _) = self.calendar.update(|d| d.patch_task(id, &patch)).unwrap();
             self.repeats
-                .calendar_changed(&CalendarChange::TaskSaved(done.clone()))
+                .calendar_changed(&CalendarChange::TaskSaved(Box::new(done.clone())))
                 .await;
             done
         }
@@ -1568,7 +1563,7 @@ mod tests {
         let done = e.complete(&task.id).await;
         // The phone's update of the same task arrives after the copy was made.
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(done))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(done)))
             .await;
         assert_eq!(e.tasks().len(), 2);
         assert_eq!(e.runs().len(), 2, "exactly one new history row");
@@ -1577,7 +1572,7 @@ mod tests {
         // asks nothing either.
         let job = e.job();
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(e.task(&task.id)))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(e.task(&task.id))))
             .await;
         assert_eq!(e.job().subject, job.subject);
         assert_eq!(e.runs().len(), 2);
@@ -1877,7 +1872,7 @@ mod tests {
         };
         let older = rename(&task.id, "Old name");
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(older))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(older)))
             .await;
         assert_eq!(
             Snapshot::from_job(&e.job()).unwrap().title,
@@ -1885,7 +1880,7 @@ mod tests {
         );
         let newer = rename(&latest, "Submit hours");
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(newer))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(newer)))
             .await;
         let snapshot = Snapshot::from_job(&e.job()).unwrap();
         assert_eq!(snapshot.title, "Submit hours");
@@ -1954,7 +1949,7 @@ mod tests {
             .unwrap();
         for task in detached {
             e.repeats
-                .calendar_changed(&CalendarChange::TaskSaved(task))
+                .calendar_changed(&CalendarChange::TaskSaved(Box::new(task)))
                 .await;
         }
         assert_eq!(Snapshot::from_job(&e.job()).unwrap().workspace_id, None);
@@ -2173,7 +2168,7 @@ mod tests {
             .update(|d| d.patch_task(&job.subject, &patch))
             .unwrap();
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(moved))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(moved)))
             .await;
         assert_eq!(
             e.job().schedule,

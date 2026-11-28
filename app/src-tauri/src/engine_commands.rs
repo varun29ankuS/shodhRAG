@@ -892,7 +892,7 @@ struct TauriSink {
 impl RepeatSink for TauriSink {
     async fn calendar_changed(&self, task: &TodoItem) {
         TauriEffects::new(self.app.clone())
-            .calendar_changed(CalendarChange::TaskSaved(task.clone()));
+            .calendar_changed(CalendarChange::TaskSaved(Box::new(task.clone())));
     }
 
     async fn post(&self, item: NewInboxItem) {

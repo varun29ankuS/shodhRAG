@@ -59,11 +59,12 @@ export function statusSummary({
 }: {
   model: string | null;
   usage: { inputTokens: number; outputTokens: number; costUsd: number } | null;
-  elapsedMs: number;
+  /** How long the run took; null when that is not known (an answer the app closed during). */
+  elapsedMs: number | null;
 }): StatusSummary {
   const name = model ? friendlyModel(model) : '';
   const cost = usage ? formatCost(usage.costUsd) : null;
-  const line = [name, cost, formatMs(elapsedMs)].filter(Boolean).join(' · ');
+  const line = [name, cost, elapsedMs === null ? null : formatMs(elapsedMs)].filter(Boolean).join(' · ');
   const tip = [
     model ? model.trim() : '',
     usage ? `↑ ${formatTokens(usage.inputTokens)} in · ↓ ${formatTokens(usage.outputTokens)} out` : '',

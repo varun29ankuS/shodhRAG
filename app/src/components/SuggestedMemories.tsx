@@ -51,25 +51,22 @@ const MODES: { id: LearnMode; label: string; description: string }[] = [
   {
     id: 'off',
     label: 'Off',
-    description: 'Nothing is learned from conversations. What you ask Shodh to remember (“Remember that …”) is still saved.',
+    description: 'Learns nothing from chats; “Remember that …” still saves.',
   },
   {
     id: 'ask',
     label: 'Ask',
-    description:
-      'Shodh suggests memories from what you say; they are saved only when you accept. What you ask Shodh to remember is saved at once.',
+    description: 'Suggests memories; each is saved only when you accept.',
   },
   {
     id: 'auto',
     label: 'Automatic',
-    description:
-      'Confident, non-sensitive memories are saved and listed under “Recently learned”, where you can undo them. Anything sensitive or uncertain still asks.',
+    description: 'Saves confident, non-sensitive memories; anything else asks.',
   },
 ];
 
 /** Shown under every mode: no memory is saved out of sight. */
-const SAVED_IN_CHAT =
-  'Every memory Shodh saves from a conversation is shown in that chat, under the message it came from, with Undo. New memories Shodh finds when it reviews your memories wait for you; in Automatic mode, archiving faded memories and linking related ones apply on their own and can be undone here.';
+const SAVED_IN_CHAT = 'Each saved memory shows in its chat, with Undo.';
 
 interface LearningControlsProps {
   prefs: MemoryPrefs;

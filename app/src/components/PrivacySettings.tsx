@@ -9,6 +9,7 @@ import type { Policy } from '../lib/appSettings';
 import { checkForUpdate, getUpdateStatus, setUpdateChecks } from '../lib/updates';
 import type { UpdateStatus } from '../lib/updates';
 import { tr } from '../i18n/tr';
+import { InfoPopover } from './ui/InfoPopover';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-surface';
@@ -254,8 +255,11 @@ function CodeModeSettings() {
       {confirming && (
         <div role="group" aria-labelledby={explainId} className="flex flex-col gap-2 p-3 rounded-xl border border-shodh-border bg-shodh-raised">
           <p id={explainId} className="m-0 text-small font-semibold text-shodh-text">{tr('settings.privacySettings.turnOnCodeMode')}</p>
-          <p className="m-0 text-small text-shodh-text-secondary">
-            {tr('settings.privacySettings.inCodeModeTheAssistant')}
+          <p className="m-0 flex items-center gap-1 text-small text-shodh-text-secondary">
+            {tr('settings.privacySettings.codeModeEditsAndRuns')}
+            <InfoPopover label={tr('settings.privacySettings.aboutCodeMode')} title={tr('settings.privacySettings.aboutCodeMode')}>
+              {tr('settings.privacySettings.inCodeModeTheAssistant')}
+            </InfoPopover>
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className={BUTTON} onClick={() => void save(true)} disabled={saving}>

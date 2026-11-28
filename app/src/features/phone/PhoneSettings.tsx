@@ -8,6 +8,7 @@ import { Callout, DANGER_BUTTON, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON, S
 import { errorText, type PairedPhone, type PairingCode, PHONE_DEVICES_CHANGED, whenSeen } from './phoneModel';
 import StayAvailable from './StayAvailable';
 import { tr } from '../../i18n/tr';
+import { InfoPopover } from '../../components/ui/InfoPopover';
 
 /**
  * Settings → Phone: pair a phone with a QR code (it works once, for five minutes), and
@@ -93,8 +94,11 @@ export default function PhoneSettings() {
         <div className="min-w-0 flex-1 flex flex-col gap-3">
           <div>
             <p className="m-0 text-body font-semibold text-shodh-text">{tr('settings.phoneSettings.scanWithShodhOnYour')}</p>
-            <p className="m-0 mt-0.5 text-small text-shodh-text-secondary max-w-[56ch]">
-              {tr('settings.phoneSettings.openShodhOnYourAndroid')}
+            <p className="m-0 mt-0.5 flex items-center gap-1 text-small text-shodh-text-secondary">
+              {tr('settings.phoneSettings.openShodhOnYourPhone')}
+              <InfoPopover label={tr('settings.phoneSettings.aboutPairing')} title={tr('settings.phoneSettings.aboutPairing')}>
+                {tr('settings.phoneSettings.openShodhOnYourAndroid')}
+              </InfoPopover>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

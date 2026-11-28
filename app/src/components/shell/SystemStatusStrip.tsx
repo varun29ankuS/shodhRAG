@@ -39,6 +39,7 @@ import {
 } from '../../features/status/systemStatus';
 import type { SwitchAction, SystemStatus, Tone } from '../../features/status/systemStatus';
 import { tr } from '../../i18n/tr';
+import { InfoPopover } from '../ui/InfoPopover';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-sidebar';
@@ -389,8 +390,11 @@ function SystemStatusPanel({
             </label>
           )}
           {status?.searchInstalled && IS_WINDOWS && (
-            <p className="m-0 text-caption text-shodh-text-muted">
-              {tr('shell.systemStatusStrip.onWindowsThisUsesMicrosoft')}
+            <p className="m-0 flex items-center gap-1 text-caption text-shodh-text-muted">
+              {tr('shell.systemStatusStrip.directMlMaySendUsage')}
+              <InfoPopover label={tr('shell.systemStatusStrip.aboutDirectMl')} title={tr('shell.systemStatusStrip.aboutDirectMl')}>
+                {tr('shell.systemStatusStrip.onWindowsThisUsesMicrosoft')}
+              </InfoPopover>
             </p>
           )}
         </PartRow>

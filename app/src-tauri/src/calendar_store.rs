@@ -1928,7 +1928,10 @@ mod tests {
         let (_, cleared, changes) = store.update(|d| d.patch_task(&t.id, &clear)).unwrap();
         assert_eq!(cleared.workspace_id, None);
         assert_eq!(cleared.description, "Section 3", "the notes are untouched");
-        assert_eq!(cleared.project, None, "out of its workspace, out of its project");
+        assert_eq!(
+            cleared.project, None,
+            "out of its workspace, out of its project"
+        );
         let fields: Vec<&str> = changes.iter().map(|c| c.field).collect();
         assert_eq!(fields, vec!["workspace", "project"]);
         assert_eq!(

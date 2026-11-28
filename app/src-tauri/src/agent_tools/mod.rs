@@ -103,10 +103,11 @@ pub const AGENT_CANNOT_DO: &[&str] = &[
 /// A calendar record that was saved or removed.
 #[derive(Debug, Clone)]
 pub enum CalendarChange {
-    /// Boxed: a task is far larger than the other changes.
+    /// Boxed, as is an event: a record is far larger than an id, and the change is moved
+    /// about by value.
     TaskSaved(Box<TodoItem>),
     TaskRemoved(String),
-    EventSaved(CalendarEvent),
+    EventSaved(Box<CalendarEvent>),
     EventRemoved(String),
 }
 

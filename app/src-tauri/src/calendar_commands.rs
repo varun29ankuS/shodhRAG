@@ -366,7 +366,7 @@ pub async fn create_event(
             })
         })
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::EventSaved(event.clone()));
+    report(&app, CalendarChange::EventSaved(Box::new(event.clone())));
     tracing::info!(event_id = %event.id, "Created event");
     Ok(event)
 }
@@ -401,7 +401,7 @@ pub async fn update_event(
     let (_, updated, _) = store(&app)?
         .update(|d| d.patch_event(&id, &patch))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::EventSaved(updated.clone()));
+    report(&app, CalendarChange::EventSaved(Box::new(updated.clone())));
     tracing::info!(event_id = %updated.id, "Updated event");
     Ok(updated)
 }

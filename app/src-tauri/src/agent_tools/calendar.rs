@@ -598,7 +598,7 @@ impl HostTool for CreateEventTool {
             .map_err(|e| tool_error(tool, e))?;
         self.host
             .effects
-            .calendar_changed(CalendarChange::EventSaved(event.clone()));
+            .calendar_changed(CalendarChange::EventSaved(Box::new(event.clone())));
         reveal_event(ctx, &event);
         Ok(ToolOutput {
             text_for_model: format!(
@@ -1325,7 +1325,7 @@ impl HostTool for UpdateEventTool {
         if !changes.is_empty() {
             self.host
                 .effects
-                .calendar_changed(CalendarChange::EventSaved(after.clone()));
+                .calendar_changed(CalendarChange::EventSaved(Box::new(after.clone())));
         }
         Ok(ToolOutput {
             text_for_model: if changes.is_empty() {

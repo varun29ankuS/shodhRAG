@@ -869,15 +869,16 @@ const MIGRATIONS: &[(i64, &str)] = &[
         // issue key (`THE-12`). Statuses keep the words the phone reads (`pending` is Todo,
         // `completed` is Done). Labels are shared and coloured; a task's labels keep their
         // order. Every change of a task is recorded with who made it (`task_change`).
-        "CREATE TABLE task_issue_key (
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS task_issue_key (
             workspace_id TEXT PRIMARY KEY,
             issue_key TEXT NOT NULL UNIQUE
         );
-        CREATE TABLE issue_counter (
+        CREATE TABLE IF NOT EXISTS issue_counter (
             issue_key TEXT PRIMARY KEY,
             next INTEGER NOT NULL CHECK (next >= 1)
         );
-        CREATE TABLE task_project (
+        CREATE TABLE IF NOT EXISTS task_project (
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -895,7 +896,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             updated_at TEXT NOT NULL,
             UNIQUE (workspace_id, name)
         );
-        CREATE TABLE task (
+        CREATE TABLE IF NOT EXISTS task (
             id TEXT PRIMARY KEY,
             issue_key TEXT NOT NULL,
             number INTEGER NOT NULL CHECK (number >= 1),
@@ -925,21 +926,21 @@ const MIGRATIONS: &[(i64, &str)] = &[
             completed_at TEXT NULL,
             UNIQUE (issue_key, number)
         );
-        CREATE INDEX task_workspace ON task (workspace_id, project_id);
-        CREATE INDEX task_parent ON task (parent_id);
-        CREATE TABLE task_label_def (
+        CREATE INDEX IF NOT EXISTS task_workspace ON task (workspace_id, project_id);
+        CREATE INDEX IF NOT EXISTS task_parent ON task (parent_id);
+        CREATE TABLE IF NOT EXISTS task_label_def (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             color TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
-        CREATE TABLE task_label (
+        CREATE TABLE IF NOT EXISTS task_label (
             task_id TEXT NOT NULL,
             label_id TEXT NOT NULL,
             position INTEGER NOT NULL,
             PRIMARY KEY (task_id, label_id)
         );
-        CREATE TABLE task_link (
+        CREATE TABLE IF NOT EXISTS task_link (
             task_id TEXT NOT NULL,
             kind TEXT NOT NULL CHECK (kind IN ('blocks', 'relates', 'duplicate_of', 'person',
                 'document', 'decision', 'workspace', 'conversation')),
@@ -948,7 +949,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             created_by TEXT NOT NULL,
             PRIMARY KEY (task_id, kind, target)
         );
-        CREATE TABLE task_change (
+        CREATE TABLE IF NOT EXISTS task_change (
             id INTEGER PRIMARY KEY,
             task_id TEXT NOT NULL,
             at TEXT NOT NULL,
@@ -960,7 +961,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
             after_json TEXT NULL,
             reason TEXT NULL
         );
-        CREATE INDEX task_change_task ON task_change (task_id, id);",
+        CREATE INDEX IF NOT EXISTS task_change_task ON task_change (task_id, id);",
     ),
 ];
 

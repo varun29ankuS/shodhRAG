@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { Briefcase, Check, CircleDot, Clock, Flag } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { MENU_ITEM, POPOVER, usePopover } from '../../hooks/usePopover';
-import { dateInputValue, dueLabel, formatMoment, fromLocalDate, isOverdue, rescheduleTo } from './dueDate';
+import { dateInputValue, dueInDays, dueLabel, isOverdue, rescheduleTo } from './dueDate';
+
+export { dueInDays } from './dueDate';
 import { FOCUS_RING } from './fields';
 import { workspaceName } from './board';
 import { PRIORITIES, PRIORITY_LABELS, STATUS_LABELS, STATUSES } from './types';
@@ -266,12 +268,6 @@ export function WorkspaceMenu({
   );
 }
 
-/** A stored due value moved to `days` from today, keeping its time if it has one. */
-export function dueInDays(current: string | null | undefined, days: number, now: Date = new Date()): string {
-  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
-  const key = formatMoment(fromLocalDate(target, 'date'));
-  return (current && rescheduleTo(current, key)) || key;
-}
 
 /** Quick due-date popover: Today, Tomorrow, Next week, or a picked date. */
 export function DueMenu({

@@ -47,11 +47,9 @@ const LISTS: Record<string, RegExp[]> = {
     /keep: \[activeIndex\],/,
     /void revealRow\(index\)\.then\(row => \{/,
   ],
-  'components/CalendarTodoPanel.tsx': [
-    /keep: \[\s*filteredTasks\.findIndex\(t => t\.id === tabStopId\),/,
-    // The assistant's task is drawn before its highlight looks for it.
-    /setRowRequest\(prev => \(\{ id: task\.id, focus: false,/,
-    /void revealRow\(index, rowRequest\.focus \? 'auto' : 'center'\)/,
+  'features/issues/IssueList.tsx': [
+    /keep: \[tabStop, indexOf\(props\.editingId\)\]/,
+    /void revealRow\(at, rowRequest\.focus \? 'auto' : 'center'\)/,
   ],
   'features/inbox/InboxButton.tsx': [
     /keep: \[selected\[tab\]\],/,
@@ -80,6 +78,8 @@ test('the long lists (Library, Tasks, Inbox, Artifacts) draw a window of rows', 
     assert.doesNotMatch(text, /MAX_ROWS\b/, file);
     for (const rule of rules) assert.match(text, rule, `${file}: ${rule}`);
   }
+  // The issue the assistant changed is drawn before its highlight looks for it.
+  assert.match(withoutComments(source('features/issues/IssuesView.tsx')), /setRowRequest\(prev => \(\{ id, focus: false,/);
   // Activity's event table has its own window (fixed-height rows, one expanded).
   assert.match(source('features/audit/AuditTable.tsx'), /Windowed event table/);
 });

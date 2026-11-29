@@ -227,7 +227,7 @@ function WorkspaceField({ task }: { task: TodoItem }) {
  * Opens the task in the focus pop-out with a side discussion about it. The
  * discussion belongs to the conversation open in Ask and is saved with it.
  */
-function AskAboutTask({ task }: { task: TodoItem }) {
+export function AskAboutTask({ task }: { task: TodoItem }) {
   const focus = useFocus();
   const { activeConversationId, activeConversation } = useChatSession();
   if (!focus || !activeConversationId) return null;

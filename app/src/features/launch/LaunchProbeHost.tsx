@@ -15,6 +15,9 @@
  * - `measure`: the tour's check of the view now shown: every text on it that does not fit
  *   its box (`textFit.ts`), and how many chat rows the sidebar shows whole (`chatRoom.ts`),
  *   reported with `launch_probe_text_fit`.
+ * - the issue scenes (`ISSUE_SCENES`): Tasks' issue views on the sample issues, moved there by
+ *   the views' own requests (`features/issues/location.ts`), the status popover opened by its
+ *   key on a focused row, and the palette by its shortcut.
  *
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
@@ -39,6 +42,13 @@ import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { openInTasks } from '../tasks/openInTasks';
+import { requestIssues } from '../issues/location';
+import type { IssuesRequest } from '../issues/location';
+import { ISSUE_KEY_FIELD } from '../issues/IssueKeyField';
+import { PROPERTY_POPOVER } from '../issues/PropertyPopover';
+import { listProjects } from '../tasks/historyApi';
+import { useWorkspaces } from '../workspaces/WorkspaceContext';
+import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
@@ -48,6 +58,33 @@ const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
+
+/** The issue scenes (`launch_probe::ISSUE_SCENES`): Tasks' issue views, the sidebar shown. */
+const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
+
+/** The issue page scene's issue (`launch_probe::SAMPLE_ISSUE_ID`), its workspace and the project page's project. */
+const SAMPLE_ISSUE = 'launch-probe-issue-01';
+const ISSUE_WORKSPACE = 'ws-launch-probe-code';
+const SAMPLE_PROJECT = 'Baselines';
+
+/** The command palette's search field (`components/CommandPalette.tsx`). */
+const PALETTE_INPUT = '[role="dialog"][aria-label="Search and commands"] input';
+
+/** Where each issue scene's views go: a place, a layout, a grouping, filters, an issue. */
+function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
+  const mine = { kind: 'view', view: 'my', workspaceId: null } as const;
+  const workspace = { kind: 'view', view: 'all', workspaceId: ISSUE_WORKSPACE } as const;
+  switch (view) {
+    case 'issues-my': return { place: mine, layout: 'list', grouping: 'priority', filters: { status: ['pending', 'in_progress'] } };
+    case 'issues-board': return { place: workspace, layout: 'board', grouping: 'status', filters: {} };
+    case 'issue-page': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SAMPLE_ISSUE };
+    case 'projects-list': return { place: { kind: 'projects', workspaceId: null }, layout: 'list' };
+    case 'issue-status-popover':
+    case 'issues-palette': return { place: mine, layout: 'list', grouping: 'status', filters: {} };
+    case 'issues-shodh-empty': return { place: { kind: 'view', view: 'shodh', workspaceId: null }, layout: 'list', filters: {} };
+    default: return null;
+  }
+}
 
 /** How long the window waits for a scene's conversation to be open before setting its run. */
 const SCENE_OPEN_TRIES = 30;
@@ -105,6 +142,9 @@ export function LaunchProbeHost(): null {
   const session = useChatSession();
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const workspaces = useWorkspaces();
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
   // What a scene changed, given back to the view after it: the chat open and the sidebar.
   const beforeSceneRef = useRef<{ conversationId: string | null; collapsed: boolean } | null>(null);
 
@@ -152,6 +192,52 @@ export function LaunchProbeHost(): null {
   };
   const whenShownRef = useRef(whenShown);
   whenShownRef.current = whenShown;
+
+  /**
+   * An issue scene: the palette left open by the scene before is closed, then the issue views
+   * are moved where the scene is (or the workspace's settings opened at its issue key), and
+   * the status popover or the palette opened as their keys open them.
+   */
+  const showIssueScene = async (view: string) => {
+    document.querySelector<HTMLInputElement>(PALETTE_INPUT)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.querySelector<HTMLElement>(`[data-testid="${PROPERTY_POPOVER}"]`)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    if (view === 'workspace-issue-key') {
+      workspacesRef.current.openWorkspace(ISSUE_WORKSPACE, 'overview');
+      void whenShown(`[data-testid="${ISSUE_KEY_FIELD}"]`, field => field.scrollIntoView({ block: 'center' }));
+      return;
+    }
+    let request = issueRequest(view);
+    if (view === 'project-page') {
+      const project = (await listProjects(ISSUE_WORKSPACE)).find(p => p.name === SAMPLE_PROJECT);
+      if (!project) {
+        console.error('Launch probe: the sample project is missing');
+        return;
+      }
+      request = { place: { kind: 'project', projectId: project.id }, layout: 'list', grouping: 'status', filters: {} };
+    }
+    if (!request) return;
+    requestIssues(request);
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'tasks' }));
+    if (view === 'issue-status-popover') {
+      void whenShown('[data-issue-row]', row => {
+        row.focus();
+        row.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true }));
+      });
+    } else if (view === 'issues-palette') {
+      void whenShown('[data-issue-row]', row => {
+        row.focus();
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', ctrlKey: !IS_MAC_PLATFORM, metaKey: IS_MAC_PLATFORM, bubbles: true }));
+        void whenShown(PALETTE_INPUT, input => {
+          // Typed as a person types it: the field's own setter, then its input event.
+          const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          setValue?.call(input, 'Set');
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      });
+    }
+  };
+  const showIssueSceneRef = useRef(showIssueScene);
+  showIssueSceneRef.current = showIssueScene;
 
   useEffect(() => {
     let disposed = false;
@@ -205,6 +291,19 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         openInTasks({ taskId: SAMPLE_TASK });
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && ISSUE_SCENES.has(payload.view)) {
+        // Tasks' issue views, as their keys, requests and palette move them.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        void showIssueSceneRef.current(payload.view);
       } else if (payload.kind === 'show' && payload.view === 'settings-background') {
         // Settings at its Background part, as the section's menu opens it.
         reviewRef.current?.close();

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CalendarDays, List } from 'lucide-react';
-import CalendarTodoPanel from '../../components/CalendarTodoPanel';
+import { CalendarDays, Columns3, List } from 'lucide-react';
+import IssuesView from '../issues/IssuesView';
+import { peekIssuesRequest, subscribeIssuesRequest } from '../issues/location';
 import { cn } from '../../lib/utils';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { StaleNotice } from '../../components/ui/StaleNotice';
@@ -11,7 +12,7 @@ import TaskDetailSheet from './TaskDetailSheet';
 import EventDetailSheet from './EventDetailSheet';
 import { PageFrame } from '../../components/shell/PageFrame';
 
-export type TasksMode = 'list' | 'calendar';
+export type TasksMode = 'list' | 'board' | 'calendar';
 
 const STORAGE_KEY = 'shodh.tasksMode';
 
@@ -20,7 +21,8 @@ const FOCUS_RING =
 
 function readMode(): TasksMode {
   try {
-    return window.localStorage.getItem(STORAGE_KEY) === 'calendar' ? 'calendar' : 'list';
+    const stored = window.localStorage.getItem(STORAGE_KEY);
+    return stored === 'calendar' || stored === 'board' ? stored : 'list';
   } catch {
     return 'list';
   }
@@ -42,31 +44,34 @@ let appliedNavSeq = 0;
 
 const MODES: { id: TasksMode; label: string; icon: React.ElementType }[] = [
   { id: 'list', label: 'List', icon: List },
+  { id: 'board', label: 'Board', icon: Columns3 },
   { id: 'calendar', label: 'Calendar', icon: CalendarDays },
 ];
 
-/** Detail sheets for whichever task or event the store has open. */
-function DetailSheets() {
+/**
+ * Detail sheets for whichever task or event the store has open. In the List and Board an
+ * open task is its issue page beside the list (decision 3), so its sheet is the Calendar's.
+ */
+function DetailSheets({ mode }: { mode: TasksMode }) {
   const { detailTask, detailEvent, closeDetail } = useTasksStore();
   return (
     <>
-      <TaskDetailSheet task={detailTask} onClose={closeDetail} />
+      <TaskDetailSheet task={mode === 'calendar' ? detailTask : null} onClose={closeDetail} />
       <EventDetailSheet event={detailEvent} onClose={closeDetail} />
     </>
   );
 }
 
 /**
- * Tasks: list first (the task panel), with a calendar view of the same
- * tasks and events. The choice is remembered per viewer. Both layouts share
- * one store, mounted above the layout switch so edits in flight and pending
- * undo windows survive switching.
+ * Tasks: issues and projects in a List or a Board (`features/issues`), with a calendar of
+ * the same tasks and events. The choice is remembered per viewer. Every layout shares one
+ * store, mounted above the layout switch so edits in flight and pending undo windows
+ * survive switching.
  */
 export default function TasksView() {
   return (
     <TasksStoreProvider>
       <TasksLayouts />
-      <DetailSheets />
     </TasksStoreProvider>
   );
 }
@@ -77,15 +82,26 @@ function TasksLayouts() {
   const { tasks, events, error, refresh } = useTasksStore();
   // Each layout shows its own error when it has nothing to show; over a list
   // kept from an earlier read, a failed refresh is said here (lib/freshness).
-  const shown = mode === 'list' ? tasks.length > 0 : tasks.length > 0 || events.length > 0;
+  const shown = mode === 'calendar' ? tasks.length > 0 || events.length > 0 : tasks.length > 0;
   const stale = freshness(shown, error) === 'stale';
 
   // The agent opened a specific task: show the list, where it is focused.
   useEffect(() => {
     if (!navigation || navigation.seq <= appliedNavSeq) return;
     appliedNavSeq = navigation.seq;
-    if (navigation.view === 'tasks' && navigation.focus) setMode('list');
+    if (navigation.view === 'tasks' && navigation.focus) setMode(m => (m === 'calendar' ? 'list' : m));
   }, [navigation]);
+
+  // A request for the issue views (the launch tour, a link) shows the List or Board it
+  // names, so the views are mounted to take it even from the Calendar.
+  useEffect(() => {
+    const follow = () => {
+      const layout = peekIssuesRequest()?.layout;
+      if (layout) setMode(layout);
+    };
+    follow();
+    return subscribeIssuesRequest(follow);
+  }, []);
 
   const choose = (next: TasksMode) => {
     setMode(next);
@@ -142,9 +158,10 @@ function TasksLayouts() {
       }
     >
       {stale && <StaleNotice error={error} onRetry={() => void refresh()} className="mx-8 mb-3 shrink-0" />}
-      <div key={mode} className="shell-view-enter flex-1 min-h-0">
-        {mode === 'list' ? <CalendarTodoPanel /> : <TasksCalendar />}
+      <div key={mode === 'calendar' ? 'calendar' : 'issues'} className="shell-view-enter flex-1 min-h-0">
+        {mode === 'calendar' ? <TasksCalendar /> : <IssuesView layout={mode} onLayout={choose} />}
       </div>
+      <DetailSheets mode={mode} />
     </PageFrame>
   );
 }

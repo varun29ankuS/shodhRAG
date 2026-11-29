@@ -331,12 +331,13 @@ pub fn check_reminder(value: &str) -> CalendarResult<String> {
 /// The optional fields of a task an update may clear. Absent from an
 /// update means "keep"; naming a field in `clear` is the only way to empty
 /// it, so a client that omits a value can never erase it by accident.
-pub const TASK_CLEARABLE: [&str; 5] = [
+pub const TASK_CLEARABLE: [&str; 6] = [
     "due_date",
     "project",
     "description",
     "reminder",
     "workspace_id",
+    "parent_id",
 ];
 
 /// The optional fields of an event an update may clear.
@@ -650,6 +651,7 @@ impl TaskPatch {
                 "project" => clear_slot(&mut self.project, name)?,
                 "reminder" => clear_slot(&mut self.reminder, name)?,
                 "workspace_id" => clear_slot(&mut self.workspace_id, name)?,
+                "parent_id" => clear_slot(&mut self.parent_id, name)?,
                 _ => clear_text(&mut self.description, name)?,
             }
         }

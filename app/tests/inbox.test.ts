@@ -181,7 +181,7 @@ const read = (path: string) => readFileSync(new URL(`../src/${path}`, import.met
 test('reversible removals no longer ask first; they offer Undo', () => {
   const converted: Record<string, RegExp> = {
     'hooks/useConversations.ts': /removeWithUndo\(/,
-    'components/CalendarTodoPanel.tsx': /onRequestDelete=\{\(\) => doDelete\(task\)\}/,
+    'features/issues/IssuePage.tsx': /onClick=\{\(\) => deleteTask\(issue\.id\)\}/,
     'features/workspaces/SourcesTab.tsx': /removeWithUndo\(/,
     'components/SuggestedMemories.tsx': /removeWithUndo\(/,
     'features/research/SnippetCard.tsx': /removeWithUndo\(/,

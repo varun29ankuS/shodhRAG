@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowRight, FileText, Layers, MessageCircle, MessageSquarePlus, Search } from 'lucide-react';
+import { ArrowRight, FileText, Layers, ListTodo, MessageCircle, MessageSquarePlus, Search, SquareCheck } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ENTER_TRANSITION, EXIT_TRANSITION } from '../lib/motion';
 import { filterEntries, groupBySection } from '../lib/paletteFilter';
@@ -10,6 +10,7 @@ import type { ViewTab } from '../lib/viewTabs';
 import { relativeTime } from '../utils/time';
 import { NAV_ICONS } from './shell/Sidebar';
 import { FOCUS_UNDERLINE } from '../lib/focusStyles';
+import type { IssuePalette } from '../features/issues/paletteBridge';
 
 /** A primary action offered by the shell (new chat, add folder, …). */
 export interface PaletteAction {
@@ -55,10 +56,12 @@ interface CommandPaletteProps {
   workspaces: PaletteWorkspace[];
   onOpenWorkspace: (id: string) => void;
   onNewChatInWorkspace: (id: string) => void;
+  /** The issue views' commands and issues, while Tasks shows them. */
+  issues?: IssuePalette;
 }
 
-type Section = 'Actions' | 'Go to' | 'Workspaces' | 'Chats' | 'Library';
-const SECTION_ORDER: readonly Section[] = ['Actions', 'Go to', 'Workspaces', 'Chats', 'Library'];
+type Section = 'Actions' | 'Issues' | 'Go to' | 'Workspaces' | 'Chats' | 'Library';
+const SECTION_ORDER: readonly Section[] = ['Actions', 'Issues', 'Go to', 'Workspaces', 'Chats', 'Library'];
 
 /** Chats listed before anything is typed. */
 const RECENT_CHATS = 5;
@@ -88,6 +91,7 @@ export default function CommandPalette({
   workspaces,
   onOpenWorkspace,
   onNewChatInWorkspace,
+  issues,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -122,6 +126,29 @@ export default function CommandPalette({
         icon: action.icon,
         shortcut: action.shortcut,
         run: close(action.run),
+      });
+    }
+
+    // The issue views' commands, the same actions as their keys, then each issue by its id.
+    for (const command of issues?.commands ?? []) {
+      items.push({
+        id: `issue-command-${command.id}`,
+        section: 'Issues',
+        label: command.label,
+        keywords: `issue task ${command.label}`,
+        icon: ListTodo,
+        shortcut: command.hint || undefined,
+        run: close(command.run),
+      });
+    }
+    for (const issue of issues?.issues ?? []) {
+      items.push({
+        id: `issue-open-${issue.id}`,
+        section: 'Issues',
+        label: `${issue.key} ${issue.title}`,
+        keywords: `open issue task ${issue.key}`,
+        icon: SquareCheck,
+        run: close(issue.run),
       });
     }
 
@@ -183,17 +210,20 @@ export default function CommandPalette({
       });
     }
     return items;
-  }, [actions, conversations, sources, workspaces, onNavigate, onOpenConversation, onOpenWorkspace, onNewChatInWorkspace, onClose]);
+  }, [actions, conversations, sources, workspaces, onNavigate, onOpenConversation, onOpenWorkspace, onNewChatInWorkspace, onClose, issues]);
 
   const groups = useMemo(() => {
     const matched = filterEntries(entries, query, SECTION_ORDER);
     const limit = query.trim() ? MATCHING_CHATS : RECENT_CHATS;
     let chats = 0;
     let spaces = 0;
+    let opened = 0;
     // Without a query, "new chat in …" entries would crowd the list: workspaces only.
     const typed = query.trim().length > 0;
     return groupBySection(matched.filter(e => {
       if (e.section === 'Chats') return chats++ < limit;
+      // Issues are listed by id only for a query ("THE-12"), never all of them.
+      if (e.id.startsWith('issue-open-')) return typed && opened++ < MATCHING_CHATS;
       if (e.section === 'Workspaces') return (typed || !e.id.startsWith('workspace-chat-')) && spaces++ < (typed ? MATCHING_CHATS : RECENT_CHATS);
       return true;
     }));

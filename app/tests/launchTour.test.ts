@@ -43,12 +43,12 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'code-map', 'task-sheet']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
   // chat check runs with a workspace group in the sidebar, as a user's has.
-  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_code_scene/);
   assert.match(probe, /\.write_turns\(&sample\.id, writes, &\[\], true\)\?/);
   assert.match(probe, /crate::conversation_commands::emit_changed\(app, &sample\.id\);/);
@@ -82,6 +82,28 @@ test("a task's sheet has its scene, with its id and History", () => {
   // Made and then changed, so its History has rows.
   assert.match(probe, /status: Some\("in_progress"\.to_string\(\)\),/);
   // Written once before the first view, so its id is the same in both themes.
-  assert.match(probe, /write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.match(probe, /write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_sample_task/);
+});
+
+test('the issue views have their scenes, on sample issues written once, with the sidebar checked', () => {
+  const scenes = ["issues-my","issues-board","issue-page","projects-list","project-page","issue-status-popover","issues-palette","workspace-issue-key","issues-shodh-empty"];
+  assert.deepEqual(list('ISSUE_SCENES'), scenes);
+  for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
+  // None opens a conversation, and each keeps the sidebar, whose chats are checked.
+  assert.match(probe, /SCENES_WITHOUT_CONVERSATION\.contains\(&view\) \|\| ISSUE_SCENES\.contains\(&view\)/);
+  assert.match(probe, /if without_conversation\(view\) \{\s*None/);
+  assert.match(probe, /let sidebar = !scene \|\| without_conversation\(view\);\s*if sidebar && !chats_have_room\(fit\.chats\)/);
+  // Fixed ids, inserted only when absent, and changed only when first made.
+  assert.match(probe, /pub const SAMPLE_ISSUE_ID: &str = "launch-probe-issue-01";/);
+  assert.match(host, /const SAMPLE_ISSUE = 'launch-probe-issue-01';/);
+  assert.match(probe, /d\.insert_task_if_absent\(\s*sample\.id,/);
+  assert.match(probe, /if !made \{\s*continue;\s*\}/);
+  // No sample issue is Shodh's, so Shodh's issues show their empty state.
+  assert.doesNotMatch(probe.slice(probe.indexOf('const SAMPLE_ISSUES'), probe.indexOf('const SAMPLE_BLOCKER_ID')), /Shodh/);
+  // The window shows each through the issue views' own requests, keys and palette.
+  assert.match(host, /ISSUE_SCENES\.has\(payload\.view\)/);
+  assert.match(host, /requestIssues\(/);
+  assert.match(host, /new KeyboardEvent\('keydown', \{ key: 's', code: 'KeyS', bubbles: true \}\)/);
+  assert.match(host, /new KeyboardEvent\('keydown', \{ key: 'k', code: 'KeyK', ctrlKey: !IS_MAC_PLATFORM, metaKey: IS_MAC_PLATFORM, bubbles: true \}\)/);
 });

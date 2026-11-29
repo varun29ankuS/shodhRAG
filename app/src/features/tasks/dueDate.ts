@@ -219,3 +219,10 @@ export function fullLabel(value: string): string {
   if (moment.kind === 'date') return day;
   return `${day} at ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
+
+/** A stored due value moved to `days` from today, keeping its time if it has one. */
+export function dueInDays(current: string | null | undefined, days: number, now: Date = new Date()): string {
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+  const key = formatMoment(fromLocalDate(target, 'date'));
+  return (current && rescheduleTo(current, key)) || key;
+}

@@ -36,8 +36,9 @@ test('the sidebar marks each chat row, and every view reports them', () => {
   const probe = readFileSync(join(appDir, 'src-tauri', 'src', 'launch_probe.rs'), 'utf8');
   assert.match(probe, /pub const MIN_CHAT_ROWS: u32 = 3;/);
   assert.match(probe, /chats\.listed > 0 && chats\.whole >= MIN_CHAT_ROWS\.min\(chats\.listed\)/);
-  // Checked in each view of the app (a scene folds the sidebar), and failed after the tour.
-  assert.match(probe, /if !scene && !chats_have_room\(fit\.chats\) \{/);
+  // Checked in each view of the app and each scene that shows the sidebar (a conversation
+  // scene folds it), and failed after the tour.
+  assert.match(probe, /let sidebar = !scene \|\| without_conversation\(view\);\s*if sidebar && !chats_have_room\(fit\.chats\) \{/);
   assert.match(probe, /if chats_short > 0 \{\s+return Err\(/);
 });
 

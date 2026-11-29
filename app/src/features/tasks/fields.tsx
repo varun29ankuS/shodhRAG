@@ -126,7 +126,8 @@ export function InlineText({
 
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={id} className={labelHidden ? 'sr-only' : FIELD_LABEL}>{label}</label>
+      {/* Inset as the field's text is, so the label lines up with every other field's. */}
+      <label htmlFor={id} className={labelHidden ? 'sr-only' : cn(FIELD_LABEL, 'px-2.5')}>{label}</label>
       {multiline ? (
         <textarea
           ref={ref}

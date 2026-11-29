@@ -438,7 +438,11 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
 /// work runs); `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
-/// refresh last ran.
+/// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
+/// scenes ([`ISSUE_SCENES`]) are Tasks' issue views on the sample issues
+/// ([`write_sample_issues`]): My issues grouped by priority with a filter chip, the board,
+/// an issue's page, the projects list, a project's page, the status popover `S` opens, the
+/// command palette's issue commands, the workspace's issue key, and Shodh's issues empty.
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -449,6 +453,15 @@ pub const TOUR_SCENES: &[&str] = &[
     "settings-background",
     "code-map",
     "task-sheet",
+    "issues-my",
+    "issues-board",
+    "issue-page",
+    "projects-list",
+    "project-page",
+    "issue-status-popover",
+    "issues-palette",
+    "workspace-issue-key",
+    "issues-shodh-empty",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -459,8 +472,197 @@ pub const SAMPLE_TASK_ID: &str = "launch-probe-task";
 /// project the tour writes into the profile, and a Code conversation in it.
 pub const CODE_WORKSPACE_ID: &str = "ws-launch-probe-code";
 pub const CODE_CONVERSATION_ID: &str = "launch-probe-code-conversation";
-/// The tour's scenes that show no conversation.
+/// The issue scenes: Tasks' issue views, with the sidebar shown.
+pub const ISSUE_SCENES: &[&str] = &[
+    "issues-my",
+    "issues-board",
+    "issue-page",
+    "projects-list",
+    "project-page",
+    "issue-status-popover",
+    "issues-palette",
+    "workspace-issue-key",
+    "issues-shodh-empty",
+];
+/// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &["settings-background", "task-sheet"];
+
+/// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
+/// the chat check holds there too.
+fn without_conversation(view: &str) -> bool {
+    SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
+}
+/// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
+/// History (`features/launch/LaunchProbeHost.tsx` opens it).
+pub const SAMPLE_ISSUE_ID: &str = "launch-probe-issue-01";
+/// The sample project the project page scene opens, by its name.
+pub const SAMPLE_PROJECT_NAME: &str = "Baselines";
+
+/// One sample issue: its id, title, status, priority, a person it is for (none: you), its
+/// project, its due date in days from today, its labels and its parent.
+struct SampleIssue {
+    id: &'static str,
+    title: &'static str,
+    status: &'static str,
+    priority: &'static str,
+    person: Option<&'static str>,
+    project: Option<&'static str>,
+    due_in: Option<i64>,
+    labels: &'static [&'static str],
+    parent: Option<&'static str>,
+}
+
+const fn issue(
+    id: &'static str,
+    title: &'static str,
+    status: &'static str,
+    priority: &'static str,
+    project: Option<&'static str>,
+    due_in: Option<i64>,
+) -> SampleIssue {
+    SampleIssue {
+        id,
+        title,
+        status,
+        priority,
+        person: None,
+        project,
+        due_in,
+        labels: &[],
+        parent: None,
+    }
+}
+
+/// The issue scenes' sample: a dozen issues of the sample project's workspace, across the
+/// statuses, priorities and owners (you and a person; none is Shodh's, so Shodh's issues
+/// stand empty), in two projects and none, one a sub-issue, one blocked.
+const SAMPLE_ISSUES: &[SampleIssue] = &[
+    SampleIssue {
+        labels: &["experiments"],
+        ..issue(
+            SAMPLE_ISSUE_ID,
+            "Run baselines on 1M vectors",
+            "in_progress",
+            "high",
+            Some("Baselines"),
+            Some(2),
+        )
+    },
+    SampleIssue {
+        labels: &["data"],
+        ..issue(
+            "launch-probe-issue-02",
+            "Clean the SIFT dataset",
+            "pending",
+            "urgent",
+            Some("Baselines"),
+            Some(-1),
+        )
+    },
+    SampleIssue {
+        parent: Some(SAMPLE_ISSUE_ID),
+        ..issue(
+            "launch-probe-issue-03",
+            "Pick HNSW parameters",
+            "pending",
+            "medium",
+            Some("Baselines"),
+            Some(1),
+        )
+    },
+    SampleIssue {
+        person: Some("Asha"),
+        ..issue(
+            "launch-probe-issue-04",
+            "Plot recall against latency",
+            "backlog",
+            "low",
+            Some("Baselines"),
+            Some(9),
+        )
+    },
+    SampleIssue {
+        labels: &["writing"],
+        ..issue(
+            "launch-probe-issue-05",
+            "Write the method section",
+            "in_progress",
+            "medium",
+            Some("Related work"),
+            Some(5),
+        )
+    },
+    SampleIssue {
+        labels: &["reading"],
+        ..issue(
+            "launch-probe-issue-06",
+            "Read the DiskANN paper",
+            "completed",
+            "none",
+            Some("Related work"),
+            Some(-3),
+        )
+    },
+    SampleIssue {
+        person: Some("Asha"),
+        ..issue(
+            "launch-probe-issue-07",
+            "Summarise IVF-PQ results",
+            "pending",
+            "high",
+            Some("Related work"),
+            Some(3),
+        )
+    },
+    SampleIssue {
+        labels: &["writing"],
+        ..issue(
+            "launch-probe-issue-08",
+            "Draft related work",
+            "backlog",
+            "none",
+            Some("Related work"),
+            None,
+        )
+    },
+    issue(
+        "launch-probe-issue-09",
+        "Book the GPU node",
+        "pending",
+        "urgent",
+        None,
+        Some(0),
+    ),
+    issue(
+        "launch-probe-issue-10",
+        "Check the reviewer comments",
+        "canceled",
+        "low",
+        None,
+        Some(-2),
+    ),
+    SampleIssue {
+        labels: &["experiments"],
+        ..issue(
+            "launch-probe-issue-11",
+            "Compare quantisation error",
+            "pending",
+            "medium",
+            Some("Baselines"),
+            Some(4),
+        )
+    },
+    issue(
+        "launch-probe-issue-12",
+        "Send the draft to Asha",
+        "pending",
+        "high",
+        None,
+        Some(6),
+    ),
+];
+/// The issue the parent waits on.
+const SAMPLE_BLOCKER_ID: &str = "launch-probe-issue-02";
 /// Both themes, each view in each.
 pub const TOUR_THEMES: &[&str] = &["dark", "light"];
 /// The sample conversations the tour writes before its first view, so the
@@ -559,7 +761,7 @@ fn scene_conversation<'a>(
     run: &'a SampleRun,
     run_state: &serde_json::Value,
 ) -> Option<&'a str> {
-    if SCENES_WITHOUT_CONVERSATION.contains(&view) {
+    if without_conversation(view) {
         None
     } else if view == "code-map" {
         Some(CODE_CONVERSATION_ID)
@@ -718,6 +920,93 @@ fn write_sample_task(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the issue scenes' sample issues and projects, as the user makes and changes them,
+/// so the issue page has a sub-issue, a blocker and a History, and the projects their status,
+/// lead and target date. Written once, before the first view, so the ids are the same in both
+/// themes (ids are never given twice).
+fn write_sample_issues(data_dir: &Path) -> Result<(), String> {
+    use crate::calendar_store::{CalendarStore, NewTask, Owner, OwnerKind, TaskPatch};
+    use crate::task_db::{Actor, ProjectPatch};
+    let store = CalendarStore::in_dir(data_dir);
+    let today = chrono::Local::now().date_naive();
+    let day = |offset: i64| {
+        (today + chrono::TimeDelta::days(offset))
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+    let mut made_any = false;
+    for sample in SAMPLE_ISSUES {
+        let (_, made) = store
+            .update(|d| {
+                d.insert_task_if_absent(
+                    sample.id,
+                    NewTask {
+                        title: sample.title.to_string(),
+                        due_date: sample.due_in.map(day),
+                        priority: Some(sample.priority.to_string()),
+                        tags: Some(sample.labels.iter().map(|l| l.to_string()).collect()),
+                        project: sample.project.map(str::to_string),
+                        workspace_id: Some(CODE_WORKSPACE_ID.to_string()),
+                        ..NewTask::default()
+                    },
+                    &[],
+                )
+            })
+            .map_err(|e| format!("the sample issues: {e}"))?;
+        if !made {
+            continue;
+        }
+        made_any = true;
+        store
+            .update(|d| {
+                d.patch_task(
+                    sample.id,
+                    &TaskPatch {
+                        status: Some(sample.status.to_string()),
+                        owner: sample.person.map(|name| Owner {
+                            kind: OwnerKind::Person,
+                            reference: Some(name.to_string()),
+                        }),
+                        parent_id: sample.parent.map(|p| Some(p.to_string())),
+                        ..TaskPatch::default()
+                    },
+                )
+            })
+            .map_err(|e| format!("the sample issues: {e}"))?;
+    }
+    if !made_any {
+        return Ok(());
+    }
+    let db = store
+        .task_db()
+        .cloned()
+        .ok_or_else(|| "the sample issues need the app database".to_string())?;
+    db.link(SAMPLE_BLOCKER_ID, "blocks", SAMPLE_ISSUE_ID, &Actor::user())?;
+    for project in db.projects(Some(CODE_WORKSPACE_ID))? {
+        let patch = if project.name == SAMPLE_PROJECT_NAME {
+            ProjectPatch {
+                status: Some("in_progress".to_string()),
+                lead: Some(Some(Owner::default())),
+                target_date: Some(Some(day(7))),
+                description: Some("Recall and latency of HNSW and IVF at 1M vectors.".to_string()),
+                ..ProjectPatch::default()
+            }
+        } else {
+            ProjectPatch {
+                status: Some("planned".to_string()),
+                lead: Some(Some(Owner {
+                    kind: OwnerKind::Person,
+                    reference: Some("Asha".to_string()),
+                })),
+                target_date: Some(Some(day(21))),
+                ..ProjectPatch::default()
+            }
+        };
+        db.update_project(&project.id, &patch, &Actor::user())?;
+    }
+    Ok(())
+}
+
 /// Writes the sample conversations and the sample run's into the profile, as a
 /// window saves one, and tells the windows, which list them.
 fn write_sample_conversations(
@@ -768,6 +1057,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     // workspace, so every view's chat check runs with a workspace group in it.
     write_code_scene(app, data_dir).await?;
     write_sample_task(data_dir)?;
+    write_sample_issues(data_dir)?;
     let mut clipped_total: u32 = 0;
     let mut chats_short: u32 = 0;
     for theme in TOUR_THEMES {
@@ -814,8 +1104,10 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 fit.chats.whole,
                 fit.chats.listed
             );
-            // A scene folds the sidebar; every view of the app shows it, with its chats.
-            if !scene && !chats_have_room(fit.chats) {
+            // A conversation scene folds the sidebar; every view of the app shows it, with its
+            // chats, and so does every scene without a conversation.
+            let sidebar = !scene || without_conversation(view);
+            if sidebar && !chats_have_room(fit.chats) {
                 tracing::error!(
                     "Launch probe: chats cut {view} {theme} whole={} listed={} (at least {MIN_CHAT_ROWS} must show whole)",
                     fit.chats.whole,
@@ -1284,7 +1576,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 36, "9 views and 9 scenes, in 2 themes");
+        assert_eq!(count, 54, "9 views and 18 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }
@@ -1430,5 +1722,36 @@ mod tests {
             height: 40.,
         };
         assert!(points(page, away).is_err());
+    }
+
+    #[test]
+    fn the_sample_issues_have_a_parent_a_blocker_and_no_shodh_issue() {
+        let ids: Vec<&str> = SAMPLE_ISSUES.iter().map(|i| i.id).collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "one id each");
+        assert!(SAMPLE_ISSUES.len() >= 12);
+        assert!(ids.contains(&SAMPLE_ISSUE_ID) && ids.contains(&SAMPLE_BLOCKER_ID));
+        // The sub-issue comes after its parent, which is stored first.
+        let child = SAMPLE_ISSUES
+            .iter()
+            .position(|i| i.parent == Some(SAMPLE_ISSUE_ID))
+            .expect("a sub-issue");
+        assert!(child > 0 && SAMPLE_ISSUES[0].id == SAMPLE_ISSUE_ID);
+        // Every status, both owners but Shodh, two projects and none.
+        for status in crate::calendar_store::STATUSES {
+            assert!(SAMPLE_ISSUES.iter().any(|i| i.status == status), "{status}");
+        }
+        assert!(SAMPLE_ISSUES.iter().any(|i| i.person.is_some()));
+        assert!(SAMPLE_ISSUES.iter().any(|i| i.person.is_none()));
+        assert!(SAMPLE_ISSUES
+            .iter()
+            .any(|i| i.project == Some(SAMPLE_PROJECT_NAME)));
+        assert!(SAMPLE_ISSUES.iter().any(|i| i.project.is_none()));
+        // Each issue scene shows no conversation, and is a scene of the tour.
+        for scene in ISSUE_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+        }
     }
 }

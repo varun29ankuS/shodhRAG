@@ -37,6 +37,11 @@ export function requestIssues(request: Omit<IssuesRequest, 'seq'>): void {
   for (const listener of listeners) listener();
 }
 
+/** The request waiting, left for the issue views to take (Tasks reads its layout first). */
+export function peekIssuesRequest(): IssuesRequest | null {
+  return pending;
+}
+
 /** The request waiting, taken (so it is applied once). */
 export function takeIssuesRequest(): IssuesRequest | null {
   const request = pending;

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarDays, Columns3, List } from 'lucide-react';
 import IssuesView from '../issues/IssuesView';
+import { peekIssuesRequest, subscribeIssuesRequest } from '../issues/location';
 import { cn } from '../../lib/utils';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { StaleNotice } from '../../components/ui/StaleNotice';
@@ -90,6 +91,17 @@ function TasksLayouts() {
     appliedNavSeq = navigation.seq;
     if (navigation.view === 'tasks' && navigation.focus) setMode(m => (m === 'calendar' ? 'list' : m));
   }, [navigation]);
+
+  // A request for the issue views (the launch tour, a link) shows the List or Board it
+  // names, so the views are mounted to take it even from the Calendar.
+  useEffect(() => {
+    const follow = () => {
+      const layout = peekIssuesRequest()?.layout;
+      if (layout) setMode(layout);
+    };
+    follow();
+    return subscribeIssuesRequest(follow);
+  }, []);
 
   const choose = (next: TasksMode) => {
     setMode(next);

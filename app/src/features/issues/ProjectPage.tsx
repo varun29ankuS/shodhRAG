@@ -140,7 +140,7 @@ export function ProjectPage({ project, tasks, index, now, ctx, workspaceName, is
               type="date"
               value={project.targetDate ?? ''}
               onChange={e => void save({ targetDate: e.target.value || null })}
-              className={cn('h-7 px-1 rounded-md bg-shodh-surface border border-shodh-border text-small text-shodh-text', FOCUS_RING)}
+              className={cn('h-7 w-36 px-1 rounded-md bg-shodh-surface border border-shodh-border text-small text-shodh-text', FOCUS_RING)}
             />
           </label>
           <ProgressBar done={progress.done} total={progress.total} />

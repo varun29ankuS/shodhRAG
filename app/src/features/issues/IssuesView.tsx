@@ -475,7 +475,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
             focusedId={focusedId}
             selected={selected}
             openId={openId}
-            compact={openId !== null}
+            density={openId !== null ? 'compact' : narrow ? 'medium' : 'full'}
             projectNames={projectNames}
             labelColors={labelColors}
             editingId={editingId}

@@ -34,7 +34,8 @@ interface IssueListProps {
   focusedId: string | null;
   selected: ReadonlySet<string>;
   openId: string | null;
-  compact: boolean;
+  /** All columns; without labels and project (a narrow pane); or key, status and title (beside an issue page). */
+  density: 'full' | 'medium' | 'compact';
   projectNames: ReadonlyMap<string, string>;
   labelColors: ReadonlyMap<string, string>;
   /** The title being edited in place (`E`). */
@@ -84,7 +85,8 @@ function TitleEditor({ issue, onRename, onEndEdit }: { issue: TodoItem; onRename
 }
 
 function IssueRowView({ issue, props }: { issue: TodoItem; props: IssueListProps }) {
-  const { index, now, compact, projectNames, labelColors } = props;
+  const { index, now, density, projectNames, labelColors } = props;
+  const compact = density === 'compact';
   const risk = riskOf(issue, index, now);
   const blocked = isBlocked(issue, index);
   const blockers = blocked ? openBlockers(issue, index) : [];
@@ -129,15 +131,15 @@ function IssueRowView({ issue, props }: { issue: TodoItem; props: IssueListProps
       </span>
       {!compact && (
         <>
-          <span role="gridcell" className="hidden lg:flex w-36 shrink-0 items-center gap-1 min-w-0 overflow-hidden">
+          {density === 'full' && <span role="gridcell" className="flex w-36 shrink-0 items-center gap-1 min-w-0 overflow-hidden">
             {issue.tags.slice(0, 2).map(tag => (
               <span key={tag} className="min-w-0 max-w-[4.5rem] inline-flex items-center gap-1 h-5 px-1.5 rounded-full border border-shodh-border text-caption text-shodh-text-muted">
                 <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: labelColors.get(tag) ?? 'currentColor' }} aria-hidden="true" />
                 <span className="truncate" title={tag}>{tag}</span>
               </span>
             ))}
-          </span>
-          <span role="gridcell" className="hidden md:block w-28 shrink-0 truncate text-caption text-shodh-text-muted" title={project}>{project}</span>
+          </span>}
+          {density === 'full' && <span role="gridcell" className="w-28 shrink-0 truncate text-caption text-shodh-text-muted" title={project}>{project}</span>}
           <span role="gridcell" className="w-20 shrink-0 truncate text-caption text-shodh-text-muted" title={assignee}>{assignee}</span>
           <span role="gridcell" className={cn('w-20 shrink-0 truncate text-caption', overdue ? 'text-shodh-error' : 'text-shodh-text-muted')} title={issue.dueDate ? dueLabel(issue.dueDate, now) : ''}>
             {issue.dueDate ? dueLabel(issue.dueDate, now) : ''}

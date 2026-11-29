@@ -829,6 +829,538 @@ fn store_task(
     Ok(())
 }
 
+// ── Projects, links and labels, as the issue pages read and change them ──
+
+/// A project's statuses, Linear's six (migration 24's `task_project.status`).
+pub const PROJECT_STATUSES: [&str; 6] = [
+    "backlog",
+    "planned",
+    "in_progress",
+    "paused",
+    "completed",
+    "canceled",
+];
+
+/// The kinds of link between two tasks the issue page shows.
+pub const TASK_LINK_KINDS: [&str; 3] = ["blocks", "relates", "duplicate_of"];
+
+/// A project, with its tasks counted by status: its progress is counted, never stored.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub lead: Option<Owner>,
+    pub target_date: Option<String>,
+    pub archived_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub counts: std::collections::BTreeMap<String, usize>,
+}
+
+/// Changes to a project. `None` keeps a field; `Some(None)` clears an optional one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProjectPatch {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub lead: Option<Option<Owner>>,
+    /// `YYYY-MM-DD`.
+    pub target_date: Option<Option<String>>,
+    /// Archive (`true`) or restore (`false`).
+    pub archived: Option<bool>,
+}
+
+/// One change in a project's History: of the project itself (`task_key` absent) or of one
+/// of its tasks.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectChange {
+    #[serde(flatten)]
+    pub change: TaskChange,
+    pub task_id: Option<String>,
+    pub task_key: Option<String>,
+    pub task_title: Option<String>,
+}
+
+/// A link between two tasks, with both tasks' ids and titles: `from` blocks, relates to or
+/// duplicates `to`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLinkView {
+    pub from: String,
+    pub kind: String,
+    pub to: String,
+    pub from_key: String,
+    pub from_title: String,
+    pub to_key: String,
+    pub to_title: String,
+}
+
+/// A shared label and its colour.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LabelDef {
+    pub name: String,
+    pub color: String,
+}
+
+/// A write that may be refused for a reason the user reads.
+enum WriteError {
+    Db(rusqlite::Error),
+    Refused(String),
+}
+
+impl From<rusqlite::Error> for WriteError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl From<WriteError> for String {
+    fn from(e: WriteError) -> Self {
+        match e {
+            WriteError::Db(e) => db_error(e),
+            WriteError::Refused(reason) => reason,
+        }
+    }
+}
+
+fn check_project_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A project needs a name.".to_string());
+    }
+    Ok(name.to_string())
+}
+
+fn check_target_date(date: &str) -> Result<String, String> {
+    let date = date.trim();
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map(|_| date.to_string())
+        .map_err(|_| format!("A target date is written YYYY-MM-DD, not {date:?}."))
+}
+
+fn check_lead(lead: &Owner) -> Result<Owner, String> {
+    let reference = lead
+        .reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_string);
+    match lead.kind {
+        OwnerKind::Person if reference.is_none() => Err("A person lead needs a name.".to_string()),
+        OwnerKind::Person => Ok(Owner {
+            kind: OwnerKind::Person,
+            reference,
+        }),
+        kind => Ok(Owner {
+            kind,
+            reference: None,
+        }),
+    }
+}
+
+const PROJECT_COLS: &str = "id, workspace_id, name, description, status, lead_kind, lead_ref, \
+     target_date, archived_at, created_at, updated_at";
+
+fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectSummary> {
+    let lead_kind: Option<String> = r.get(5)?;
+    let lead_ref: Option<String> = r.get(6)?;
+    Ok(ProjectSummary {
+        id: r.get(0)?,
+        workspace_id: r.get(1)?,
+        name: r.get(2)?,
+        description: r.get(3)?,
+        status: r.get(4)?,
+        lead: lead_kind
+            .as_deref()
+            .and_then(OwnerKind::parse)
+            .map(|kind| Owner {
+                kind,
+                reference: lead_ref,
+            }),
+        target_date: r.get(7)?,
+        archived_at: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+        counts: std::collections::BTreeMap::new(),
+    })
+}
+
+fn parse_json(text: Option<String>) -> Value {
+    text.and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null)
+}
+
+impl TaskDb {
+    /// The projects of `workspace_id` (every workspace's when `None`), archived ones too,
+    /// each with its tasks counted by status.
+    pub fn projects(&self, workspace_id: Option<&str>) -> Result<Vec<ProjectSummary>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PROJECT_COLS} FROM task_project
+                  WHERE ?1 IS NULL OR workspace_id = ?1
+                  ORDER BY workspace_id, position, created_at, id"
+            ))
+            .map_err(db_error)?;
+        let mut projects: Vec<ProjectSummary> = stmt
+            .query_map(params![workspace_id], project_row)
+            .map_err(db_error)?
+            .collect::<Result<_, _>>()
+            .map_err(db_error)?;
+        let mut counts = conn
+            .prepare(
+                "SELECT project_id, status, COUNT(*) FROM task
+                  WHERE project_id IS NOT NULL GROUP BY project_id, status",
+            )
+            .map_err(db_error)?;
+        let rows = counts
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(db_error)?;
+        let mut by_project: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+        for row in rows {
+            let (project, status, n) = row.map_err(db_error)?;
+            by_project
+                .entry(project)
+                .or_default()
+                .push((status, usize::try_from(n).unwrap_or(0)));
+        }
+        for project in &mut projects {
+            if let Some(found) = by_project.remove(&project.id) {
+                project.counts = found.into_iter().collect();
+            }
+        }
+        Ok(projects)
+    }
+
+    /// One project, with its counts.
+    pub fn project(&self, project_id: &str) -> Result<ProjectSummary, String> {
+        let workspace: Option<String> = {
+            let conn = self.conn.read().map_err(db_error)?;
+            conn.query_row(
+                "SELECT workspace_id FROM task_project WHERE id = ?1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+        };
+        let workspace = workspace.ok_or_else(|| "That project no longer exists.".to_string())?;
+        self.projects(Some(&workspace))?
+            .into_iter()
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| "That project no longer exists.".to_string())
+    }
+
+    /// Makes a project named `name` in `workspace_id`. Refused when the workspace has a
+    /// project of that name.
+    pub fn create_project(
+        &self,
+        workspace_id: &str,
+        name: &str,
+        actor: &Actor,
+    ) -> Result<ProjectSummary, String> {
+        let name = check_project_name(name)?;
+        let at = now();
+        let id = format!("proj-{}", uuid::Uuid::new_v4());
+        self.conn
+            .write(|tx| -> Result<(), WriteError> {
+                let taken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_project WHERE workspace_id = ?1 AND name = ?2)",
+                    params![workspace_id, name],
+                    |r| r.get(0),
+                )?;
+                if taken {
+                    return Err(WriteError::Refused(format!(
+                        "This workspace has a project named {name} already."
+                    )));
+                }
+                let position: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(position) + 1, 0) FROM task_project WHERE workspace_id = ?1",
+                    params![workspace_id],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO task_project (id, workspace_id, name, position, created_by, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![id, workspace_id, name, position, actor.kind, at],
+                )?;
+                record(tx, &id, actor, "created", &Value::Null, &json!(name), &at)?;
+                Ok(())
+            })
+            .map_err(String::from)?;
+        self.project(&id)
+    }
+
+    /// Changes a project, recording each changed field in its History. A new name is
+    /// given to its tasks too, so they stay in it. Returns the project as stored.
+    pub fn update_project(
+        &self,
+        project_id: &str,
+        patch: &ProjectPatch,
+        actor: &Actor,
+    ) -> Result<ProjectSummary, String> {
+        let name = patch.name.as_deref().map(check_project_name).transpose()?;
+        if let Some(status) = &patch.status {
+            if !PROJECT_STATUSES.contains(&status.as_str()) {
+                return Err(format!(
+                    "A project's status is one of {}, not {status:?}.",
+                    PROJECT_STATUSES.join(", ")
+                ));
+            }
+        }
+        let lead = match &patch.lead {
+            Some(Some(lead)) => Some(Some(check_lead(lead)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let target = match &patch.target_date {
+            Some(Some(date)) => Some(Some(check_target_date(date)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let before = self.project(project_id)?;
+        let at = now();
+        let mut after = before.clone();
+        if let Some(name) = &name {
+            after.name = name.clone();
+        }
+        if let Some(description) = &patch.description {
+            after.description = description.clone();
+        }
+        if let Some(status) = &patch.status {
+            after.status = status.clone();
+        }
+        if let Some(lead) = lead {
+            after.lead = lead;
+        }
+        if let Some(target) = target {
+            after.target_date = target;
+        }
+        match patch.archived {
+            Some(true) if before.archived_at.is_none() => after.archived_at = Some(at.clone()),
+            Some(false) => after.archived_at = None,
+            _ => {}
+        }
+        let changes: Vec<(&str, Value, Value)> = [
+            ("name", json!(before.name), json!(after.name)),
+            (
+                "description",
+                json!(before.description),
+                json!(after.description),
+            ),
+            ("status", json!(before.status), json!(after.status)),
+            ("lead", json!(before.lead), json!(after.lead)),
+            (
+                "target",
+                json!(before.target_date),
+                json!(after.target_date),
+            ),
+            (
+                "archived",
+                json!(before.archived_at.is_some()),
+                json!(after.archived_at.is_some()),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, b, a)| b != a)
+        .collect();
+        if changes.is_empty() {
+            return Ok(before);
+        }
+        self.conn
+            .write(|tx| -> Result<(), WriteError> {
+                if after.name != before.name {
+                    let taken: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM task_project
+                           WHERE workspace_id = ?1 AND name = ?2 AND id <> ?3)",
+                        params![after.workspace_id, after.name, project_id],
+                        |r| r.get(0),
+                    )?;
+                    if taken {
+                        return Err(WriteError::Refused(format!(
+                            "This workspace has a project named {} already.",
+                            after.name
+                        )));
+                    }
+                    // A task's project is found by its name on every save: its tasks take
+                    // the new name, or the next save would make the old one again.
+                    tx.execute(
+                        "UPDATE task SET project_name = ?2 WHERE project_id = ?1",
+                        params![project_id, after.name],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE task_project SET name = ?2, description = ?3, status = ?4,
+                         lead_kind = ?5, lead_ref = ?6, target_date = ?7, archived_at = ?8,
+                         updated_at = ?9
+                      WHERE id = ?1",
+                    params![
+                        project_id,
+                        after.name,
+                        after.description,
+                        after.status,
+                        after.lead.as_ref().map(|l| l.kind.as_str()),
+                        after.lead.as_ref().and_then(|l| l.reference.clone()),
+                        after.target_date,
+                        after.archived_at,
+                        at
+                    ],
+                )?;
+                for (field, before, after) in &changes {
+                    record(tx, project_id, actor, field, before, after, &at)?;
+                }
+                Ok(())
+            })
+            .map_err(String::from)?;
+        self.project(project_id)
+    }
+
+    /// The ids of a project's tasks.
+    pub fn project_task_ids(&self, project_id: &str) -> Result<Vec<String>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare("SELECT id FROM task WHERE project_id = ?1 ORDER BY position")
+            .map_err(db_error)?;
+        let ids = stmt
+            .query_map(params![project_id], |r| r.get(0))
+            .map_err(db_error)?
+            .collect::<Result<_, _>>()
+            .map_err(db_error)?;
+        Ok(ids)
+    }
+
+    /// A project's History: its own changes and its tasks', newest first.
+    pub fn project_history(&self, project_id: &str) -> Result<Vec<ProjectChange>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT c.at, c.actor, c.actor_ref, c.field, c.before_json, c.after_json, c.reason,
+                        c.task_id, t.issue_key, t.number, t.title
+                   FROM task_change c LEFT JOIN task t ON t.id = c.task_id
+                  WHERE c.task_id = ?1 OR t.project_id = ?1
+                  ORDER BY c.id DESC",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![project_id], |r| {
+                let task_id: String = r.get(7)?;
+                let key: Option<String> = r.get(8)?;
+                let number: Option<i64> = r.get(9)?;
+                let own = task_id == project_id;
+                Ok(ProjectChange {
+                    change: TaskChange {
+                        at: r.get(0)?,
+                        actor: r.get(1)?,
+                        actor_ref: r.get(2)?,
+                        field: r.get(3)?,
+                        before: parse_json(r.get(4)?),
+                        after: parse_json(r.get(5)?),
+                        reason: r.get(6)?,
+                    },
+                    task_key: key.zip(number).map(|(k, n)| format!("{k}-{n}")),
+                    task_title: r.get(10)?,
+                    task_id: (!own).then_some(task_id),
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<Result<_, _>>().map_err(db_error)
+    }
+
+    /// The links between tasks the issue page shows (`blocks`, `relates`, `duplicate_of`):
+    /// those of `task_id` in both directions, or every one when `None`.
+    pub fn links(&self, task_id: Option<&str>) -> Result<Vec<TaskLinkView>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT l.task_id, l.kind, l.target, a.issue_key, a.number, a.title,
+                        b.issue_key, b.number, b.title
+                   FROM task_link l
+                   JOIN task a ON a.id = l.task_id
+                   JOIN task b ON b.id = l.target
+                  WHERE l.kind IN ('blocks', 'relates', 'duplicate_of')
+                    AND (?1 IS NULL OR l.task_id = ?1 OR l.target = ?1)
+                  ORDER BY l.created_at, l.task_id, l.target",
+            )
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![task_id], |r| {
+                Ok(TaskLinkView {
+                    from: r.get(0)?,
+                    kind: r.get(1)?,
+                    to: r.get(2)?,
+                    from_key: format!("{}-{}", r.get::<_, String>(3)?, r.get::<_, i64>(4)?),
+                    from_title: r.get(5)?,
+                    to_key: format!("{}-{}", r.get::<_, String>(6)?, r.get::<_, i64>(7)?),
+                    to_title: r.get(8)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<Result<_, _>>().map_err(db_error)
+    }
+
+    /// Removes the link `task_id` -> `target` of `kind`, recording it on `task_id`.
+    pub fn unlink(
+        &self,
+        task_id: &str,
+        kind: &str,
+        target: &str,
+        actor: &Actor,
+    ) -> Result<(), String> {
+        let at = now();
+        self.conn
+            .write(|tx| -> Result<(), WriteError> {
+                let removed = tx.execute(
+                    "DELETE FROM task_link WHERE task_id = ?1 AND kind = ?2 AND target = ?3",
+                    params![task_id, kind, target],
+                )?;
+                if removed == 0 {
+                    return Err(WriteError::Refused(
+                        "Those tasks are not linked that way.".to_string(),
+                    ));
+                }
+                record(
+                    tx,
+                    task_id,
+                    actor,
+                    "unlink",
+                    &json!({ "kind": kind, "target": target }),
+                    &Value::Null,
+                    &at,
+                )?;
+                Ok(())
+            })
+            .map_err(String::from)
+    }
+
+    /// Every label, by name, with its colour.
+    pub fn labels(&self) -> Result<Vec<LabelDef>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare("SELECT name, color FROM task_label_def ORDER BY name COLLATE NOCASE")
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(LabelDef {
+                    name: r.get(0)?,
+                    color: r.get(1)?,
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<Result<_, _>>().map_err(db_error)
+    }
+}
+
 #[cfg(test)]
 #[path = "task_db_tests.rs"]
 mod tests;

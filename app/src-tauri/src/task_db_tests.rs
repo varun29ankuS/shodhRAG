@@ -309,3 +309,221 @@ fn a_sub_issue_stays_in_its_parents_workspace_and_never_under_itself() {
     assert_eq!(after.task(&parent).unwrap().project, None);
     assert_eq!(after.task(&child).unwrap().parent_id, None);
 }
+
+#[test]
+fn projects_are_listed_with_their_tasks_counted_and_made_once_per_name() {
+    let e = env_with_file();
+    let data = e.store().load().unwrap();
+    let projects = e.db.projects(Some("ws-thesis")).unwrap();
+    assert_eq!(
+        projects.len(),
+        1,
+        "the file's project name made one project"
+    );
+    let first = &projects[0];
+    assert_eq!(Some(first.id.clone()), data.tasks[0].project_id);
+    assert_eq!(first.counts.values().sum::<usize>(), 1);
+    let made =
+        e.db.create_project("ws-thesis", "  Related work ", &Actor::user())
+            .unwrap();
+    assert_eq!(made.name, "Related work");
+    assert_eq!(made.status, "backlog");
+    assert!(made.counts.is_empty());
+    let again =
+        e.db.create_project("ws-thesis", "Related work", &Actor::user())
+            .unwrap_err();
+    assert_eq!(
+        again,
+        "This workspace has a project named Related work already."
+    );
+    assert!(e
+        .db
+        .create_project("ws-thesis", "  ", &Actor::user())
+        .is_err());
+    assert_eq!(e.db.projects(None).unwrap().len(), 2);
+    let history = e.db.history(&made.id).unwrap();
+    assert_eq!(history[0].field, "created");
+}
+
+#[test]
+fn a_renamed_project_keeps_its_tasks_and_records_each_change() {
+    let e = env_with_file();
+    let store = e.store();
+    let data = store.load().unwrap();
+    let task = data.tasks[0].clone();
+    let project = task.project_id.clone().unwrap();
+    let updated =
+        e.db.update_project(
+            &project,
+            &ProjectPatch {
+                name: Some("Benchmarks".into()),
+                status: Some("in_progress".into()),
+                lead: Some(Some(Owner {
+                    kind: OwnerKind::Shodh,
+                    reference: Some("ignored".into()),
+                })),
+                target_date: Some(Some("2026-12-05".into())),
+                ..ProjectPatch::default()
+            },
+            &Actor::user(),
+        )
+        .unwrap();
+    assert_eq!(updated.name, "Benchmarks");
+    assert_eq!(
+        updated.lead.as_ref().map(|l| l.kind),
+        Some(OwnerKind::Shodh)
+    );
+    assert_eq!(
+        updated.lead.as_ref().and_then(|l| l.reference.clone()),
+        None
+    );
+    assert_eq!(updated.target_date.as_deref(), Some("2026-12-05"));
+    // Its task is in it under the new name, and the next save of the task makes no project.
+    let after = store.load().unwrap();
+    assert_eq!(after.tasks[0].project.as_deref(), Some("Benchmarks"));
+    store
+        .update(|d| {
+            d.patch_task(
+                &task.id,
+                &TaskPatch {
+                    priority: Some("high".into()),
+                    ..TaskPatch::default()
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(e.db.projects(Some("ws-thesis")).unwrap().len(), 1);
+    assert_eq!(
+        store.load().unwrap().tasks[0].project_id.as_deref(),
+        Some(project.as_str())
+    );
+    // Archive and restore, and a refused status and date.
+    let archived =
+        e.db.update_project(
+            &project,
+            &ProjectPatch {
+                archived: Some(true),
+                ..ProjectPatch::default()
+            },
+            &Actor::user(),
+        )
+        .unwrap();
+    assert!(archived.archived_at.is_some());
+    let restored =
+        e.db.update_project(
+            &project,
+            &ProjectPatch {
+                archived: Some(false),
+                target_date: Some(None),
+                ..ProjectPatch::default()
+            },
+            &Actor::user(),
+        )
+        .unwrap();
+    assert!(restored.archived_at.is_none());
+    assert_eq!(restored.target_date, None);
+    let bad_status = ProjectPatch {
+        status: Some("active".into()),
+        ..ProjectPatch::default()
+    };
+    assert!(e
+        .db
+        .update_project(&project, &bad_status, &Actor::user())
+        .is_err());
+    let bad_date = ProjectPatch {
+        target_date: Some(Some("5 Dec".into())),
+        ..ProjectPatch::default()
+    };
+    assert!(e
+        .db
+        .update_project(&project, &bad_date, &Actor::user())
+        .is_err());
+    // Its History: its own changes and its task's, newest first.
+    let history = e.db.project_history(&project).unwrap();
+    let fields: Vec<(&str, Option<&str>)> = history
+        .iter()
+        .map(|c| (c.change.field.as_str(), c.task_key.as_deref()))
+        .collect();
+    assert_eq!(
+        &fields[..6],
+        [
+            ("archived", None),
+            ("target", None),
+            ("archived", None),
+            ("priority", Some("THE-1")),
+            ("target", None),
+            ("lead", None),
+        ]
+    );
+    let renamed = history.iter().find(|c| c.change.field == "name").unwrap();
+    assert_eq!(renamed.change.before, json!("Baselines"));
+    assert_eq!(renamed.change.after, json!("Benchmarks"));
+    assert_eq!(renamed.task_id, None);
+}
+
+#[test]
+fn links_read_both_ways_and_an_unlink_is_recorded() {
+    let e = env_with_file();
+    let data = e.store().load().unwrap();
+    let (a, b, c) = (
+        data.tasks[0].id.clone(),
+        data.tasks[1].id.clone(),
+        data.tasks[2].id.clone(),
+    );
+    e.db.link(&a, "blocks", &b, &Actor::user()).unwrap();
+    e.db.link(&c, "relates", &a, &Actor::user()).unwrap();
+    let of_a = e.db.links(Some(a.as_str())).unwrap();
+    assert_eq!(of_a.len(), 2, "both directions");
+    assert_eq!(of_a[0].from_key, "THE-1");
+    assert_eq!(of_a[0].to_title, "Pay rent");
+    assert_eq!(e.db.links(Some(b.as_str())).unwrap().len(), 1);
+    assert_eq!(e.db.links(None).unwrap().len(), 2);
+    e.db.unlink(&a, "blocks", &b, &Actor::user()).unwrap();
+    assert_eq!(
+        e.db.unlink(&a, "blocks", &b, &Actor::user()).unwrap_err(),
+        "Those tasks are not linked that way."
+    );
+    assert_eq!(e.db.links(Some(b.as_str())).unwrap().len(), 0);
+    let last = e.db.history(&a).unwrap().pop().unwrap();
+    assert_eq!(last.field, "unlink");
+    assert_eq!(last.before, json!({ "kind": "blocks", "target": b }));
+}
+
+#[test]
+fn labels_are_listed_with_their_colours() {
+    let e = env_with_file();
+    let labels = e.db.labels().unwrap();
+    assert!(!labels.is_empty(), "the file's tags are labels");
+    for label in &labels {
+        assert!(LABEL_COLORS.contains(&label.color.as_str()), "{label:?}");
+    }
+    let names: Vec<&str> = labels.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["experiments", "home", "paper", "reading"]);
+}
+
+#[test]
+fn clearing_the_parent_keeps_the_notes() {
+    let e = env_with_file();
+    let store = e.store();
+    let data = store.load().unwrap();
+    let (parent, child) = (data.tasks[0].id.clone(), data.tasks[2].id.clone());
+    let notes = data.tasks[2].description.clone();
+    store
+        .update(|d| {
+            d.patch_task(
+                &child,
+                &TaskPatch {
+                    parent_id: Some(Some(parent.clone())),
+                    ..TaskPatch::default()
+                },
+            )
+        })
+        .unwrap();
+    let clear = TaskPatch::default()
+        .clearing(&["parent_id".to_string()])
+        .unwrap();
+    store.update(|d| d.patch_task(&child, &clear)).unwrap();
+    let after = store.load().unwrap();
+    assert_eq!(after.task(&child).unwrap().parent_id, None);
+    assert_eq!(after.task(&child).unwrap().description, notes);
+}

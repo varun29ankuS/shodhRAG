@@ -145,6 +145,10 @@ export interface TaskPatch {
   /** The workspace the task belongs to; `null` takes it out of its workspace. */
   workspaceId?: string | null;
   reminder?: string | null;
+  /** The task it is a sub-issue of; `null` makes it a top-level issue. */
+  parentId?: string | null;
+  /** Who it is for. */
+  owner?: { kind: 'me' | 'person' | 'shodh'; ref?: string | null };
 }
 
 /** Event fields `update_event` can set; `null` clears an optional one. */
@@ -158,11 +162,12 @@ export interface EventPatch {
 }
 
 /** Backend names of the fields a `null` clears (`calendar_store.rs::TASK_CLEARABLE`). */
-const TASK_CLEAR: Record<'dueDate' | 'project' | 'reminder' | 'workspaceId', string> = {
+const TASK_CLEAR: Record<'dueDate' | 'project' | 'reminder' | 'workspaceId' | 'parentId', string> = {
   dueDate: 'due_date',
   project: 'project',
   reminder: 'reminder',
   workspaceId: 'workspace_id',
+  parentId: 'parent_id',
 };
 
 /** `calendar_store.rs::EVENT_CLEARABLE`. */

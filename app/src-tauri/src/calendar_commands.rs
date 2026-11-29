@@ -220,8 +220,9 @@ pub async fn create_task(
 
 /// Change a task. A field left out keeps its value; `clear` names the
 /// optional fields to empty (`due_date`, `project`, `description`,
-/// `reminder`, `workspace_id`), since an absent value can never mean
-/// "remove".
+/// `reminder`, `workspace_id`, `parent_id`), since an absent value can never mean
+/// "remove". `parent_id` makes it a sub-issue of another task of its workspace;
+/// `owner` is who it is for (you, Shodh, or a person by name).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri passes each field as its own argument.
 pub async fn update_task(
@@ -237,6 +238,8 @@ pub async fn update_task(
     project: Option<String>,
     workspace_id: Option<String>,
     reminder: Option<String>,
+    parent_id: Option<String>,
+    owner: Option<crate::calendar_store::Owner>,
     clear: Option<Vec<String>>,
 ) -> Result<TodoItem, String> {
     check_workspace(&workspaces, workspace_id.as_deref()).await?;
@@ -251,9 +254,8 @@ pub async fn update_task(
         workspace_id: workspace_id.map(Some),
         reminder: reminder.map(Some),
         subtasks: None,
-        // Sub-issues and owners are set from the issue pages (PR 7), not this command.
-        parent_id: None,
-        owner: None,
+        parent_id: parent_id.map(Some),
+        owner,
     }
     .clearing(&clear.unwrap_or_default())
     .map_err(|e| e.to_string())?;
@@ -532,7 +534,9 @@ pub async fn task_link(
         db.link(&task_id, &kind, &target, &crate::task_db::Actor::user())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    emit_changed(&app);
+    Ok(())
 }
 
 /// Deletes a project. Its tasks stay in their workspace without a project. Returns how
@@ -545,9 +549,7 @@ pub async fn task_project_delete(app: AppHandle, project_id: String) -> Result<u
     })
     .await
     .map_err(|e| e.to_string())??;
-    if let Err(e) = app.emit(CALENDAR_CHANGED_EVENT, ()) {
-        tracing::warn!(error = %e, "could not emit {}", CALENDAR_CHANGED_EVENT);
-    }
+    emit_changed(&app);
     Ok(removed)
 }
 
@@ -555,4 +557,171 @@ fn task_db_of(app: &AppHandle) -> Result<std::sync::Arc<crate::task_db::TaskDb>,
     store(app)?.task_db().cloned().ok_or_else(|| {
         "Task ids need the app database (shodh.db), which could not be opened.".to_string()
     })
+}
+
+/// Tells open views that tasks, projects or links changed.
+fn emit_changed(app: &AppHandle) {
+    if let Err(e) = app.emit(CALENDAR_CHANGED_EVENT, ()) {
+        tracing::warn!(error = %e, "could not emit {}", CALENDAR_CHANGED_EVENT);
+    }
+}
+
+/// The projects of a workspace (every workspace's when none is given), archived ones too,
+/// each with its tasks counted by status, so its progress is counted, never stored.
+#[tauri::command]
+pub async fn task_projects_list(
+    app: AppHandle,
+    workspace_id: Option<String>,
+) -> Result<Vec<crate::task_db::ProjectSummary>, String> {
+    let db = task_db_of(&app)?;
+    tokio::task::spawn_blocking(move || db.projects(workspace_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Makes a project in a workspace. Refused when the workspace has one of that name.
+#[tauri::command]
+pub async fn task_project_create(
+    app: AppHandle,
+    workspaces: State<'_, WorkspaceState>,
+    workspace_id: String,
+    name: String,
+) -> Result<crate::task_db::ProjectSummary, String> {
+    if workspace_id.trim().is_empty() {
+        return Err("A project is made in a workspace.".to_string());
+    }
+    check_workspace(&workspaces, Some(&workspace_id)).await?;
+    let db = task_db_of(&app)?;
+    let made = tokio::task::spawn_blocking(move || {
+        db.create_project(&workspace_id, &name, &crate::task_db::Actor::user())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    emit_changed(&app);
+    tracing::info!(project_id = %made.id, "Created project");
+    Ok(made)
+}
+
+/// Changes a project: its name, description, status, lead, target date, or archives or
+/// restores it. `clear` names the optional fields to empty (`lead`, `target_date`). A new
+/// name is given to its tasks, which are indexed again under it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri passes each field as its own argument.
+pub async fn task_project_update(
+    app: AppHandle,
+    project_id: String,
+    name: Option<String>,
+    description: Option<String>,
+    status: Option<String>,
+    lead: Option<crate::calendar_store::Owner>,
+    target_date: Option<String>,
+    archived: Option<bool>,
+    clear: Option<Vec<String>>,
+) -> Result<crate::task_db::ProjectSummary, String> {
+    let clear = clear.unwrap_or_default();
+    for field in &clear {
+        if !matches!(field.as_str(), "lead" | "target_date") {
+            return Err(format!(
+                "`{field}` cannot be cleared on a project; clearable fields: lead, target_date"
+            ));
+        }
+    }
+    let cleared = |field: &str| clear.iter().any(|c| c == field);
+    if (cleared("lead") && lead.is_some()) || (cleared("target_date") && target_date.is_some()) {
+        return Err("A field is both set and cleared in the same update".to_string());
+    }
+    let renamed = name.is_some();
+    let patch = crate::task_db::ProjectPatch {
+        name,
+        description,
+        status,
+        lead: if cleared("lead") {
+            Some(None)
+        } else {
+            lead.map(Some)
+        },
+        target_date: if cleared("target_date") {
+            Some(None)
+        } else {
+            target_date.map(Some)
+        },
+        archived,
+    };
+    let db = task_db_of(&app)?;
+    let (updated, tasks) = tokio::task::spawn_blocking(move || {
+        let updated = db.update_project(&project_id, &patch, &crate::task_db::Actor::user())?;
+        let tasks = if renamed {
+            db.project_task_ids(&project_id)?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, String>((updated, tasks))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // The index entry is brought up to the task as stored when its turn comes (a task
+    // still stored is indexed again, not removed): only its id is read from the change.
+    for id in tasks {
+        spawn_reindex(&app, &CalendarChange::TaskRemoved(id));
+    }
+    emit_changed(&app);
+    Ok(updated)
+}
+
+/// A project's History: its own changes and those of its tasks, newest first, each with
+/// who made it.
+#[tauri::command]
+pub async fn task_project_history(
+    app: AppHandle,
+    project_id: String,
+) -> Result<Vec<crate::task_db::ProjectChange>, String> {
+    let db = task_db_of(&app)?;
+    tokio::task::spawn_blocking(move || db.project_history(&project_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The links between tasks (blocks, relates, duplicate of): a task's in both directions,
+/// or every one when no task is given, each with both tasks' ids and titles.
+#[tauri::command]
+pub async fn task_links(
+    app: AppHandle,
+    task_id: Option<String>,
+) -> Result<Vec<crate::task_db::TaskLinkView>, String> {
+    let db = task_db_of(&app)?;
+    tokio::task::spawn_blocking(move || db.links(task_id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Removes a link `task_link` made.
+#[tauri::command]
+pub async fn task_unlink(
+    app: AppHandle,
+    task_id: String,
+    kind: String,
+    target: String,
+) -> Result<(), String> {
+    if !crate::task_db::TASK_LINK_KINDS.contains(&kind.as_str()) {
+        return Err(format!(
+            "A task links as blocks, relates or duplicate_of, not {kind:?}."
+        ));
+    }
+    let db = task_db_of(&app)?;
+    tokio::task::spawn_blocking(move || {
+        db.unlink(&task_id, &kind, &target, &crate::task_db::Actor::user())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    emit_changed(&app);
+    Ok(())
+}
+
+/// Every label, with its colour, for the label picker.
+#[tauri::command]
+pub async fn task_labels(app: AppHandle) -> Result<Vec<crate::task_db::LabelDef>, String> {
+    let db = task_db_of(&app)?;
+    tokio::task::spawn_blocking(move || db.labels())
+        .await
+        .map_err(|e| e.to_string())?
 }

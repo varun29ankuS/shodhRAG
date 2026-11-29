@@ -113,7 +113,7 @@ test('the frame draws the title, the reserved action slot, and the gutter itself
 
 test('a view whose panes scroll by themselves ends each pane with the gutter', () => {
   // Tasks (list and calendar), Automations (its detail pane) and Settings (its section).
-  for (const file of ['components/CalendarTodoPanel.tsx', 'features/tasks/TasksCalendar.tsx', 'features/automations/AutomationsView.tsx', 'components/shell/SettingsView.tsx']) {
+  for (const file of ['features/issues/IssueList.tsx', 'features/tasks/TasksCalendar.tsx', 'features/automations/AutomationsView.tsx', 'components/shell/SettingsView.tsx']) {
     assert.match(source(file), /(?<![\w-])pb-page-end(?![\w-])/, file);
   }
   for (const view of ['tasks', 'automations', 'settings']) {
@@ -144,9 +144,11 @@ test('loading, empty and failed are drawn one way', () => {
   // Library: no folders yet, with its one action.
   assert.match(source(VIEWS.library), /<ViewState\s+kind="empty"\s+icon=\{FolderPlus\}\s+title="No folders yet"[\s\S]*?action=\{/);
   // Tasks: the list and the calendar load, fail and stand empty the same way.
-  const list = source('components/CalendarTodoPanel.tsx');
-  assert.match(list, /<ViewState kind="loading" title="Loading tasks" \/>/);
-  assert.match(list, /<ViewState kind="error" title="Tasks could not be loaded" detail=\{error\} onRetry=\{\(\) => void refresh\(\)\} \/>/);
+  const list = source('features/issues/IssuesView.tsx');
+  assert.match(list, /<ViewState kind="loading" title=\{tr\('tasks\.issuesView\.loadingTasks'\)\} \/>/);
+  assert.match(list, /<ViewState kind="error" title=\{tr\('tasks\.issuesView\.tasksCouldNotBeLoaded'\)\} detail=\{error\} onRetry=\{\(\) => void refresh\(\)\} \/>/);
+  assert.equal(en['tasks.issuesView.loadingTasks'], 'Loading tasks');
+  assert.equal(en['tasks.issuesView.tasksCouldNotBeLoaded'], 'Tasks could not be loaded');
   assert.match(list, /<ViewState\s+kind="empty"\s+icon=\{CheckCircle2\}/);
   const calendar = source('features/tasks/TasksCalendar.tsx');
   assert.match(calendar, /<ViewState kind="error" title="Tasks and events could not be loaded" detail=\{error\} onRetry=\{\(\) => void refresh\(\)\} \/>/);
@@ -165,7 +167,7 @@ test('loading, empty and failed are drawn one way', () => {
   const board = source('features/tasks/TaskBoard.tsx');
   assert.match(board, /<ViewState kind="loading" title="Loading tasks" \/>/);
   assert.match(board, /<ViewState kind="error" title="Tasks could not be loaded" detail=\{error\} onRetry=\{\(\) => void refresh\(\)\} \/>/);
-  for (const file of ['components/CalendarTodoPanel.tsx', 'features/tasks/TasksCalendar.tsx', 'features/tasks/TaskBoard.tsx', 'features/library/FileBrowser.tsx']) {
+  for (const file of ['features/issues/IssuesView.tsx', 'features/tasks/TasksCalendar.tsx', 'features/tasks/TaskBoard.tsx', 'features/library/FileBrowser.tsx']) {
     assert.doesNotMatch(source(file), />\s*Try again\s*</, `${file} draws its own retry`);
   }
 });

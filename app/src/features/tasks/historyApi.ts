@@ -7,9 +7,9 @@ export function taskHistory(taskId: string): Promise<TaskChange[]> {
   return invoke<TaskChange[]>('task_history', { taskId });
 }
 
-/** The key a workspace's tasks are numbered under (`THE` of `THE-12`). */
-export function issueKey(workspaceId: string): Promise<string> {
-  return invoke<string>('task_issue_key_get', { workspaceId });
+/** A workspace's issue key (`THE` of `THE-12`) and the id its next task will be given. */
+export function issueKey(workspaceId: string): Promise<{ key: string; next: string }> {
+  return invoke<{ key: string; next: string }>('task_issue_key_get', { workspaceId });
 }
 
 /** Changes the key of a workspace's new tasks; returns it as stored. */

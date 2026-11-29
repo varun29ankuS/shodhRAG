@@ -223,8 +223,8 @@ test('moving and selecting by key, and an issue found by its id', () => {
 test('display options and filters as stored: each field checked, anything else the default', () => {
   assert.deepEqual(parseDisplay(null), DEFAULT_DISPLAY);
   assert.deepEqual(parseDisplay('{oops'), DEFAULT_DISPLAY);
-  assert.deepEqual(parseDisplay('{"grouping":"label","ordering":"due","showSubIssues":true,"layout":"board"}'),
-    { grouping: 'label', ordering: 'due', showSubIssues: true, layout: 'board' });
+  assert.deepEqual(parseDisplay('{"grouping":"label","ordering":"due","showSubIssues":true}'),
+    { grouping: 'label', ordering: 'due', showSubIssues: true });
   assert.deepEqual(parseDisplay('{"grouping":"colour","ordering":7}'), DEFAULT_DISPLAY);
   assert.deepEqual(parseFilters('{"status":["pending","nope"],"due":"week","blocked":true,"label":[1,"x"]}'),
     { ...NO_FILTERS, status: ['pending'], due: 'week', blocked: true, label: ['x'] });

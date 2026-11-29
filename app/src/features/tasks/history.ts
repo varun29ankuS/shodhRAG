@@ -36,6 +36,13 @@ const FIELD: Record<string, string> = {
   parent: 'Parent',
   owner: 'Owner',
   link: 'Link',
+  unlink: 'Link removed',
+  // A project's own fields (its History on the project page).
+  name: 'Name',
+  description: 'Description',
+  lead: 'Lead',
+  target: 'Target date',
+  archived: 'Archived',
 };
 
 /** A value as the row says it. */
@@ -46,7 +53,7 @@ function said(field: string, value: unknown): string {
   if (Array.isArray(value)) return value.length === 0 ? 'none' : `${value.length}`;
   if (typeof value === 'object') {
     const kind = (value as { kind?: unknown }).kind;
-    if (field === 'owner' && typeof kind === 'string') return kind === 'me' ? 'You' : kind === 'shodh' ? 'Shodh' : String((value as { ref?: unknown }).ref ?? 'Someone');
+    if ((field === 'owner' || field === 'lead') && typeof kind === 'string') return kind === 'me' ? 'You' : kind === 'shodh' ? 'Shodh' : String((value as { ref?: unknown }).ref ?? 'Someone');
     return 'changed';
   }
   const text = String(value);

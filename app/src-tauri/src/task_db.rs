@@ -430,10 +430,16 @@ impl TaskDb {
         rows.collect::<Result<_, _>>().map_err(db_error)
     }
 
-    /// The issue key of `workspace_id`'s new tasks (made from its name when it has none).
-    pub fn issue_key(&self, workspace_id: Option<&str>) -> Result<String, String> {
+    /// The key of `workspace_id`'s new tasks (made from its name when it has none) and the id its next task will be given
+    /// (`THE-14`), without giving it.
+    pub fn next_issue_id(&self, workspace_id: Option<&str>) -> Result<(String, String), String> {
         self.conn
-            .write(|tx| key_for(tx, workspace_id))
+            .write(|tx| -> rusqlite::Result<(String, String)> {
+                let key = key_for(tx, workspace_id)?;
+                let number = peek_number(tx, &key)?;
+                let next = format!("{key}-{number}");
+                Ok((key, next))
+            })
             .map_err(db_error)
     }
 
@@ -636,8 +642,8 @@ fn key_for(tx: &Transaction<'_>, workspace_id: Option<&str>) -> rusqlite::Result
     Ok(key)
 }
 
-/// The next number under `key`: never one given before.
-fn next_number(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<i64> {
+/// The number the next task under `key` will be given, not yet given.
+fn peek_number(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<i64> {
     let used: i64 = tx.query_row(
         "SELECT COALESCE(MAX(number), 0) FROM task WHERE issue_key = ?1",
         params![key],
@@ -650,7 +656,12 @@ fn next_number(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<i64> {
             |r| r.get(0),
         )
         .optional()?;
-    let number = counted.unwrap_or(1).max(used + 1);
+    Ok(counted.unwrap_or(1).max(used + 1))
+}
+
+/// The next number under `key`: never one given before.
+fn next_number(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<i64> {
+    let number = peek_number(tx, key)?;
     tx.execute(
         "INSERT INTO issue_counter (issue_key, next) VALUES (?1, ?2)
          ON CONFLICT (issue_key) DO UPDATE SET next = ?2",

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from "react";
+import React, { Suspense, lazy, useState, useEffect, useRef, useCallback, useMemo, useDeferredValue, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
@@ -119,6 +119,7 @@ import { ChatActionsMenu } from './features/ask/ChatActionsMenu';
 import { useCommandPalette } from './hooks/useCommandPalette';
 import CommandPalette from './components/CommandPalette';
 import type { PaletteAction } from './components/CommandPalette';
+import { issuePalette, subscribeIssuePalette } from './features/issues/paletteBridge';
 import { ViewSkeleton } from './components/shell/ViewSkeleton';
 import { ActivityView, ArtifactsView, AutomationsView, ConnectorsView, LibraryView, SettingsView, TasksView, WorkspacesView, createIdlePreloadGate, isViewReady, preloadAllViews, preloadView } from './components/shell/views';
 import { CHANGE_DRAFT } from './features/artifacts/model';
@@ -742,6 +743,9 @@ function AppSplitView() {
     'new-event': () => setQuickCreate('event'),
     'add-folder': () => { setActiveTab('library'); void handleAddSource(); },
   };
+
+  // The issue views' commands and issues, while Tasks shows them (features/issues/paletteBridge).
+  const issuePaletteNow = useSyncExternalStore(subscribeIssuePalette, issuePalette);
 
   // Primary actions offered by the command palette.
   const paletteActions: PaletteAction[] = [
@@ -2006,6 +2010,7 @@ function AppSplitView() {
         workspaces={workspaces.map(w => ({ id: w.id, name: w.name, summary: sourceSummary(w.sourceCounts) }))}
         onOpenWorkspace={id => openWorkspace(id)}
         onNewChatInWorkspace={id => startChat(id)}
+        issues={issuePaletteNow}
       />
 
       {/* First-run setup */}

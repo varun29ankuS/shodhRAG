@@ -492,13 +492,26 @@ pub async fn task_history(
     .map_err(|e| e.to_string())?
 }
 
-/// The key a workspace's tasks are numbered under (`THE` of `THE-12`).
+/// A workspace's issue key and the id its next task will be given.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IssueKeyInfo {
+    /// The key its tasks are numbered under (`THE` of `THE-12`).
+    pub key: String,
+    /// The id of its next task (`THE-14`).
+    pub next: String,
+}
+
+/// The key a workspace's tasks are numbered under, and the id its next task will be given.
 #[tauri::command]
-pub async fn task_issue_key_get(app: AppHandle, workspace_id: String) -> Result<String, String> {
+pub async fn task_issue_key_get(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<IssueKeyInfo, String> {
     let db = task_db_of(&app)?;
-    tokio::task::spawn_blocking(move || db.issue_key(Some(&workspace_id)))
+    let (key, next) = tokio::task::spawn_blocking(move || db.next_issue_id(Some(&workspace_id)))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    Ok(IssueKeyInfo { key, next })
 }
 
 /// Changes the key a workspace's new tasks are numbered under; tasks numbered already

@@ -77,10 +77,9 @@ export interface DisplayOptions {
   grouping: Grouping;
   ordering: Ordering;
   showSubIssues: boolean;
-  layout: 'list' | 'board';
 }
 
-export const DEFAULT_DISPLAY: DisplayOptions = { grouping: 'status', ordering: 'priority', showSubIssues: false, layout: 'list' };
+export const DEFAULT_DISPLAY: DisplayOptions = { grouping: 'status', ordering: 'priority', showSubIssues: false };
 
 /** The links and tasks every rule reads, indexed once per render. */
 export interface IssueIndex {
@@ -505,7 +504,6 @@ export function parseDisplay(raw: string | null | undefined, fallback: DisplayOp
     grouping: GROUPINGS.includes(v.grouping as Grouping) ? (v.grouping as Grouping) : fallback.grouping,
     ordering: ORDERINGS.includes(v.ordering as Ordering) ? (v.ordering as Ordering) : fallback.ordering,
     showSubIssues: typeof v.showSubIssues === 'boolean' ? v.showSubIssues : fallback.showSubIssues,
-    layout: v.layout === 'board' || v.layout === 'list' ? v.layout : fallback.layout,
   };
 }
 

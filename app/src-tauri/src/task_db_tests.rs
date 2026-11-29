@@ -213,6 +213,12 @@ fn numbers_are_never_given_twice_and_a_new_key_keeps_old_ids() {
         Some("THE-3"),
         "THE-2 was deleted, and is not given again"
     );
+    assert_eq!(
+        e.db.next_issue_id(Some("ws-thesis")).unwrap(),
+        ("THE".to_string(), "THE-4".to_string()),
+        "the next id is told, not given"
+    );
+    assert_eq!(e.db.next_issue_id(Some("ws-thesis")).unwrap().1, "THE-4");
     assert_eq!(e.db.set_issue_key("ws-thesis", "thz").unwrap(), "THZ");
     let new = store
         .update(|d| {

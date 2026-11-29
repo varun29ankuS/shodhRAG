@@ -123,7 +123,7 @@ export default function EventDetailSheet({ event, onClose }: { event: CalendarEv
         multiline
         value={shown.description}
         placeholder="Add notes"
-        hint={`Saves when you leave the field, or press ${shortcutText('saveField', IS_MAC_PLATFORM)}.`}
+        hint={`${shortcutText('saveField', IS_MAC_PLATFORM)} to save`}
         onCommit={description => void updateEvent(shown.id, { description })}
       />
     </DetailSheet>

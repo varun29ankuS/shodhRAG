@@ -73,7 +73,10 @@ export default function DetailSheet({
               <X className="w-4 h-4" aria-hidden="true" />
             </Dialog.Close>
           </header>
-          <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin px-3 pb-4 flex flex-col gap-4">
+          {/* The body scrolls, and is the containing block of what is positioned in it (labels
+              shown only to screen readers, menus): placed against the sheet instead, they
+              would run past its bottom and be cut off by it. */}
+          <div className="relative flex-1 min-h-0 overflow-y-auto scrollbar-thin px-3 pb-4 flex flex-col gap-4">
             {children}
           </div>
           {footer && (

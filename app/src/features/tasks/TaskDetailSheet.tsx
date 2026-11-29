@@ -351,7 +351,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
           key={`due-${shown.id}`}
           label="Due"
           value={shown.dueDate}
-          emptyHint="No due date. Pick a date; a time is optional."
+          emptyHint="No due date"
           onCommit={dueDate => void updateTask(shown.id, { dueDate })}
           onClear={() => void updateTask(shown.id, { dueDate: null })}
         />
@@ -368,7 +368,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
         multiline
         value={shown.description}
         placeholder="Add notes"
-        hint={`Saves when you leave the field, or press ${shortcutText('saveField', IS_MAC_PLATFORM)}.`}
+        hint={`${shortcutText('saveField', IS_MAC_PLATFORM)} to save`}
         onCommit={description => void updateTask(shown.id, { description })}
       />
       <div className="flex flex-col gap-1">
@@ -378,7 +378,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
           value={shown.project ?? ''}
           placeholder="No project"
           list={projectListId}
-          hint={shown.project ? 'Clear the name to remove the project.' : undefined}
+          hint={shown.project ? 'Clear to remove' : undefined}
           onCommit={project => void updateTask(shown.id, { project: project || null })}
         />
         <datalist id={projectListId}>

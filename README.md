@@ -7,7 +7,8 @@
 </p>
 
 <p align="center">
-  <strong>An open-source, local-first alternative to ChatGPT and NotebookLM. Chat, research and build with the model you choose, local or cloud.<br />Every answer from your papers and folders is cited to the exact page, and every cited statement is checked against its source.</strong>
+  <strong>AI answers about your papers are hard to trust, and getting them usually means uploading your files.</strong><br />
+  Shodh keeps your documents on your computer and cites every answer to the exact page, checked against the source. Open source, with the model you choose, local or cloud.
 </p>
 
 <p align="center">

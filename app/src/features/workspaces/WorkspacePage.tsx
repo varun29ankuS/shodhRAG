@@ -22,6 +22,8 @@ import type { WorkspaceDetail, WorkspaceTab } from './types';
 import { WorkspaceIcon } from './WorkspaceIcon';
 import { SlackAnswersBadge, useSlackAnswerSource } from '../connectors/SlackAnswersBadge';
 import { FOCUS_RING, PRIMARY_BUTTON, QUIET_BUTTON, SECTION_TITLE } from './ui';
+import { requestIssues } from '../issues/location';
+import { tr } from '../../i18n/tr';
 
 // Loaded when the Tables tab is first opened.
 const TablesTab = lazy(() => import('../tables/TablesTab').then(m => ({ default: m.TablesTab })));
@@ -352,7 +354,22 @@ export function WorkspacePage({
         {tab === 'overview' && <OverviewTab workspace={detail} onChanged={() => void load()} />}
         {tab === 'sources' && <SourcesTab workspace={detail} library={library} onChanged={() => void load()} />}
         {tab === 'chats' && <ChatsTab workspace={detail} onNewChat={() => onNewChat(detail.id)} onOpenChat={onOpenChat} />}
-        {tab === 'tasks' && <WorkspaceTaskBoard workspaceId={detail.id} workspaceName={detail.name} />}
+        {tab === 'tasks' && (
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                // The same issue list as Tasks, narrowed to this workspace.
+                requestIssues({ place: { kind: 'view', view: 'all', workspaceId: detail.id }, layout: 'list' });
+                window.dispatchEvent(new CustomEvent('switchTab', { detail: 'tasks' }));
+              }}
+              className={cn(QUIET_BUTTON, 'self-start', FOCUS_RING)}
+            >
+              {tr('tasks.workspacePage.openInTasks')}
+            </button>
+            <WorkspaceTaskBoard workspaceId={detail.id} workspaceName={detail.name} />
+          </div>
+        )}
         {tab === 'memory' && (
           <MemorySettings
             scope={`workspace:${detail.id}`}

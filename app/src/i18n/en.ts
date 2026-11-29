@@ -438,6 +438,7 @@ export const en = {
   "tasks.properties.undo": "Undo",
   "tasks.propertyPopover.noMatch": "No match",
   "tasks.propertyPopover.typeToFilter": "Type to filter…",
+  "tasks.workspacePage.openInTasks": "Open in Tasks",
 } as const;
 
 /** A message's key. */

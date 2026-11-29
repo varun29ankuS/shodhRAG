@@ -48,7 +48,7 @@ test('after the views, a scene: Ask with the sample conversation, the sidebar fo
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
   // chat check runs with a workspace group in the sidebar, as a user's has.
-  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*let mut clipped_total/);
+  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_code_scene/);
   assert.match(probe, /\.write_turns\(&sample\.id, writes, &\[\], true\)\?/);
   assert.match(probe, /crate::conversation_commands::emit_changed\(app, &sample\.id\);/);
@@ -81,7 +81,7 @@ test("a task's sheet has its scene, with its id and History", () => {
   assert.match(host, /openInTasks\(\{ taskId: SAMPLE_TASK \}\);/);
   // Made and then changed, so its History has rows.
   assert.match(probe, /status: Some\("in_progress"\.to_string\(\)\),/);
-  // Written for its scene only, and removed after its picture.
-  assert.match(probe, /if \*view == "task-sheet" \{\s*write_sample_task\(data_dir\)\?;\s*\}/);
-  assert.match(probe, /if \*view == "task-sheet" \{\s*remove_sample_task\(data_dir\)\?;\s*\}/);
+  // Written once before the first view, so its id is the same in both themes.
+  assert.match(probe, /write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.doesNotMatch(probe, /remove_sample_task/);
 });

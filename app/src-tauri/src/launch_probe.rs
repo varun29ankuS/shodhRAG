@@ -681,7 +681,8 @@ pub fn recall(found: usize, wanted: usize) -> f64 {
 }
 
 /// Writes the `task-sheet` scene's task, as the user makes and changes one, so its sheet
-/// shows its id and History. It is there for its scene only ([`remove_sample_task`]).
+/// shows its id and History. Written once, before the first view, so it keeps one id in
+/// both themes (ids are never given twice).
 fn write_sample_task(data_dir: &Path) -> Result<(), String> {
     use crate::calendar_store::{CalendarStore, NewTask, TaskPatch};
     let store = CalendarStore::in_dir(data_dir);
@@ -715,13 +716,6 @@ fn write_sample_task(data_dir: &Path) -> Result<(), String> {
             .map_err(|e| format!("the sample task: {e}"))?;
     }
     Ok(())
-}
-
-/// Removes the `task-sheet` scene's task after its picture.
-fn remove_sample_task(data_dir: &Path) -> Result<(), String> {
-    crate::calendar_store::CalendarStore::in_dir(data_dir)
-        .update(|d| d.delete_task(SAMPLE_TASK_ID).map(|_| ()))
-        .map_err(|e| format!("the sample task: {e}"))
 }
 
 /// Writes the sample conversations and the sample run's into the profile, as a
@@ -773,14 +767,12 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     // The sample project stays for the whole tour: a user's sidebar almost always has a
     // workspace, so every view's chat check runs with a workspace group in it.
     write_code_scene(app, data_dir).await?;
+    write_sample_task(data_dir)?;
     let mut clipped_total: u32 = 0;
     let mut chats_short: u32 = 0;
     for theme in TOUR_THEMES {
         for view in TOUR_VIEWS.iter().chain(TOUR_SCENES.iter()) {
             let scene = TOUR_SCENES.contains(view);
-            if *view == "task-sheet" {
-                write_sample_task(data_dir)?;
-            }
             let run_state = run_scene(&run, view)?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
@@ -837,9 +829,6 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 captured.exists()
             })
             .await?;
-            if *view == "task-sheet" {
-                remove_sample_task(data_dir)?;
-            }
         }
     }
     tracing::info!(

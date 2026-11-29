@@ -61,6 +61,11 @@ test('the details say what is indexed, when, and what the last check did', () =>
   assert.equal(lines[2], 'The last check read 3 changed files and dropped 1 deleted file (840 ms).');
   const quiet = codeMapDetails(view({ lastRun: { listed: 9, read: 0, unchanged: 9, removed: 0, skipped: 0, millis: 12, stopped: false, partial: false } }), NOW);
   assert.ok(quiet.includes('The last check found no changes (12 ms).'));
+  // A count of none is left out.
+  const readOnly = codeMapDetails(view({ lastRun: { listed: 9, read: 2, unchanged: 7, removed: 0, skipped: 0, millis: 30, stopped: false, partial: false } }), NOW);
+  assert.ok(readOnly.includes('The last check read 2 changed files (30 ms).'));
+  const dropped = codeMapDetails(view({ lastRun: { listed: 9, read: 0, unchanged: 8, removed: 1, skipped: 0, millis: 30, stopped: false, partial: false } }), NOW);
+  assert.ok(dropped.includes('The last check dropped 1 deleted file (30 ms).'));
   assert.deepEqual(codeMapDetails(view({ map: null, lastRun: null }), NOW), ['Nothing indexed yet.']);
   const failed = codeMapDetails(view({ state: 'failed', error: 'disk full' }), NOW);
   assert.equal(failed[failed.length - 1], 'Error: disk full');

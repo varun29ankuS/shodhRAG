@@ -49,3 +49,10 @@ test('a duration rolls over to hours and days', () => {
   assert.equal(seconds(61 * 60_000), '1 h 01 min');
   assert.equal(seconds(26 * 3_600_000), '1 d 2 h');
 });
+
+test('a run of unknown length shows no time, never 0ms', () => {
+  // An answer the app closed during never reported its end.
+  const closed = statusSummary({ model: 'openrouter/probe-model', usage: null, elapsedMs: null });
+  assert.equal(closed.line, 'probe-model');
+  assert.ok(!closed.line.includes('ms'));
+});

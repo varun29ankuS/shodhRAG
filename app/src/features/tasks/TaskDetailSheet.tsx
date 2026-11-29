@@ -5,6 +5,7 @@ import DetailSheet from './DetailSheet';
 import { ChipInput, DateTimeField, FIELD_LABEL, FOCUS_RING, INLINE_INPUT, InlineText, Segmented } from './fields';
 import { ReminderField } from './ReminderField';
 import { RepeatField, RepeatHistory, useRepeat } from './RepeatField';
+import { TaskHistory } from './TaskHistory';
 import { useTasksStore } from './TasksStore';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
@@ -17,17 +18,12 @@ import type { TodoItem } from './types';
 import { IS_MAC_PLATFORM, shortcutText, withShortcut } from '../../lib/shortcuts';
 
 const PRIORITY_SELECTED: Record<string, string> = {
+  urgent: 'text-shodh-error',
   high: 'text-shodh-error',
   medium: 'text-shodh-warning',
   low: 'text-shodh-success',
+  none: 'text-shodh-text-muted',
 };
-
-function formatStamp(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
 
 /** Where a task came from, when not typed in by the user. */
 export function Provenance({ source, sourceRef }: { source: string; sourceRef?: string | null }) {
@@ -295,12 +291,9 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
       keepFocus={detailByAssistant}
       title={`Task: ${shown.title}`}
       kindLabel="Task"
+      stamps={{ createdAt: shown.createdAt, updatedAt: shown.updatedAt }}
       footer={
         <>
-          <span className="me-auto text-caption text-shodh-text-faint">
-            Created {formatStamp(shown.createdAt)}
-            {shown.updatedAt !== shown.createdAt && <> · Edited {formatStamp(shown.updatedAt)}</>}
-          </span>
           <button
             type="button"
             onClick={() => deleteTask(shown.id)}
@@ -324,6 +317,9 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
         onCommit={title => void updateTask(shown.id, { title })}
         className="h-auto py-1.5 text-subhead font-semibold"
       />
+      {shown.key && (
+        <span className="px-2.5 text-caption font-mono text-shodh-text-muted" data-testid="task-key">{shown.key}</span>
+      )}
       <Provenance source={shown.source} sourceRef={shown.sourceRef} />
       <AskAboutTask task={shown} />
       <div className="px-2.5 flex flex-wrap gap-x-6 gap-y-3">
@@ -345,7 +341,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
           key={`due-${shown.id}`}
           label="Due"
           value={shown.dueDate}
-          emptyHint="No due date. Pick a date; a time is optional."
+          emptyHint="No due date"
           onCommit={dueDate => void updateTask(shown.id, { dueDate })}
           onClear={() => void updateTask(shown.id, { dueDate: null })}
         />
@@ -362,7 +358,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
         multiline
         value={shown.description}
         placeholder="Add notes"
-        hint={`Saves when you leave the field, or press ${shortcutText('saveField', IS_MAC_PLATFORM)}.`}
+        hint={`${shortcutText('saveField', IS_MAC_PLATFORM)} to save`}
         onCommit={description => void updateTask(shown.id, { description })}
       />
       <div className="flex flex-col gap-1">
@@ -372,7 +368,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
           value={shown.project ?? ''}
           placeholder="No project"
           list={projectListId}
-          hint={shown.project ? 'Clear the name to remove the project.' : undefined}
+          hint={shown.project ? 'Clear to remove' : undefined}
           onCommit={project => void updateTask(shown.id, { project: project || null })}
         />
         <datalist id={projectListId}>
@@ -392,6 +388,7 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
       <div className="px-2.5">
         <RepeatHistory repeat={repeat} />
       </div>
+      <TaskHistory task={shown} />
     </DetailSheet>
   );
 }

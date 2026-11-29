@@ -744,7 +744,7 @@ pub fn spawn(app: AppHandle) {
                 (None, direct_works(&app))
             }
         };
-        run_loop(app, state, dispatcher, direct).await;
+        run_loop(state, dispatcher, direct).await;
     });
 }
 
@@ -807,7 +807,6 @@ fn launch_kinds(
 
 /// The one loop (see the module documentation).
 async fn run_loop(
-    app: AppHandle,
     state: EngineState,
     dispatcher: Option<Arc<Dispatcher>>,
     mut direct: Vec<Direct>,
@@ -893,7 +892,7 @@ struct TauriSink {
 impl RepeatSink for TauriSink {
     async fn calendar_changed(&self, task: &TodoItem) {
         TauriEffects::new(self.app.clone())
-            .calendar_changed(CalendarChange::TaskSaved(task.clone()));
+            .calendar_changed(CalendarChange::TaskSaved(Box::new(task.clone())));
     }
 
     async fn post(&self, item: NewInboxItem) {

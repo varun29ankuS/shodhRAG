@@ -104,10 +104,15 @@ export function codeMapDetails(view: CodeMapView, now: Date): string[] {
   if (map?.partial) lines.push('The project has more files than the map holds; it covers the first 20,000.');
   const run = view.lastRun;
   if (run && !run.stopped) {
+    // Only what happened: a count of none is left out.
+    const did = [
+      run.read > 0 ? `read ${plural(run.read, 'changed file')}` : null,
+      run.removed > 0 ? `dropped ${plural(run.removed, 'deleted file')}` : null,
+    ].filter((part): part is string => part !== null);
     lines.push(
-      run.read === 0 && run.removed === 0
+      did.length === 0
         ? `The last check found no changes (${grouped(run.millis)} ms).`
-        : `The last check read ${plural(run.read, 'changed file')} and dropped ${plural(run.removed, 'deleted file')} (${grouped(run.millis)} ms).`,
+        : `The last check ${did.join(' and ')} (${grouped(run.millis)} ms).`,
     );
   } else if (run?.stopped) {
     lines.push('The last update was stopped before the end; the rest is read next time.');

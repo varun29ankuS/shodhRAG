@@ -418,7 +418,7 @@ mod tests {
             .unwrap()
         };
         assert_eq!(
-            settled_reminder(&CalendarChange::TaskSaved(task("completed"))),
+            settled_reminder(&CalendarChange::TaskSaved(Box::new(task("completed")))),
             Some("reminder:t1".to_string())
         );
         assert_eq!(
@@ -426,7 +426,7 @@ mod tests {
             Some("reminder:t2".to_string())
         );
         assert_eq!(
-            settled_reminder(&CalendarChange::TaskSaved(task("pending"))),
+            settled_reminder(&CalendarChange::TaskSaved(Box::new(task("pending")))),
             None
         );
         assert_eq!(

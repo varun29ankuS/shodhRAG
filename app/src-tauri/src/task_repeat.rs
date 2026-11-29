@@ -25,8 +25,8 @@ use shodh_rag::engine::clock::resolve_local;
 use shodh_rag::engine::runner::{Engine, Handled, JobHandler, Tick};
 use shodh_rag::engine::schedule::{local_key, Schedule};
 use shodh_rag::engine::store::{
-    parse_instant, CatchUp, CreatedBy, EngineResult, EngineStore, HoldReason, Job, JobKind,
-    JobPatch, NewJob, NewRun, Overlap, Run, RunState, Trigger, WaitReason,
+    parse_instant, CatchUp, CreatedBy, EngineResult, EngineStore, Job, JobKind, JobPatch, NewJob,
+    NewRun, Overlap, Run, RunState, Trigger, WaitReason,
 };
 use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 
@@ -339,13 +339,16 @@ impl Core {
             })?
     }
 
+    /// Applies `change` to the calendar as `actor`'s change (a series' own copy is the
+    /// automation's; an answer to its question is the user's).
     async fn update<R: Send + 'static>(
         &self,
+        actor: crate::task_db::Actor,
         change: impl FnOnce(&mut CalendarData) -> Result<R, CalendarError> + Send + 'static,
     ) -> Result<R, CalendarError> {
         let store = self.calendar.clone();
         let path = store.path().to_path_buf();
-        tokio::task::spawn_blocking(move || store.update(change))
+        tokio::task::spawn_blocking(move || store.update_as(&actor, change))
             .await
             .map_err(|e| CalendarError::Unreadable {
                 path,
@@ -428,18 +431,21 @@ impl Core {
         let floor = copy_id(&job.id, &local_key(&Local, after));
         let latest_id = latest.id.clone();
         let (task, inserted) = self
-            .update(move |d| {
-                let made = d
-                    .tasks
-                    .iter()
-                    .filter(|t| t.id.starts_with(&prefix) && t.id > floor && t.id != latest_id)
-                    .max_by(|a, b| a.id.cmp(&b.id))
-                    .cloned();
-                match made {
-                    Some(existing) => Ok((existing, false)),
-                    None => d.insert_task_if_absent(&id, new, &subtasks),
-                }
-            })
+            .update(
+                crate::task_db::Actor::automation(Some(format!("repeat:{}", job.id))),
+                move |d| {
+                    let made = d
+                        .tasks
+                        .iter()
+                        .filter(|t| t.id.starts_with(&prefix) && t.id > floor && t.id != latest_id)
+                        .max_by(|a, b| a.id.cmp(&b.id))
+                        .cloned();
+                    match made {
+                        Some(existing) => Ok((existing, false)),
+                        None => d.insert_task_if_absent(&id, new, &subtasks),
+                    }
+                },
+            )
             .await
             .map_err(|e| e.to_string())?;
         let target = if inserted {
@@ -692,11 +698,6 @@ impl Repeats {
     /// One tick of the series' schedules.
     pub async fn tick(&self) -> EngineResult<Tick> {
         self.core.engine.tick(&self.handler).await
-    }
-
-    /// When the next tick should be.
-    pub fn next_wake(&self) -> EngineResult<Option<DateTime<Utc>>> {
-        self.core.engine.next_wake(JobKind::TaskRepeat)
     }
 
     /// The launch: finishes what a crash left half done (a completed latest copy with no
@@ -1129,11 +1130,13 @@ impl Repeats {
                 };
                 let (_, done, _) = self
                     .core
-                    .update(move |d| d.patch_task(&subject, &patch))
+                    .update(crate::task_db::Actor::user(), move |d| {
+                        d.patch_task(&subject, &patch)
+                    })
                     .await
                     .map_err(|e| e.to_string())?;
                 self.core.sink.calendar_changed(&done).await;
-                self.calendar_changed(&CalendarChange::TaskSaved(done))
+                self.calendar_changed(&CalendarChange::TaskSaved(Box::new(done)))
                     .await;
             }
         }
@@ -1310,6 +1313,7 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use shodh_rag::engine::clock::Clock;
+    use shodh_rag::engine::store::HoldReason;
 
     struct TestClock(Mutex<DateTime<Utc>>);
 
@@ -1465,7 +1469,7 @@ mod tests {
             };
             let (_, done, _) = self.calendar.update(|d| d.patch_task(id, &patch)).unwrap();
             self.repeats
-                .calendar_changed(&CalendarChange::TaskSaved(done.clone()))
+                .calendar_changed(&CalendarChange::TaskSaved(Box::new(done.clone())))
                 .await;
             done
         }
@@ -1559,7 +1563,7 @@ mod tests {
         let done = e.complete(&task.id).await;
         // The phone's update of the same task arrives after the copy was made.
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(done))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(done)))
             .await;
         assert_eq!(e.tasks().len(), 2);
         assert_eq!(e.runs().len(), 2, "exactly one new history row");
@@ -1568,7 +1572,7 @@ mod tests {
         // asks nothing either.
         let job = e.job();
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(e.task(&task.id)))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(e.task(&task.id))))
             .await;
         assert_eq!(e.job().subject, job.subject);
         assert_eq!(e.runs().len(), 2);
@@ -1868,7 +1872,7 @@ mod tests {
         };
         let older = rename(&task.id, "Old name");
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(older))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(older)))
             .await;
         assert_eq!(
             Snapshot::from_job(&e.job()).unwrap().title,
@@ -1876,7 +1880,7 @@ mod tests {
         );
         let newer = rename(&latest, "Submit hours");
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(newer))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(newer)))
             .await;
         let snapshot = Snapshot::from_job(&e.job()).unwrap();
         assert_eq!(snapshot.title, "Submit hours");
@@ -1945,7 +1949,7 @@ mod tests {
             .unwrap();
         for task in detached {
             e.repeats
-                .calendar_changed(&CalendarChange::TaskSaved(task))
+                .calendar_changed(&CalendarChange::TaskSaved(Box::new(task)))
                 .await;
         }
         assert_eq!(Snapshot::from_job(&e.job()).unwrap().workspace_id, None);
@@ -2164,7 +2168,7 @@ mod tests {
             .update(|d| d.patch_task(&job.subject, &patch))
             .unwrap();
         e.repeats
-            .calendar_changed(&CalendarChange::TaskSaved(moved))
+            .calendar_changed(&CalendarChange::TaskSaved(Box::new(moved)))
             .await;
         assert_eq!(
             e.job().schedule,

@@ -37,7 +37,8 @@ interface StatusLineProps {
 export function StatusLine({ transcript, fallbackModel, compact = false, sendKey = DEFAULT_SEND_KEY }: StatusLineProps) {
   const live = isLive(transcript);
   const now = useNow(live);
-  const elapsed = live ? now - transcript.startedAtMs : transcript.durationMs ?? 0;
+  // A run that never reported its end (the app closed during it) has no length to show.
+  const elapsed = live ? now - transcript.startedAtMs : transcript.durationMs ?? null;
   const model = transcript.model ?? fallbackModel;
   const summary = statusSummary({ model, usage: transcript.usage, elapsedMs: elapsed });
   const approval = pendingApproval(transcript);
@@ -48,7 +49,8 @@ export function StatusLine({ transcript, fallbackModel, compact = false, sendKey
   else if (transcript.interrupting) hint = 'Interrupting…';
   else if (live) hint = 'Esc to interrupt';
 
-  let state: string;
+  // An answer the app closed during says so once, with Continue, under it.
+  let state: string | null;
   switch (transcript.status) {
     case 'starting':
       state = 'Starting agent';
@@ -60,7 +62,7 @@ export function StatusLine({ transcript, fallbackModel, compact = false, sendKey
       state = 'Done';
       break;
     case 'aborted':
-      state = 'Interrupted';
+      state = transcript.stoppedByClose ? null : 'Interrupted';
       break;
     default:
       state = 'Failed';
@@ -88,10 +90,14 @@ export function StatusLine({ transcript, fallbackModel, compact = false, sendKey
           )}
           aria-hidden="true"
         />
-        <span className={cn('min-w-0 truncate', live ? 'text-shodh-text-secondary' : undefined)} aria-live="polite">
-          {state}
-        </span>
-        <span className="shrink-0 text-shodh-text-faint" aria-hidden="true">·</span>
+        {state && (
+          <>
+            <span className={cn('min-w-0 truncate', live ? 'text-shodh-text-secondary' : undefined)} aria-live="polite">
+              {state}
+            </span>
+            <span className="shrink-0 text-shodh-text-faint" aria-hidden="true">·</span>
+          </>
+        )}
         <span className="min-w-0 truncate tabular-nums">
           {summary.line}
           {summary.tokens && <span className="sr-only">{`, ${summary.tokens}`}</span>}

@@ -19,7 +19,7 @@ import { appDir, files, srcDir } from './jsxScan.ts';
 const where = (file: string) => relative(srcDir, file).replace(/\\/g, '/');
 const sources = files(srcDir, /\.(ts|tsx)$/).map(file => ({ file: where(file), text: readFileSync(file, 'utf8') }));
 
-/** The migrated folders and files: the shell, Ask and Settings. */
+/** The migrated folders and files: the shell, Ask, Settings and the issue views. */
 const SETTINGS_FILES = [
   'components/SearchSettings.tsx', 'components/PrivacySettings.tsx', 'components/BackgroundSettings.tsx',
   'components/NotificationSettings.tsx', 'components/MemorySettings.tsx', 'components/AnswerCheckSettings.tsx',
@@ -30,7 +30,7 @@ const SETTINGS_FILES = [
 ];
 function migrated(file: string): boolean {
   if (!file.endsWith('.tsx')) return false;
-  if (/^components\/shell\/[^/]+\.tsx$/.test(file) || /^features\/ask\/[^/]+\.tsx$/.test(file)) return true;
+  if (/^components\/shell\/[^/]+\.tsx$/.test(file) || /^features\/(?:ask|issues)\/[^/]+\.tsx$/.test(file)) return true;
   return SETTINGS_FILES.includes(file);
 }
 const MIGRATED = sources.filter(s => migrated(s.file));
@@ -119,7 +119,7 @@ test('every key read exists, and every key in the catalogue is read', () => {
   assert.deepEqual([...used].filter(k => !(k in en)), []);
   assert.deepEqual(keys.filter(k => !used.has(k)), []);
   // Keys say where they are read: area, file, words.
-  for (const key of keys) assert.match(key, /^(shell|ask|settings)\.[a-z]\w*\.[a-z]\w*$/, key);
+  for (const key of keys) assert.match(key, /^(shell|ask|settings|tasks)\.[a-z]\w*\.[a-z]\w*$/, key);
 });
 
 test('a message fills its names; a count picks its plural form', () => {

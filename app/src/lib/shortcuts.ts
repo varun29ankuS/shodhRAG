@@ -36,7 +36,25 @@ export type ShortcutId =
   | 'toggleIndexingPause'
   | 'cycleMode'
   | 'reviewCode'
-  | 'goToSymbol';
+  | 'goToSymbol'
+  | 'issueNew'
+  | 'issueDown'
+  | 'issueUp'
+  | 'issueOpen'
+  | 'issueBack'
+  | 'issueSelect'
+  | 'issueExtendDown'
+  | 'issueExtendUp'
+  | 'issueEditTitle'
+  | 'issueStatus'
+  | 'issuePriority'
+  | 'issueAssignee'
+  | 'issueLabels'
+  | 'issueProject'
+  | 'issueDue'
+  | 'projectNew'
+  | 'issueFilter'
+  | 'issueGo';
 
 export interface Shortcut {
   /** What it does, for lists of shortcuts. */
@@ -80,6 +98,11 @@ function letter(label: string, key: string, options: Partial<Pick<Shortcut, 'shi
 /** A key pressed on its own (or with Shift): it acts in one place (a field, a panel). */
 function plain(label: string, display: string, keys: readonly string[], codes: readonly string[], shift = false): Shortcut {
   return { label, mod: false, shift, alt: false, shiftFree: false, display, keys, codes, shownIn: [] };
+}
+
+/** A letter pressed on its own (or with Shift), matched by what it types or where it is. */
+function key(label: string, letterKey: string, shift = false): Shortcut {
+  return plain(label, letterKey.toUpperCase(), [letterKey], [`Key${letterKey.toUpperCase()}`], shift);
 }
 
 const ENTER = ['Enter'] as const;
@@ -145,6 +168,26 @@ export const SHORTCUTS: Record<ShortcutId, Shortcut> = {
   reviewCode: letter('Review the selected code', 'e', { shift: true, shownIn: ['features/code/ReviewPane.tsx'] }),
   // Ctrl+Shift+O (⌘⇧O), as in code editors: a symbol of the file in the code pane, or of the project.
   goToSymbol: letter('Go to a symbol', 'o', { shift: true, shownIn: ['features/code/SymbolJump.tsx'] }),
+  // The issue views' keys (features/issues/keys.ts): they act only in the Tasks view, and
+  // never while a field has the focus.
+  issueNew: key('New issue', 'c'),
+  issueDown: key('Move down', 'j'),
+  issueUp: key('Move up', 'k'),
+  issueOpen: plain('Open', 'Enter', ENTER, ENTER_CODES),
+  issueBack: plain('Back to the list', 'Esc', ['Escape'], ['Escape']),
+  issueSelect: key('Select', 'x'),
+  issueExtendDown: key('Extend the selection down', 'j', true),
+  issueExtendUp: key('Extend the selection up', 'k', true),
+  issueEditTitle: key('Edit the title', 'e'),
+  issueStatus: key('Status', 's'),
+  issuePriority: key('Priority', 'p'),
+  issueAssignee: key('Assignee', 'a'),
+  issueLabels: key('Labels', 'l'),
+  issueProject: key('Move to project', 'm'),
+  issueDue: key('Due date', 'd'),
+  projectNew: key('New project', 'n'),
+  issueFilter: plain('Filter', '/', ['/'], ['Slash', 'NumpadDivide']),
+  issueGo: key('Go to', 'g'),
 };
 
 /** Whether this computer is a Mac (⌘ instead of Ctrl). */

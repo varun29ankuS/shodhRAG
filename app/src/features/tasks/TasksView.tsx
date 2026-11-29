@@ -122,7 +122,8 @@ function TasksLayouts() {
       fill
       width="full"
       title="Tasks"
-      toolbar={
+      // The layout switch sits on the title row, in its action slot, so the list starts higher.
+      action={
         <div
           role="radiogroup"
           aria-label="Tasks layout"

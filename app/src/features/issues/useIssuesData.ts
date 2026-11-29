@@ -3,7 +3,7 @@
  * with their counts, every link between tasks, and the labels with their colours. Read on
  * mount and again on every `calendar-changed` (each task, project or link write emits it).
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { listProjects, taskLabels, taskLinks } from '../tasks/historyApi';
 import type { LabelDef, TaskLinkView } from '../tasks/historyApi';
@@ -52,6 +52,7 @@ export function useIssuesData(): IssuesData {
     return () => { active = false; unlisten?.(); };
   }, [refresh]);
 
-  const modelLinks: IssueLink[] = links.map(l => ({ from: l.from, kind: l.kind, to: l.to }));
+  // Kept until the links are read again, so the views built on them are not rebuilt each render.
+  const modelLinks = useMemo<IssueLink[]>(() => links.map(l => ({ from: l.from, kind: l.kind, to: l.to })), [links]);
   return { projects, links, modelLinks, labels, error, refresh };
 }

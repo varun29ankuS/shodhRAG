@@ -176,13 +176,17 @@ export function IssueList(props: IssueListProps) {
     keep: [tabStop, indexOf(props.editingId)],
   });
   const revealRow = windowed.reveal;
+  // Each request is carried out once: later renders never take the focus back to it.
+  const handledRequest = useRef(0);
 
   // A requested issue (a key moved to it, or the assistant changed it): drawn and scrolled
   // to, then focused when the request says so.
   useEffect(() => {
-    if (!rowRequest) return;
+    if (!rowRequest || rowRequest.seq <= handledRequest.current) return;
     const at = rows.findIndex(r => r.kind === 'issue' && r.issue.id === rowRequest.id);
+    // Not listed yet (a view or filter is changing): tried again when the rows change.
     if (at < 0) return;
+    handledRequest.current = rowRequest.seq;
     let cancelled = false;
     void revealRow(at, rowRequest.focus ? 'auto' : 'center').then(row => {
       if (cancelled || !rowRequest.focus) return;

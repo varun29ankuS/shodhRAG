@@ -10,15 +10,17 @@ import { tr } from '../../i18n/tr';
 import { PRIORITIES, STATUSES } from '../tasks/types';
 import type { TodoItem } from '../tasks/types';
 import type { TaskPatch } from '../tasks/taskStore';
-import { dueInDays } from '../tasks/QuickMenus';
+import { undoPatch } from './propertyPatch';
+import type { PropertyField } from './propertyPatch';
 import { fromInputs } from '../tasks/dueDate';
-import { assigneeKey, personOf } from './model';
+
 import type { ProjectSummary } from './model';
 import { assigneeLabel, priorityLabel, statusLabel } from './labels';
 import type { PropertyOption } from './PropertyPopover';
 import type { LabelDef } from '../tasks/historyApi';
 
-export type PropertyField = 'status' | 'priority' | 'assignee' | 'labels' | 'project' | 'due';
+export type { PropertyField } from './propertyPatch';
+export { patchFor, selectedFor, undoPatch } from './propertyPatch';
 
 export function propertyTitle(field: PropertyField): string {
   switch (field) {
@@ -88,74 +90,12 @@ export function optionsFor(field: PropertyField, issues: readonly TodoItem[], ct
   }
 }
 
-/** The choices `field` has now: those every one of `issues` shares. */
-export function selectedFor(field: PropertyField, issues: readonly TodoItem[]): string[] {
-  if (issues.length === 0) return [];
-  const of = (t: TodoItem): string[] => {
-    switch (field) {
-      case 'status': return [t.status];
-      case 'priority': return [t.priority];
-      case 'assignee': return [assigneeKey(t)];
-      case 'labels': return t.tags;
-      case 'project': return [t.project ?? ''];
-      case 'due': return t.dueDate ? [] : [''];
-    }
-  };
-  const [first, ...rest] = issues.map(of);
-  return first.filter(v => rest.every(r => r.includes(v)));
-}
-
 /** A typed choice `field` takes: a new label, a person's name, a date (`YYYY-MM-DD`). */
 export function createFor(field: PropertyField): ((text: string) => PropertyOption | null) | undefined {
   if (field === 'labels') return text => ({ value: text, label: tr('tasks.properties.addLabel', { name: text }) });
   if (field === 'assignee') return text => ({ value: `person:${text}`, label: tr('tasks.properties.assignTo', { name: text }), icon: icon(User) });
   if (field === 'due') return text => (fromInputs(text, '') ? { value: `date:${text}`, label: text, icon: icon(CalendarDays) } : null);
   return undefined;
-}
-
-/** The patch a choice makes on `task`, or null when it changes nothing. */
-export function patchFor(field: PropertyField, value: string, task: TodoItem): TaskPatch | null {
-  switch (field) {
-    case 'status': return task.status === value ? null : { status: value };
-    case 'priority': return task.priority === value ? null : { priority: value };
-    case 'assignee': {
-      if (assigneeKey(task) === value) return null;
-      const person = personOf(value);
-      return { owner: person !== null ? { kind: 'person', ref: person } : { kind: value === 'shodh' ? 'shodh' : 'me' } };
-    }
-    case 'labels':
-      return { tags: task.tags.includes(value) ? task.tags.filter(t => t !== value) : [...task.tags, value] };
-    case 'project':
-      if (!task.workspaceId && value) return null;
-      return (task.project ?? '') === value ? null : { project: value || null };
-    case 'due': {
-      if (value === '') return task.dueDate ? { dueDate: null } : null;
-      if (value.startsWith('date:')) return { dueDate: fromInputs(value.slice(5), '') };
-      const days = value === 'today' ? 0 : value === 'tomorrow' ? 1 : 7;
-      return { dueDate: dueInDays(task.dueDate, days) };
-    }
-  }
-}
-
-/** What `task` had in the fields `patch` sets: the patch that undoes it. */
-export function undoPatch(task: TodoItem, patch: TaskPatch): TaskPatch {
-  const back: TaskPatch = {};
-  for (const key of Object.keys(patch) as (keyof TaskPatch)[]) {
-    switch (key) {
-      case 'owner': back.owner = task.owner ?? { kind: 'me' }; break;
-      case 'tags': back.tags = task.tags; break;
-      case 'dueDate': back.dueDate = task.dueDate ?? null; break;
-      case 'project': back.project = task.project ?? null; break;
-      case 'parentId': back.parentId = task.parentId ?? null; break;
-      case 'reminder': back.reminder = task.reminder ?? null; break;
-      case 'workspaceId': back.workspaceId = task.workspaceId ?? null; break;
-      case 'status': back.status = task.status; break;
-      case 'priority': back.priority = task.priority; break;
-      case 'title': back.title = task.title; break;
-      case 'description': back.description = task.description; break;
-    }
-  }
-  return back;
 }
 
 /**

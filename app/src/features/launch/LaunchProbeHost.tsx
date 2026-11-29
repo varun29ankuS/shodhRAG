@@ -45,6 +45,7 @@ import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
 import type { IssuesRequest } from '../issues/location';
 import { ISSUE_KEY_FIELD } from '../issues/IssueKeyField';
+import { PROPERTY_POPOVER } from '../issues/PropertyPopover';
 import { listProjects } from '../tasks/historyApi';
 import { useWorkspaces } from '../workspaces/WorkspaceContext';
 import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
@@ -199,6 +200,7 @@ export function LaunchProbeHost(): null {
    */
   const showIssueScene = async (view: string) => {
     document.querySelector<HTMLInputElement>(PALETTE_INPUT)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.querySelector<HTMLElement>(`[data-testid="${PROPERTY_POPOVER}"]`)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     if (view === 'workspace-issue-key') {
       workspacesRef.current.openWorkspace(ISSUE_WORKSPACE, 'overview');
       void whenShown(`[data-testid="${ISSUE_KEY_FIELD}"]`, field => field.scrollIntoView({ block: 'center' }));

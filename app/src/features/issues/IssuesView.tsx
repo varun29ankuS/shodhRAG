@@ -18,7 +18,7 @@ import type { TaskPatch } from '../tasks/taskStore';
 import {
   GROUPINGS, NO_FILTERS, ORDERINGS, assigneeKey, displayStorageKey, extendSelection,
   filterCount, filterIssues, filtersStorageKey, groupIssues, indexIssues, issueRows, moveFocus,
-  orderIssues, parseDisplay, parseFilters, personOf, viewIssues,
+  defaultDisplayFor, orderView, parseDisplay, parseFilters, personOf, viewIssues,
 } from './model';
 import type { DisplayOptions, Grouping, IssueFilters, IssuesViewId, Ordering } from './model';
 import { KEY_STATE, isTypingTarget, paletteEntries, resolveKey } from './keys';
@@ -117,7 +117,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   const data = useIssuesData();
   const [place, setPlace] = useState<IssuesPlace>(FIRST_PLACE);
   const stored = placeKey(place);
-  const [display, setDisplay] = useState<DisplayOptions>(() => parseDisplay(readStored(displayStorageKey(stored.view, stored.workspaceId))));
+  const [display, setDisplay] = useState<DisplayOptions>(() => parseDisplay(readStored(displayStorageKey(stored.view, stored.workspaceId)), defaultDisplayFor(stored.view)));
   const [filters, setFilters] = useState<IssueFilters>(() => parseFilters(readStored(filtersStorageKey(stored.view, stored.workspaceId))));
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -142,15 +142,16 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   const now = useMemo(() => new Date(), [tasks]);
 
   // Display options and filters are kept per place on this computer.
+  const placeRef = useRef(place);
+  placeRef.current = place;
   const switchPlace = useCallback((next: IssuesPlace) => {
-    setPlace(prev => {
-      if (samePlace(prev, next)) return prev;
-      const key = placeKey(next);
-      setDisplay(parseDisplay(readStored(displayStorageKey(key.view, key.workspaceId))));
-      setFilters(parseFilters(readStored(filtersStorageKey(key.view, key.workspaceId))));
-      setSelected(new Set());
-      return next;
-    });
+    if (samePlace(placeRef.current, next)) return;
+    placeRef.current = next;
+    const key = placeKey(next);
+    setPlace(next);
+    setDisplay(parseDisplay(readStored(displayStorageKey(key.view, key.workspaceId)), defaultDisplayFor(key.view)));
+    setFilters(parseFilters(readStored(filtersStorageKey(key.view, key.workspaceId))));
+    setSelected(new Set());
   }, []);
   const changeDisplay = (next: DisplayOptions) => {
     setDisplay(next);
@@ -182,8 +183,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   }, [tasks, place]);
   const inView = useMemo(() => (place.kind === 'view' ? viewIssues(place.view, scoped, index) : scoped), [place, scoped, index]);
   const shown = useMemo(() => filterIssues(inView, filters, index, now), [inView, filters, index, now]);
-  // My issues and Shodh's keep their own order unless another is chosen.
-  const ordered = useMemo(() => (place.kind === 'view' && place.view !== 'all' && display.ordering === 'manual' ? shown : orderIssues(shown, display.ordering)), [shown, display.ordering, place]);
+  const ordered = useMemo(() => orderView(place.kind === 'view' ? place.view : null, shown, display.ordering, index), [shown, display.ordering, place, index]);
   const boardGrouping: Exclude<Grouping, 'label'> = display.grouping === 'label' ? 'status' : display.grouping;
   const groups = useMemo(
     () => groupIssues(ordered, layout === 'board' ? boardGrouping : display.grouping, { showSubIssues: display.showSubIssues, projectNames }),
@@ -195,8 +195,8 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     : rows.flatMap(r => (r.kind === 'issue' ? [r.issue.id] : []))), [layout, groups, rows]);
 
   const openId = detailTask?.id ?? null;
-  const targets = useCallback((): TodoItem[] => {
-    const ids = selected.size > 0 ? [...selected] : focusedId ? [focusedId] : openId ? [openId] : [];
+  const targets = useCallback((focused: string | null = focusedId): TodoItem[] => {
+    const ids = selected.size > 0 ? [...selected] : focused ? [focused] : openId ? [openId] : [];
     return ids.map(id => index.byId.get(id)).filter((t): t is TodoItem => !!t);
   }, [selected, focusedId, openId, index]);
 
@@ -217,10 +217,12 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     if (made) focusIssue(made.id);
   };
 
-  const run = useCallback((action: IssueAction) => {
+  /** Carries out `action`; `rowId` is the row the key was pressed on, when it was. */
+  const run = useCallback((action: IssueAction, rowId: string | null = null) => {
+    const focused = rowId ?? focusedId;
     const field = FIELD_OF[action];
     if (field) {
-      const issues = targets();
+      const issues = targets(focused);
       if (issues.length === 0) return;
       if (openId && selected.size === 0) setPageField(prev => ({ field, seq: (prev?.seq ?? 0) + 1 }));
       else setPopover({ field, ids: issues.map(t => t.id) });
@@ -241,22 +243,22 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
         return;
       }
       case 'select':
-        if (!focusedId) return;
-        anchorRef.current = focusedId;
+        if (!focused) return;
+        anchorRef.current = focused;
         setSelected(prev => {
           const next = new Set(prev);
-          if (next.has(focusedId)) next.delete(focusedId);
-          else next.add(focusedId);
+          if (next.has(focused)) next.delete(focused);
+          else next.add(focused);
           return next;
         });
         return;
-      case 'open': if (focusedId) openTask(focusedId); return;
+      case 'open': if (focused) openTask(focused); return;
       case 'back':
         if (openId) closeDetail();
         else setSelected(new Set());
         return;
       case 'editTitle':
-        if (focusedId && !openId) setEditingId(focusedId);
+        if (focused && !openId) setEditingId(focused);
         return;
       case 'newProject':
         switchPlace({ kind: 'projects', workspaceId: currentWorkspace });
@@ -266,8 +268,8 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
       case 'goMy': closeDetail(); switchPlace(FIRST_PLACE); return;
       case 'goProjects': closeDetail(); switchPlace({ kind: 'projects', workspaceId: null }); return;
       case 'goBoard': onLayout('board'); return;
-      case 'assignShodh': applyField('assignee', 'shodh', targets()); return;
-      case 'assignMe': applyField('assignee', 'me', targets()); return;
+      case 'assignShodh': applyField('assignee', 'shodh', targets(focused)); return;
+      case 'assignMe': applyField('assignee', 'me', targets(focused)); return;
       default: return;
     }
   }, [targets, openId, selected.size, orderIds, focusedId, focusIssue, openTask, closeDetail, switchPlace, currentWorkspace, onLayout, applyField]);
@@ -285,9 +287,11 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     if (!action) return;
     // Enter and Esc keep their meaning on a button or link of their own.
     if ((action === 'open' || action === 'back') && target.closest('button, a') && !target.closest('[data-issue-row]')) return;
-    if (action === 'open' && target.closest('[data-issue-row]')) setFocusedId(target.closest<HTMLElement>('[data-issue-row]')?.dataset.issueRow ?? focusedId);
+    // A key acts on the row that has the focus, even before the view has noted it.
+    const rowId = target.closest<HTMLElement>('[data-issue-row]')?.dataset.issueRow ?? null;
+    if (rowId && rowId !== focusedId) setFocusedId(rowId);
     e.preventDefault();
-    run(action);
+    run(action, rowId);
   };
 
   // The palette offers the same actions while this view is shown, and "Open issue KEY".

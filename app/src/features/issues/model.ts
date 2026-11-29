@@ -279,6 +279,22 @@ export function viewIssues(view: IssuesViewId, tasks: readonly TodoItem[], index
   return [...tasks];
 }
 
+/** A view's display options before any are chosen: My issues by due date (decision 2). */
+export function defaultDisplayFor(view: string): DisplayOptions {
+  return view === 'my' ? { ...DEFAULT_DISPLAY, ordering: 'due' } : DEFAULT_DISPLAY;
+}
+
+/**
+ * A view's issues in the chosen order. Shodh's issues keep those waiting on you first under
+ * any order, each part in that order.
+ */
+export function orderView(view: IssuesViewId | null, issues: readonly TodoItem[], ordering: Ordering, index: IssueIndex): TodoItem[] {
+  const ordered = orderIssues(issues, ordering);
+  if (view !== 'shodh') return ordered;
+  const waiting = ordered.filter(t => waitsOnYou(t, index));
+  return waiting.length === 0 ? ordered : [...waiting, ...ordered.filter(t => !waitsOnYou(t, index))];
+}
+
 // ── Filters ───────────────────────────────────────────────────────
 
 /** Whether a stored due date falls in a window: overdue, this week (today to 6 days on), or none. */

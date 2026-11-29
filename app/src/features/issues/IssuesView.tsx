@@ -447,7 +447,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
         </div>
       )}
       {creating && <NewIssueField onCreate={title => void createIssue(title)} onDone={() => setCreating(false)} />}
-      <div className="relative flex-1 min-h-0">
+      <div className="relative flex-1 min-h-0 min-w-0">
         {loading && tasks.length === 0 ? (
           <ViewState kind="loading" title={tr('tasks.issuesView.loadingTasks')} />
         ) : error && tasks.length === 0 ? (

@@ -98,7 +98,7 @@ export function IssueBoard(props: IssueBoardProps) {
   const { groups, projectNames, onMove, index, label } = props;
   const [over, setOver] = useState<string | null>(null);
   return (
-    <div role="grid" aria-label={label} className="h-full overflow-x-auto overflow-y-hidden">
+    <div role="grid" aria-label={label} className="absolute inset-0 overflow-x-auto overflow-y-hidden">
       <div className="h-full flex gap-3 px-3 pb-3 min-w-max">
         {groups.map((group, column) => {
           const title = groupTitle(group, projectNames);

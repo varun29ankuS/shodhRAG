@@ -392,7 +392,7 @@ fn a_renamed_project_keeps_its_tasks_and_records_each_change() {
             d.patch_task(
                 &task.id,
                 &TaskPatch {
-                    priority: Some("high".into()),
+                    priority: Some("urgent".into()),
                     ..TaskPatch::default()
                 },
             )
@@ -498,6 +498,8 @@ fn links_read_both_ways_and_an_unlink_is_recorded() {
 #[test]
 fn labels_are_listed_with_their_colours() {
     let e = env_with_file();
+    // The calendar file's tasks move to the database on its first read.
+    e.store().load().unwrap();
     let labels = e.db.labels().unwrap();
     assert!(!labels.is_empty(), "the file's tags are labels");
     for label in &labels {

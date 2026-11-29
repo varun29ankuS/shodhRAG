@@ -1,6 +1,7 @@
 /** The task history and issue key commands (`calendar_commands.rs`), by their literal names. */
 import { invoke } from '@tauri-apps/api/core';
 import type { TaskChange } from './types';
+import type { ProjectSummary } from '../issues/model';
 
 /** What changed on a task, oldest first. */
 export function taskHistory(taskId: string): Promise<TaskChange[]> {
@@ -65,17 +66,17 @@ export interface ProjectPatch {
 }
 
 /** The projects of a workspace, or of every workspace. */
-export function listProjects(workspaceId: string | null): Promise<import('../issues/model').ProjectSummary[]> {
+export function listProjects(workspaceId: string | null): Promise<ProjectSummary[]> {
   return invoke('task_projects_list', { workspaceId });
 }
 
 /** Makes a project in a workspace. */
-export function createProject(workspaceId: string, name: string): Promise<import('../issues/model').ProjectSummary> {
+export function createProject(workspaceId: string, name: string): Promise<ProjectSummary> {
   return invoke('task_project_create', { workspaceId, name });
 }
 
 /** Changes a project. */
-export function updateProject(projectId: string, patch: ProjectPatch): Promise<import('../issues/model').ProjectSummary> {
+export function updateProject(projectId: string, patch: ProjectPatch): Promise<ProjectSummary> {
   const args: Record<string, unknown> = { projectId };
   const clear: string[] = [];
   for (const [key, value] of Object.entries(patch)) {

@@ -40,6 +40,11 @@ import { ProjectPage } from './ProjectPage';
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
+/** The rail's width (w-52), the list's beside an open issue (w-[26.25rem]), and the least the issue page needs beside it. */
+const RAIL_WIDTH = 208;
+const LIST_BESIDE_PAGE = 420;
+const PAGE_BESIDE_LIST = 520;
+
 export type IssuesLayout = 'list' | 'board';
 
 function readStored(key: string): string | null {
@@ -138,8 +143,10 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   const [creating, setCreating] = useState(false);
   const keyState = useRef<KeyState>(KEY_STATE);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [narrow, setNarrow] = useState(false);
+  const [width, setWidth] = useState(1000);
   const now = useMemo(() => new Date(), [tasks]);
+  // A narrow pane leaves out the labels and project columns.
+  const narrow = width < 900;
 
   // Display options and filters are kept per place on this computer.
   const placeRef = useRef(place);
@@ -165,7 +172,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const observer = new ResizeObserver(entries => setNarrow((entries[0]?.contentRect.width ?? 1000) < 900));
+    const observer = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? 1000));
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
@@ -254,8 +261,10 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
         return;
       case 'open': if (focused) openTask(focused); return;
       case 'back':
-        if (openId) closeDetail();
-        else setSelected(new Set());
+        if (openId) {
+          closeDetail();
+          focusIssue(openId);
+        } else setSelected(new Set());
         return;
       case 'editTitle':
         if (focused && !openId) setEditingId(focused);
@@ -345,7 +354,16 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     shodh: viewIssues('shodh', tasks, index).length,
   }), [tasks, index]);
   const activeProjects = data.projects.filter(p => !p.archivedAt);
-  const railHidden = narrow && openId !== null;
+  // An open issue sits beside the list only where the list keeps a usable width
+  // (LIST_BESIDE_PAGE beside PAGE_BESIDE_LIST); else the page has the whole width, and
+  // Back gives the list back with the issue focused in it.
+  const pageAlone = openId !== null && width < LIST_BESIDE_PAGE + PAGE_BESIDE_LIST;
+  const railHidden = openId !== null && width < RAIL_WIDTH + LIST_BESIDE_PAGE + PAGE_BESIDE_LIST;
+  const backToList = () => {
+    const id = openId;
+    closeDetail();
+    if (id) focusIssue(id);
+  };
 
   const rail = (
     <nav aria-label={tr('tasks.issuesView.issuesAndProjects')} className="w-52 shrink-0 h-full overflow-y-auto border-e border-shodh-border px-2 py-2 flex flex-col gap-0.5">
@@ -399,7 +417,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     : tr('tasks.projectPage.issues');
 
   const issuesPane = (
-    <div className={cn('h-full flex flex-col min-w-0', openId ? (narrow ? 'w-60 shrink-0 border-e border-shodh-border' : 'w-80 shrink-0 border-e border-shodh-border') : 'flex-1')}>
+    <div className={cn('h-full flex flex-col min-w-0', openId ? 'w-[26.25rem] shrink-0 border-e border-shodh-border' : 'flex-1')}>
       {!openId && (
         <div className="px-3 py-2 flex items-center gap-2 flex-wrap border-b border-shodh-border min-w-0">
           <h2 className="min-w-0 truncate text-body font-semibold text-shodh-text" title={listTitle}>{listTitle}</h2>
@@ -550,7 +568,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   } else {
     main = (
       <div className="flex-1 min-w-0 h-full flex">
-        {issuesPane}
+        {!pageAlone && issuesPane}
         {detailTask && (
           <div className="flex-1 min-w-0 h-full">
             <IssuePage
@@ -560,8 +578,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
               ctx={ctx}
               workspaceName={openedWorkspace}
               fieldRequest={pageField}
-              narrow={narrow}
-              onBack={closeDetail}
+              onBack={backToList}
               onOpen={openTask}
             />
           </div>

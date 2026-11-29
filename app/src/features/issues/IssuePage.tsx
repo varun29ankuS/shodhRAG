@@ -15,8 +15,8 @@ import { IS_MAC_PLATFORM, withShortcut } from '../../lib/shortcuts';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { useTasksStore } from '../tasks/TasksStore';
 import { TaskHistory } from '../tasks/TaskHistory';
-import { ReminderField } from '../tasks/ReminderField';
-import { RepeatField, useRepeat } from '../tasks/RepeatField';
+import { useRepeat } from '../tasks/RepeatField';
+import { ReminderRow, RepeatRow } from './TimingRows';
 import { AskAboutTask } from '../tasks/TaskDetailSheet';
 import { dueLabel } from '../tasks/dueDate';
 import { linkTasks, unlinkTasks } from '../tasks/historyApi';
@@ -43,8 +43,6 @@ interface IssuePageProps {
   workspaceName: string | null;
   /** A property popover a key asked for (`S`, `P`, …); `seq` grows with each ask. */
   fieldRequest: { field: PropertyField; seq: number } | null;
-  /** Narrow: the properties go above the description. */
-  narrow: boolean;
   onBack: () => void;
   onOpen: (id: string) => void;
 }
@@ -386,13 +384,13 @@ function Provenance({ issue }: { issue: TodoItem }) {
   );
 }
 
-export function IssuePage({ issue, index, links, ctx, workspaceName, fieldRequest, narrow, onBack, onOpen }: IssuePageProps) {
+export function IssuePage({ issue, index, links, ctx, workspaceName, fieldRequest, onBack, onOpen }: IssuePageProps) {
   const { updateTask, deleteTask } = useTasksStore();
   const repeat = useRepeat(issue.id);
-  const [openField, setOpenField] = useState<PropertyField | null>(null);
+  const [openField, setOpenField] = useState<PropertyField | 'reminder' | 'repeat' | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [rootRef, tight] = useNarrowRef<HTMLDivElement>(640);
-  const stacked = narrow || tight;
+  const stacked = tight;
 
   useEffect(() => { if (fieldRequest) setOpenField(fieldRequest.field); }, [fieldRequest]);
   useEffect(() => { setOpenField(null); setEditingTitle(false); }, [issue.id]);
@@ -419,10 +417,20 @@ export function IssuePage({ issue, index, links, ctx, workspaceName, fieldReques
           onClose={() => setOpenField(f => (f === field ? null : f))}
         />
       ))}
-      <div className="pt-1">
-        <ReminderField task={issue} onChange={reminder => void updateTask(issue.id, { reminder })} />
-      </div>
-      <RepeatField task={issue} repeat={repeat} />
+      <ReminderRow
+        task={issue}
+        open={openField === 'reminder'}
+        onOpen={() => setOpenField(f => (f === 'reminder' ? null : 'reminder'))}
+        onClose={() => setOpenField(f => (f === 'reminder' ? null : f))}
+        onChange={reminder => void updateTask(issue.id, { reminder })}
+      />
+      <RepeatRow
+        task={issue}
+        repeat={repeat}
+        open={openField === 'repeat'}
+        onOpen={() => setOpenField(f => (f === 'repeat' ? null : 'repeat'))}
+        onClose={() => setOpenField(f => (f === 'repeat' ? null : f))}
+      />
       <div className="flex items-center gap-2 min-w-0">
         <span className="w-20 shrink-0 text-caption text-shodh-text-muted truncate" title={tr('tasks.issuePage.workspace')}>{tr('tasks.issuePage.workspace')}</span>
         <span className="min-w-0 truncate text-small text-shodh-text px-1.5" title={workspaceName ?? tr('tasks.issuePage.none')}>{workspaceName ?? tr('tasks.issuePage.none')}</span>

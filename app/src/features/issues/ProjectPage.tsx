@@ -5,7 +5,7 @@
  * hides it and keeps its issues grouped; Delete keeps its issues, which move to No project.
  */
 import React, { useEffect, useState } from 'react';
-import { Archive, ArchiveRestore, Trash2, TriangleAlert } from 'lucide-react';
+import { Archive, ArchiveRestore, CalendarDays, Trash2, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
 import { notify } from '../../lib/notify';
@@ -19,7 +19,15 @@ import { projectRiskLabel, projectStatusLabel } from './labels';
 import { PropertyPopover } from './PropertyPopover';
 import { createFor, optionsFor } from './properties';
 import type { PropertyContext } from './properties';
-import { ProgressBar, leadText } from './ProjectsList';
+import { ProgressBar, leadText, targetText } from './ProjectsList';
+import { dueInDays, storedDayKey } from '../tasks/dueDate';
+
+/** The target date a choice of the date popover gives (`YYYY-MM-DD`), or null for none. */
+function targetFor(choice: string): string | null {
+  if (choice === '') return null;
+  if (choice.startsWith('date:')) return choice.slice(5);
+  return storedDayKey(dueInDays(null, choice === 'today' ? 0 : choice === 'tomorrow' ? 1 : 7));
+}
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const FIELD_BUTTON = cn('h-7 px-2 rounded-md inline-flex items-center gap-1.5 text-small text-shodh-text hover:bg-shodh-raised min-w-0', FOCUS_RING);
@@ -73,7 +81,7 @@ function ProjectHistory({ project }: { project: ProjectSummary }) {
 
 export function ProjectPage({ project, tasks, index, now, ctx, workspaceName, issues, onDeleted }: ProjectPageProps) {
   const [tab, setTab] = useState<'issues' | 'history'>('issues');
-  const [picking, setPicking] = useState<'status' | 'lead' | null>(null);
+  const [picking, setPicking] = useState<'status' | 'lead' | 'target' | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [description, setDescription] = useState(project.description);
   const [confirming, setConfirming] = useState(false);
@@ -134,15 +142,10 @@ export function ProjectPage({ project, tasks, index, now, ctx, workspaceName, is
           <button type="button" aria-expanded={picking === 'lead'} onClick={() => setPicking(p => (p === 'lead' ? null : 'lead'))} className={FIELD_BUTTON} title={tr('tasks.projectsList.lead')}>
             <span className="truncate" title={lead}>{lead}</span>
           </button>
-          <label className="inline-flex items-center gap-1 text-caption text-shodh-text-muted">
-            {tr('tasks.projectsList.target')}
-            <input
-              type="date"
-              value={project.targetDate ?? ''}
-              onChange={e => void save({ targetDate: e.target.value || null })}
-              className={cn('h-7 w-36 px-1 rounded-md bg-shodh-surface border border-shodh-border text-small text-shodh-text', FOCUS_RING)}
-            />
-          </label>
+          <button type="button" aria-expanded={picking === 'target'} onClick={() => setPicking(p => (p === 'target' ? null : 'target'))} className={FIELD_BUTTON} title={tr('tasks.projectsList.target')}>
+            <CalendarDays className="w-3.5 h-3.5 shrink-0 text-shodh-text-muted" aria-hidden="true" />
+            <span className="truncate">{project.targetDate ? targetText(project.targetDate) : tr('tasks.projectPage.noTarget')}</span>
+          </button>
           <ProgressBar done={progress.done} total={progress.total} />
           {risk && (
             <span className="min-w-0 inline-flex items-center gap-1 text-caption text-shodh-warning">
@@ -174,6 +177,17 @@ export function ProjectPage({ project, tasks, index, now, ctx, workspaceName, is
               options={PROJECT_STATUSES.map(s => ({ value: s, label: projectStatusLabel(s) }))}
               selected={[project.status]}
               onPick={status => void save({ status })}
+              onClose={() => setPicking(null)}
+            />
+          )}
+          {picking === 'target' && (
+            <PropertyPopover
+              className="absolute top-8 start-24"
+              title={tr('tasks.projectsList.target')}
+              options={optionsFor('due', [], ctx).map(o => (o.value === '' ? { ...o, label: tr('tasks.projectPage.noTarget') } : o))}
+              selected={project.targetDate ? [] : ['']}
+              create={createFor('due')}
+              onPick={value => void save({ targetDate: targetFor(value) })}
               onClose={() => setPicking(null)}
             />
           )}

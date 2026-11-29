@@ -98,7 +98,7 @@ function IssueRowView({ issue, props }: { issue: TodoItem; props: IssueListProps
   const blockedText = blocked ? tr('tasks.issueList.blockedBy', { key: blockers.map(b => b.key ?? b.title).join(', ') }) : '';
   return (
     <>
-      <span role="gridcell" className="w-16 shrink-0 text-caption font-mono text-shodh-text-faint truncate" title={issue.key ?? ''}>{issue.key ?? ''}</span>
+      <span role="gridcell" className="min-w-[3rem] max-w-[4.5rem] shrink-0 text-caption font-mono text-shodh-text-faint truncate" title={issue.key ?? ''}>{issue.key ?? ''}</span>
       <span role="gridcell" className="shrink-0 inline-flex text-shodh-text-muted" title={statusLabel(issue.status)}>
         <StatusIcon status={issue.status} />
         <span className="sr-only">{statusLabel(issue.status)}</span>
@@ -111,19 +111,21 @@ function IssueRowView({ issue, props }: { issue: TodoItem; props: IssueListProps
             {issue.title}
           </span>
         )}
+        {/* After the title, and the first to give way: they shrink to their icons
+            long before the title is cut. */}
         {!compact && kids.total > 0 && (
           <span className="shrink-0 text-caption tabular-nums text-shodh-text-muted" title={tr('tasks.issueList.subIssuesDone', { done: kids.done, total: kids.total })}>
             {kids.done}/{kids.total}
           </span>
         )}
         {!compact && blocked && (
-          <span className="shrink-0 inline-flex items-center gap-1 text-caption text-shodh-error" title={blockedText}>
-            <OctagonAlert className="w-3 h-3" aria-hidden="true" />
-            {tr('tasks.issueList.blocked')}
+          <span className="min-w-3 shrink-[100] inline-flex items-center gap-1 text-caption text-shodh-error" title={blockedText}>
+            <OctagonAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span className="truncate" title={blockedText}>{tr('tasks.issueList.blocked')}</span>
           </span>
         )}
         {!compact && risk && !blocked && (
-          <span className="min-w-0 inline-flex items-center gap-1 text-caption text-shodh-warning" title={riskLabel(risk)}>
+          <span className="min-w-3 shrink-[100] inline-flex items-center gap-1 text-caption text-shodh-warning" title={riskLabel(risk)}>
             <TriangleAlert className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span className="truncate" title={riskLabel(risk)}>{riskLabel(risk)}</span>
           </span>
@@ -140,8 +142,8 @@ function IssueRowView({ issue, props }: { issue: TodoItem; props: IssueListProps
             ))}
           </span>}
           {density === 'full' && <span role="gridcell" className="w-28 shrink-0 truncate text-caption text-shodh-text-muted" title={project}>{project}</span>}
-          <span role="gridcell" className="w-20 shrink-0 truncate text-caption text-shodh-text-muted" title={assignee}>{assignee}</span>
-          <span role="gridcell" className={cn('w-20 shrink-0 truncate text-caption', overdue ? 'text-shodh-error' : 'text-shodh-text-muted')} title={issue.dueDate ? dueLabel(issue.dueDate, now) : ''}>
+          <span role="gridcell" className="max-w-[6rem] shrink-0 truncate text-caption text-shodh-text-muted" title={assignee}>{assignee}</span>
+          <span role="gridcell" className={cn('max-w-[6rem] shrink-0 truncate text-caption', overdue ? 'text-shodh-error' : 'text-shodh-text-muted')} title={issue.dueDate ? dueLabel(issue.dueDate, now) : ''}>
             {issue.dueDate ? dueLabel(issue.dueDate, now) : ''}
           </span>
           <span role="gridcell" className={cn('w-5 shrink-0 inline-flex justify-center', PRIORITY_TEXT[issue.priority] ?? 'text-shodh-text-faint')} title={priorityLabel(issue.priority)}>

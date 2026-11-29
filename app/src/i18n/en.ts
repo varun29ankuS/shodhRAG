@@ -415,6 +415,7 @@ export const en = {
   "tasks.projectPage.issues": "Issues",
   "tasks.projectPage.noChanges": "No changes yet",
   "tasks.projectPage.noLead": "No lead",
+  "tasks.projectPage.noTarget": "No target",
   "tasks.projectPage.restore": "Restore",
   "tasks.projectsList.archived": "Archived",
   "tasks.projectsList.couldNotMake": "Could not make the project",
@@ -438,6 +439,14 @@ export const en = {
   "tasks.properties.undo": "Undo",
   "tasks.propertyPopover.noMatch": "No match",
   "tasks.propertyPopover.typeToFilter": "Type to filter…",
+  "tasks.timingRows.aboutRepeat": "About Repeat",
+  "tasks.timingRows.doesNotRepeat": "Does not repeat",
+  "tasks.timingRows.noReminder": "No reminder",
+  "tasks.timingRows.rang": "Rang",
+  "tasks.timingRows.reminder": "Reminder",
+  "tasks.timingRows.repeat": "Repeat",
+  "tasks.timingRows.setADueDateFirst": "Set a due date first",
+  "tasks.timingRows.snoozedUntil": "Snoozed until {when}",
   "tasks.workspacePage.openInTasks": "Open in Tasks",
 } as const;
 

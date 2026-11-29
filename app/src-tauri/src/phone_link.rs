@@ -1175,6 +1175,14 @@ async fn dispatch(
         }
         "update_task" => {
             let a: TaskPatchArgs = args(raw)?;
+            // The phone shows sub-issues and owners but does not change them (plan PR 7,
+            // decision 5): it sends neither, and may not clear a parent.
+            if a.clear
+                .as_ref()
+                .is_some_and(|c| c.iter().any(|f| f.trim() == "parent_id"))
+            {
+                return Err(invalid("The phone does not change sub-issues."));
+            }
             reply(
                 crate::calendar_commands::update_task(
                     app.clone(),
@@ -1189,6 +1197,8 @@ async fn dispatch(
                     a.project,
                     a.workspace_id,
                     a.reminder,
+                    None,
+                    None,
                     a.clear,
                 )
                 .await,

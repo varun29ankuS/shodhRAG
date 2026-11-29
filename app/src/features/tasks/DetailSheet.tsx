@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { FOCUS_RING } from './fields';
+import { stampLine } from './stamps';
 
 /** Controls whose own Esc handling cancels an edit in progress. */
 const EDITABLE = 'input, textarea, select, [contenteditable="true"]';
@@ -13,6 +14,17 @@ const EDITABLE = 'input, textarea, select, [contenteditable="true"]';
  * motion tokens. Esc pressed inside a text or date field only cancels that
  * field's edit; the next Esc closes the sheet.
  */
+/** The footer's "Created …" line, on one line; cut with an ellipsis (whole in its title) only if the sheet is narrower than it. */
+function StampLine({ createdAt, updatedAt }: { createdAt: string; updatedAt: string | null }) {
+  const line = stampLine(createdAt, updatedAt, new Date());
+  if (!line) return null;
+  return (
+    <span className="me-auto min-w-0 truncate text-caption text-shodh-text-faint" title={line}>
+      {line}
+    </span>
+  );
+}
+
 export default function DetailSheet({
   open,
   onClose,
@@ -20,6 +32,7 @@ export default function DetailSheet({
   kindLabel,
   children,
   footer,
+  stamps,
   keepFocus = false,
 }: {
   open: boolean;
@@ -30,6 +43,8 @@ export default function DetailSheet({
   kindLabel: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /** When the record was made and last changed: "Created …", with "Edited …" after a change. */
+  stamps?: { createdAt: string; updatedAt?: string | null };
   /**
    * Opened by the assistant (`show_calendar`): the sheet opens beside what the user is
    * doing, not over it: no focus trap or overlay, and the focus stays where it was.
@@ -79,8 +94,9 @@ export default function DetailSheet({
           <div className="relative flex-1 min-h-0 overflow-y-auto scrollbar-thin px-3 pb-4 flex flex-col gap-4">
             {children}
           </div>
-          {footer && (
+          {(footer || stamps) && (
             <footer className="shrink-0 flex items-center gap-2 px-5 py-3 border-t border-shodh-border-subtle">
+              {stamps && <StampLine createdAt={stamps.createdAt} updatedAt={stamps.updatedAt ?? null} />}
               {footer}
             </footer>
           )}

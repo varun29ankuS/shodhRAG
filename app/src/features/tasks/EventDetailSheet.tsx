@@ -61,6 +61,7 @@ export default function EventDetailSheet({ event, onClose }: { event: CalendarEv
       keepFocus={detailByAssistant}
       title={`Event: ${shown.title}`}
       kindLabel="Event"
+      stamps={{ createdAt: shown.createdAt }}
       footer={
         <button
           type="button"

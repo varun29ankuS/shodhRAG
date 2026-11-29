@@ -25,13 +25,6 @@ const PRIORITY_SELECTED: Record<string, string> = {
   none: 'text-shodh-text-muted',
 };
 
-function formatStamp(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
 /** Where a task came from, when not typed in by the user. */
 export function Provenance({ source, sourceRef }: { source: string; sourceRef?: string | null }) {
   if (source !== 'agent' && source !== 'document' && !sourceRef) return null;
@@ -298,12 +291,9 @@ export default function TaskDetailSheet({ task, onClose }: { task: TodoItem | nu
       keepFocus={detailByAssistant}
       title={`Task: ${shown.title}`}
       kindLabel="Task"
+      stamps={{ createdAt: shown.createdAt, updatedAt: shown.updatedAt }}
       footer={
         <>
-          <span className="me-auto text-caption text-shodh-text-faint">
-            Created {formatStamp(shown.createdAt)}
-            {shown.updatedAt !== shown.createdAt && <> · Edited {formatStamp(shown.updatedAt)}</>}
-          </span>
           <button
             type="button"
             onClick={() => deleteTask(shown.id)}

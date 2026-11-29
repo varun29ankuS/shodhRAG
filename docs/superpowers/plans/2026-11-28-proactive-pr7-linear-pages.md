@@ -18,7 +18,7 @@ navigation says (Ask, Workspaces, Library, Tasks, Automations, Activity, Setting
 Inside it:
 
 - **The left rail:**
-  - My issues, Inbox (assigned to Shodh, waiting on you), All issues, Projects;
+  - My issues, Shodh's issues (assigned to Shodh, those waiting on you first), All issues, Projects;
   - then each workspace, with its projects under it.
 - **Calendar** stays as a tab of the view, beside List and Board.
 - **A workspace's page** keeps its tasks section, which opens the same list filtered to that workspace.
@@ -145,7 +145,7 @@ Decision 5 sets how much of this the phone shows. In every option:
 - **Phone:** golden screens for keys and statuses, and an old-shape payload still renders.
 - **Tour:** the shots above, in both themes, with no clipped text and three whole chats.
 
-## Order of work (one PR, small commits)
+## Order of work (superseded by "Delivery" below)
 
 1. Pure models: grouping, filters, ordering, progress, at risk, keys, and the palette's action table, with tests.
 2. Issue list and board on the models (virtualised), with display options.
@@ -192,3 +192,54 @@ All A:
 6. **Assignee:** you, Shodh, or a name kept as a plain label that notifies no one.
 
 Coding starts once PR 6 (#221) is green; this PR builds on it.
+
+## Decided (2026-11-29)
+
+- **The rail entry is "Shodh's issues":** issues assigned to Shodh, those waiting on the user first. The word
+  "Inbox" is not used anywhere in Tasks (the app's Inbox is the bell's).
+- **Delivery: three PRs in sequence.**
+  - **7a (#222):** the pure models, the issue list and board, the issue page, the projects list and project
+    page, the workspace's issue key field, the keyboard map and palette entries, the Notes label fix, and every
+    tour scene of these in the four places (`launch_probe.rs`, `LaunchProbeHost.tsx`, the tour tests,
+    `release.yml`). #222 leaves draft only when 7a is complete.
+  - **7b:** the assistant's tools (section 7), after 7a merges.
+  - **7c:** the phone (section 8), after 7b.
+
+## 7a: how it is built
+
+What PR 6 left, and what 7a adds to the backend (`calendar_commands.rs`, `task_db.rs`; each command in `lib.rs`,
+`permissions/main-window.json`, `agent-coverage.json`, and named literally in a loaded frontend module):
+
+- `update_task` gains `parent_id` and `owner` (and `clear: ["parent_id"]`); `TaskPatch` has both already.
+- Projects: `task_projects_list` (all, or a workspace's; each with status, lead, target date, archived, and
+  counts of its issues by status category, so progress is never stored), `task_project_create`
+  (workspace, name), `task_project_update` (name, description, status, lead, target date, archive / restore).
+  `task_project_delete` exists.
+- Links: `task_links` (a task's links in both directions, with the other task's key and title) and
+  `task_unlink`. `task_link` exists.
+- Labels: `task_labels` (name, colour) for the label picker.
+
+Frontend (`app/src/features/issues/`, beside `features/tasks/`; every string through `tr()` with keys under a
+new `tasks.` area, which the i18n gate's key rule gains):
+
+- `model.ts` (pure, tested): grouping by status, priority, assignee, project or label; filters (status,
+  priority, assignee, label, project, due window, has sub-issues, blocked); ordering (priority, due, updated,
+  created, manual); progress; at risk with its reason; the views My issues / Shodh's issues / All issues.
+- `keys.ts` (pure, tested): the key map of section 5 as a table of key -> action id, the focus rule (no key
+  while a field has focus), and the palette entries made from the same table.
+- `IssuesView.tsx`: the left rail (views, Projects, workspaces with their projects), the toolbar (List /
+  Board / Calendar, grouping, ordering, filter chips, `/`), `IssueList.tsx` (grouped, virtualised with
+  `@tanstack/react-virtual`, an ARIA grid) and the board (the existing `TaskBoard` columns, grouped by the
+  chosen property).
+- `IssuePage.tsx`: the full page beside the list: title and description in place, the properties column with
+  one popover per property (`PropertyPopover.tsx`, type to filter), sub-issues, relations, checklist, History.
+- `ProjectsList.tsx` and `ProjectPage.tsx`: the table and the page of section 2.
+- The issue key field in the workspace's settings.
+- The display options are kept per view and workspace in `localStorage`, read in try/catch.
+
+Tour scenes (each in both themes, at 1000x700, with no clipped text and three whole chats where the sidebar
+shows): `issues-my`, `issues-board`, `issue-page`, `projects-list`, `project-page`, `issue-status-popover`,
+`issues-palette`, `workspace-issue-key`, `issues-shodh-empty`. The probe seeds a workspace with two projects,
+a dozen issues across statuses, priorities and owners, a sub-issue and a blocking link, once, before the first
+view.
+

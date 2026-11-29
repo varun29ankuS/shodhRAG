@@ -98,8 +98,10 @@ export function IssueBoard(props: IssueBoardProps) {
   const { groups, projectNames, onMove, index, label } = props;
   const [over, setOver] = useState<string | null>(null);
   return (
-    <div role="grid" aria-label={label} className="absolute inset-0 overflow-x-auto overflow-y-hidden">
-      <div className="h-full flex gap-3 px-3 pb-3 min-w-max">
+    // A flex row, so the columns take their height from what the horizontal scrollbar
+    // leaves (a 100% height would count the scrollbar's room too).
+    <div role="grid" aria-label={label} className="absolute inset-0 flex overflow-x-auto overflow-y-hidden">
+      <div className="flex gap-3 px-3 pb-3 min-w-max min-h-0">
         {groups.map((group, column) => {
           const title = groupTitle(group, projectNames);
           return (
@@ -115,7 +117,7 @@ export function IssueBoard(props: IssueBoardProps) {
                 const issue = index.byId.get(e.dataTransfer.getData(DRAG_TYPE));
                 if (issue) onMove(issue, group.value);
               }}
-              className={cn('w-64 shrink-0 h-full flex flex-col rounded-xl bg-shodh-raised', over === group.id && 'ring-2 ring-shodh-accent')}
+              className={cn('w-64 shrink-0 min-h-0 flex flex-col rounded-xl bg-shodh-raised', over === group.id && 'ring-2 ring-shodh-accent')}
             >
               <div role="row" className="h-9 px-3 flex items-center gap-1.5 shrink-0">
                 <span role="columnheader" className="min-w-0 flex items-center gap-1.5 text-small font-semibold text-shodh-text">

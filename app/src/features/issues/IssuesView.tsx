@@ -424,25 +424,28 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
               {ORDERINGS.map(o => <option key={o} value={o}>{orderingLabel(o)}</option>)}
             </select>
           </label>
-          <button
-            type="button"
-            aria-pressed={display.showSubIssues}
-            onClick={() => changeDisplay({ ...display, showSubIssues: !display.showSubIssues })}
-            className={cn('h-7 px-2 rounded-md text-small', display.showSubIssues ? 'bg-shodh-raised text-shodh-text' : 'text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}
-          >
+          <label className="h-7 px-1 inline-flex items-center gap-1.5 text-small text-shodh-text-muted cursor-pointer">
+            <input
+              type="checkbox"
+              checked={display.showSubIssues}
+              onChange={() => changeDisplay({ ...display, showSubIssues: !display.showSubIssues })}
+              className={cn('w-4 h-4 accent-shodh-accent', FOCUS_RING)}
+            />
             {tr('tasks.issuesView.subIssues')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreating(true)}
-            title={withShortcut(tr('tasks.keys.newIssue'), 'issueNew', IS_MAC_PLATFORM)}
-            className={cn('h-7 px-2 rounded-md inline-flex items-center gap-1 text-small text-shodh-text bg-shodh-raised hover:bg-shodh-pressed', FOCUS_RING)}
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            {tr('tasks.keys.newIssue')}
-          </button>
-          <div className="basis-full min-w-0">
-            <FilterBar filters={filters} onChange={changeFilters} projects={data.projects} labels={data.labels} people={people} openSignal={filterSignal} />
+          </label>
+          <div className="basis-full min-w-0 flex items-start gap-2">
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              title={withShortcut(tr('tasks.keys.newIssue'), 'issueNew', IS_MAC_PLATFORM)}
+              className={cn('shrink-0 h-7 px-2 rounded-md inline-flex items-center gap-1 text-small text-shodh-text bg-shodh-raised hover:bg-shodh-pressed', FOCUS_RING)}
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              {tr('tasks.keys.newIssue')}
+            </button>
+            <div className="flex-1 min-w-0">
+              <FilterBar filters={filters} onChange={changeFilters} projects={data.projects} labels={data.labels} people={people} openSignal={filterSignal} />
+            </div>
           </div>
         </div>
       )}

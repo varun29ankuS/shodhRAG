@@ -151,6 +151,10 @@ export function RepeatField({ task, repeat }: { task: TodoItem; repeat: RepeatSt
     void run(action, () => repeatDecide(view.jobId, action as RepeatChoice));
   };
 
+  // The state line and the actions take room only when they have something to show: a
+  // task that does not repeat shows the choice alone, with nothing reserved under it.
+  const stated = !!error || !!slot.word || !!slot.text;
+
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1.5">
@@ -181,11 +185,13 @@ export function RepeatField({ task, repeat }: { task: TodoItem; repeat: RepeatSt
           {busy === 'menu' && <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none text-shodh-text-faint" />}
         </span>
       </div>
+      {/* Always there for screen readers (a live region must exist before it speaks);
+          it takes room only when it says something. */}
       <p
         id={stateId}
         aria-live="polite"
         title={error ?? (slot.text || undefined)}
-        className={cn('min-h-5 leading-5 text-caption truncate', error ? 'text-shodh-error' : 'text-shodh-text-muted')}
+        className={stated ? cn('leading-5 text-caption truncate', error ? 'text-shodh-error' : 'text-shodh-text-muted') : 'sr-only'}
       >
         {error ? error : (
           <>
@@ -195,6 +201,7 @@ export function RepeatField({ task, repeat }: { task: TodoItem; repeat: RepeatSt
           </>
         )}
       </p>
+      {actions.length > 0 && (
       <div className="h-8 flex items-center gap-1.5" role="group" aria-label="Repeat actions">
         {actions.map(action => (
           <button
@@ -208,6 +215,7 @@ export function RepeatField({ task, repeat }: { task: TodoItem; repeat: RepeatSt
           </button>
         ))}
       </div>
+      )}
     </div>
   );
 }

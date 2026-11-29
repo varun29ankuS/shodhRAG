@@ -366,6 +366,14 @@ pub enum NavigationTarget {
         automation_id: String,
         run_id: Option<String>,
     },
+    /// Show Tasks' issue views: a view (`my`, `shodh`, `all` or `projects`), a
+    /// workspace's issues, a project's page or an issue's page, highlighted.
+    Issues {
+        view: Option<String>,
+        workspace_id: Option<String>,
+        project_id: Option<String>,
+        task_id: Option<String>,
+    },
 }
 
 /// The `view` of a `navigated` event that opens the System status panel
@@ -379,7 +387,7 @@ impl NavigationTarget {
     /// Every target kind, as serialised in `kind`. [`Self::kind`] is an
     /// exhaustive match, so a new variant cannot compile until it has a kind,
     /// and the coverage test checks this list against the frontend.
-    pub const KINDS: [&'static str; 15] = [
+    pub const KINDS: [&'static str; 16] = [
         "document",
         "calendar",
         "conversation",
@@ -395,6 +403,7 @@ impl NavigationTarget {
         "library",
         "status",
         "automation",
+        "issues",
     ];
 
     /// This target's `kind`.
@@ -415,6 +424,7 @@ impl NavigationTarget {
             Self::Library { .. } => "library",
             Self::Status { .. } => "status",
             Self::Automation { .. } => "automation",
+            Self::Issues { .. } => "issues",
         }
     }
 }
@@ -1206,6 +1216,16 @@ mod tests {
                 },
                 "automation",
                 vec!["automationId", "runId"],
+            ),
+            (
+                NavigationTarget::Issues {
+                    view: None,
+                    workspace_id: Some("ws-1".into()),
+                    project_id: Some("proj-1".into()),
+                    task_id: Some("t1".into()),
+                },
+                "issues",
+                vec!["view", "workspaceId", "projectId", "taskId"],
             ),
         ]
     }

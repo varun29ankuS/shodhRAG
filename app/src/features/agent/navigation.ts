@@ -58,6 +58,10 @@ export const SETTINGS_SECTIONS: readonly string[] = ['models', 'search', 'tools'
 /** Parts of the Library a target may open: the snippet shelf, the paper graph, a paper's page, a coding session (at a receipt), What's new. */
 export const LIBRARY_SECTIONS: readonly string[] = ['snippets', 'graph', 'paper', 'recall', 'whats_new'];
 
+/** The issue views a target may open (`show_tasks`; Rust's `ISSUE_VIEWS`). */
+export const ISSUE_VIEWS = ['my', 'shodh', 'all', 'projects'] as const;
+type IssueViewName = (typeof ISSUE_VIEWS)[number];
+
 /** Panes of an artifact a target may open (`open_artifact`). */
 export const ARTIFACT_PANES: readonly string[] = ['preview', 'files', 'versions'];
 
@@ -171,6 +175,17 @@ export function parseTarget(value: unknown): NavigationTarget | null {
     case 'automation': {
       const automationId = reqString(value.automationId);
       return automationId ? { kind: 'automation', automationId, runId: optString(value.runId) } : null;
+    }
+    case 'issues': {
+      const view = optString(value.view);
+      const target = {
+        kind: 'issues' as const,
+        view: view && (ISSUE_VIEWS as readonly string[]).includes(view) ? (view as IssueViewName) : null,
+        workspaceId: optString(value.workspaceId),
+        projectId: optString(value.projectId),
+        taskId: optString(value.taskId),
+      };
+      return target.view || target.workspaceId || target.projectId || target.taskId ? target : null;
     }
     default:
       return null;

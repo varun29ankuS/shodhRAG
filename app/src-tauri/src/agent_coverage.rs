@@ -368,6 +368,9 @@ pub(crate) mod tests {
             "library" => Some("features/library/LibraryView.tsx"),
             "status" => Some("components/shell/SystemStatusStrip.tsx"),
             "automation" => Some("features/automations/AutomationsView.tsx"),
+            // Tasks is mounted in every layout, so it takes the target and hands it to the
+            // issue views as a request (`features/issues/location.ts`).
+            "issues" => Some("features/tasks/TasksView.tsx"),
             _ => Some("(no owner: add the kind to kind_owner)"),
         }
     }

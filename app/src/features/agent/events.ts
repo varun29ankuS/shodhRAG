@@ -335,6 +335,18 @@ export interface AutomationTarget {
   runId: string | null;
 }
 
+/**
+ * Tasks' issue views (`show_tasks`): a view (`my`, `shodh`, `all`, `projects`), a
+ * workspace's issues, a project's page or an issue's page, highlighted.
+ */
+export interface IssuesTarget {
+  kind: "issues";
+  view: "my" | "shodh" | "all" | "projects" | null;
+  workspaceId: string | null;
+  projectId: string | null;
+  taskId: string | null;
+}
+
 export type NavigationTarget =
   | DocumentTarget
   | CalendarTarget
@@ -350,7 +362,8 @@ export type NavigationTarget =
   | SettingTarget
   | LibraryTarget
   | StatusTarget
-  | AutomationTarget;
+  | AutomationTarget
+  | IssuesTarget;
 
 export interface NavigatedEvent {
   type: "navigated";

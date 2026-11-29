@@ -30,12 +30,18 @@ use shodh_rag::harness::tools::{
 use shodh_rag::harness::RiskTier;
 use shodh_rag::workspaces::Workspace;
 
+use super::issues::{
+    issue_ref, owner_value_words, owner_words, parse_owner, resolve_project, resolve_task, risk_of,
+    risk_words, today, Blockers, Risk,
+};
 use super::{invalid, limit_arg, str_arg, AgentHost, CalendarChange};
 use crate::calendar_store::{
-    apply_event_patch, apply_task_patch, list_events, list_tasks, parse_moment, CalendarError,
-    CalendarEvent, CalendarStore, EventFilter, EventPatch, FieldChange, Moment, NewEvent, NewTask,
-    SubtaskSpec, TaskFilter, TaskPatch, TodoItem, PRIORITIES, STATUSES,
+    apply_event_patch, apply_task_patch, is_closed, list_events, list_tasks, parse_moment,
+    CalendarData, CalendarError, CalendarEvent, CalendarStore, EventFilter, EventPatch,
+    FieldChange, Moment, NewEvent, NewTask, Owner, SubtaskSpec, TaskFilter, TaskPatch, TodoItem,
+    PRIORITIES, STATUSES,
 };
+use crate::task_db::{TaskDb, TaskLinkView};
 
 const DEFAULT_LIST: usize = 25;
 const MAX_LIST: usize = 100;
@@ -43,6 +49,10 @@ const MAX_LIST: usize = 100;
 const MAX_LISTED_WORKSPACES: usize = 20;
 /// How an approval card shows a task that belongs to no workspace.
 const NO_WORKSPACE: &str = "No workspace";
+/// The views `list_tasks` narrows to: the user's open tasks, and the open ones at risk.
+const LIST_VIEWS: [&str; 2] = ["my_work", "at_risk"];
+/// Most labels a task is given.
+const MAX_LABELS: usize = 20;
 
 pub(super) fn register(
     registry: &mut ToolRegistry,
@@ -62,12 +72,12 @@ pub(super) fn register(
     Ok(())
 }
 
-fn store(host: &AgentHost) -> CalendarStore {
+pub(super) fn store(host: &AgentHost) -> CalendarStore {
     CalendarStore::in_dir(&host.data_dir)
 }
 
 /// Map a storage error to what the model sees.
-fn tool_error(tool: &str, error: CalendarError) -> ToolError {
+pub(super) fn tool_error(tool: &str, error: CalendarError) -> ToolError {
     match error {
         CalendarError::TaskNotFound(id) => ToolError::NotFound(format!(
             "No task has id {id}. Call list_tasks for valid ids."
@@ -97,21 +107,101 @@ fn changes_json(changes: &[FieldChange]) -> Value {
 }
 
 /// Workspace names by id.
-type WorkspaceNames = HashMap<String, String>;
+pub(super) type WorkspaceNames = HashMap<String, String>;
 
-fn task_line(task: &TodoItem, names: &WorkspaceNames) -> Value {
+/// What a task's line shows besides its own fields: the keys of the tasks it names, its
+/// links, and why it is at risk.
+struct LineContext<'a> {
+    by_id: HashMap<&'a str, &'a TodoItem>,
+    /// Every `blocks` link, as (blocker, blocked).
+    blocks: &'a [(String, String)],
+    /// Every link, blocks, relates and duplicate_of.
+    links: &'a [TaskLinkView],
+    blockers: Blockers<'a>,
+    today: NaiveDate,
+}
+
+impl<'a> LineContext<'a> {
+    fn new(
+        tasks: &'a [TodoItem],
+        blocks: &'a [(String, String)],
+        links: &'a [TaskLinkView],
+    ) -> Self {
+        Self {
+            by_id: tasks.iter().map(|t| (t.id.as_str(), t)).collect(),
+            blocks,
+            links,
+            blockers: Blockers::new(tasks, blocks),
+            today: today(),
+        }
+    }
+
+    /// Task `id` by its key (or title), or the id when it is not loaded.
+    fn name_of(&self, id: &str) -> String {
+        self.by_id
+            .get(id)
+            .map_or_else(|| id.to_string(), |t| issue_ref(t))
+    }
+
+    fn risk(&self, task: &TodoItem) -> Option<Risk<'a>> {
+        risk_of(task, &self.blockers, self.today)
+    }
+}
+
+fn task_line(task: &TodoItem, names: &WorkspaceNames, lines: &LineContext<'_>) -> Value {
     let done = task.subtasks.iter().filter(|s| s.completed).count();
     let workspace = task
         .workspace_id
         .as_ref()
         .map(|id| json!({ "id": id, "name": names.get(id) }));
+    let blocks: Vec<String> = lines
+        .blocks
+        .iter()
+        .filter(|(from, _)| *from == task.id)
+        .map(|(_, to)| lines.name_of(to))
+        .collect();
+    let blocked_by: Vec<String> = lines
+        .blocks
+        .iter()
+        .filter(|(_, to)| *to == task.id)
+        .map(|(from, _)| lines.name_of(from))
+        .collect();
+    let relates: Vec<String> = lines
+        .links
+        .iter()
+        .filter(|l| l.kind == "relates")
+        .filter_map(|l| {
+            if l.from == task.id {
+                Some(lines.name_of(&l.to))
+            } else if l.to == task.id {
+                Some(lines.name_of(&l.from))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let duplicate_of: Vec<String> = lines
+        .links
+        .iter()
+        .filter(|l| l.kind == "duplicate_of" && l.from == task.id)
+        .map(|l| lines.name_of(&l.to))
+        .collect();
     json!({
         "id": task.id,
+        "key": task.key,
         "title": task.title,
         "due": task.due_date,
         "status": task.status,
         "priority": task.priority,
+        "owner": owner_words(&task.owner),
+        "labels": task.tags,
         "project": task.project,
+        "parent": task.parent_id.as_deref().map(|id| lines.name_of(id)),
+        "blocks": (!blocks.is_empty()).then_some(blocks),
+        "blockedBy": (!blocked_by.is_empty()).then_some(blocked_by),
+        "relatesTo": (!relates.is_empty()).then_some(relates),
+        "duplicateOf": (!duplicate_of.is_empty()).then_some(duplicate_of),
+        "atRisk": lines.risk(task).as_ref().map(risk_words),
         "workspace": workspace,
         "reminder": task.snoozed_until.as_ref().or(task.reminder.as_ref()),
         "subtasks": if task.subtasks.is_empty() {
@@ -137,7 +227,7 @@ fn event_line(event: &CalendarEvent) -> Value {
 
 /// Every workspace, archived ones included (a task may stay in an archived
 /// workspace).
-async fn all_workspaces(host: &AgentHost) -> Result<Vec<Workspace>, ToolError> {
+pub(super) async fn all_workspaces(host: &AgentHost) -> Result<Vec<Workspace>, ToolError> {
     host.workspaces
         .run(|s| s.list(true))
         .await
@@ -147,7 +237,7 @@ async fn all_workspaces(host: &AgentHost) -> Result<Vec<Workspace>, ToolError> {
         })
 }
 
-fn workspace_names(workspaces: &[Workspace]) -> WorkspaceNames {
+pub(super) fn workspace_names(workspaces: &[Workspace]) -> WorkspaceNames {
     workspaces
         .iter()
         .map(|w| (w.id.clone(), w.name.clone()))
@@ -179,7 +269,7 @@ fn valid_workspaces_text(workspaces: &[Workspace]) -> String {
 /// The workspace `value` names: its id, or its name (ignoring case). A value
 /// that matches nothing, or a name several workspaces share, is an error that
 /// lists the candidates; nothing is guessed.
-fn resolve_workspace<'a>(
+pub(super) fn resolve_workspace<'a>(
     workspaces: &'a [Workspace],
     value: &str,
 ) -> Result<&'a Workspace, ToolError> {
@@ -238,7 +328,7 @@ async fn workspace_arg(
 /// names (`null` for none), else the chat's workspace (the app sets the scope
 /// from the conversation's workspace). The preview and the write both call
 /// this, so the approval card names the workspace the task lands in.
-async fn new_task_workspace(
+pub(super) async fn new_task_workspace(
     host: &AgentHost,
     tool: &str,
     args: &Value,
@@ -274,7 +364,7 @@ fn name_workspace_changes(changes: &mut [FieldChange], names: &WorkspaceNames) {
     }
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -290,6 +380,15 @@ fn describe_changes(changes: &[FieldChange]) -> String {
 // ── Repeats ────────────────────────────────────────────────────────────────
 
 /// What `repeat` takes: a typed schedule whose time of day follows the task's due time.
+/// What `labels` takes: label names (a new name makes the label).
+fn labels_schema() -> Value {
+    json!({
+        "type": "array",
+        "maxItems": MAX_LABELS,
+        "items": {"type": "string", "minLength": 1, "maxLength": 60}
+    })
+}
+
 fn repeat_schema() -> Value {
     json!({
         "type": "object",
@@ -377,6 +476,188 @@ fn repeat_next_arg(
     }
 }
 
+// ── Issue fields: project, parent, owner, labels ───────────────────────────
+
+/// The issue fields a `create_task` or `update_task` call sets, resolved and checked.
+/// `None` keeps a field; `Some(None)` clears project or parent.
+#[derive(Debug, Default)]
+struct IssueFields {
+    /// The project's stored name (the task database finds the project by it).
+    project: Option<Option<String>>,
+    /// The parent's id.
+    parent: Option<Option<String>>,
+    owner: Option<Owner>,
+    labels: Option<Vec<String>>,
+}
+
+/// The `labels` argument: trimmed, blanks left out, each name once (ignoring case).
+fn labels_arg(tool: &str, args: &Value) -> Result<Option<Vec<String>>, ToolError> {
+    let Some(value) = args.get("labels") else {
+        return Ok(None);
+    };
+    let Some(items) = value.as_array() else {
+        return Err(invalid(tool, "`labels` is a list of label names"));
+    };
+    let mut labels: Vec<String> = Vec::new();
+    for item in items {
+        let Some(name) = item.as_str().map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if !labels
+            .iter()
+            .any(|l| l.to_lowercase() == name.to_lowercase())
+        {
+            labels.push(name.to_string());
+        }
+    }
+    if labels.len() > MAX_LABELS {
+        return Err(invalid(
+            tool,
+            format!("a task has at most {MAX_LABELS} labels"),
+        ));
+    }
+    Ok(Some(labels))
+}
+
+/// The issue fields of a call for a task (`task_id`, absent for a new task) that will be in
+/// `workspace`. A project is one of that workspace's (by id or name; another workspace's
+/// is refused, naming it, and none is made); while tasks are kept in the calendar file
+/// there are no projects, and the name is kept as given. A parent is an issue of the same
+/// workspace, by id or key.
+async fn issue_fields(
+    host: &AgentHost,
+    tool: &str,
+    args: &Value,
+    data: &CalendarData,
+    task_id: Option<&str>,
+    workspace: Option<&str>,
+) -> Result<IssueFields, ToolError> {
+    let db = store(host).task_db().cloned();
+    let project = match nullable_arg(args, "project") {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(value)) if value.is_empty() => Some(None),
+        Some(Some(value)) => match db.as_deref() {
+            None => Some(Some(value)),
+            Some(db) => {
+                let Some(workspace) = workspace else {
+                    return Err(invalid(
+                        tool,
+                        "a project belongs to a workspace: give the task a workspace too",
+                    ));
+                };
+                let workspaces = all_workspaces(host).await?;
+                let projects = db.projects(None).map_err(ToolError::Failed)?;
+                let found = resolve_project(
+                    tool,
+                    &projects,
+                    &value,
+                    Some(workspace),
+                    &workspace_names(&workspaces),
+                )?;
+                Some(Some(found.name.clone()))
+            }
+        },
+    };
+    let parent = match nullable_arg(args, "parent") {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(value)) => {
+            let parent = resolve_task(data, &value)?;
+            if Some(parent.id.as_str()) == task_id {
+                return Err(invalid(tool, "an issue cannot be a sub-issue of itself"));
+            }
+            if parent.workspace_id.as_deref() != workspace {
+                return Err(invalid(
+                    tool,
+                    format!(
+                        "a sub-issue is in its parent's workspace, and {} is in another one",
+                        issue_ref(parent)
+                    ),
+                ));
+            }
+            Some(Some(parent.id.clone()))
+        }
+    };
+    let owner = match str_arg(args, "owner") {
+        Some(value) => Some(parse_owner(tool, "owner", value)?),
+        None => None,
+    };
+    Ok(IssueFields {
+        project,
+        parent,
+        owner,
+        labels: labels_arg(tool, args)?,
+    })
+}
+
+/// What a change of an issue's project, parent or owner means, in plain words: "leaves
+/// project Baselines", "makes THE-12 a sub-issue of THE-9", "assigns it to Shodh".
+fn issue_effects(changes: &[FieldChange], task: &TodoItem, data: &CalendarData) -> Vec<String> {
+    let subject = issue_ref(task);
+    let name = |v: &Value| {
+        v.as_str()
+            .map(|id| data.task(id).map_or_else(|_| id.to_string(), issue_ref))
+    };
+    let mut said = Vec::new();
+    for change in changes {
+        match change.field {
+            "project" => match (change.before.as_str(), change.after.as_str()) {
+                (Some(before), None) => said.push(format!("leaves project {before}")),
+                (None, Some(after)) => said.push(format!("joins project {after}")),
+                (Some(before), Some(after)) => {
+                    said.push(format!("moves from project {before} to {after}"))
+                }
+                (None, None) => {}
+            },
+            "parent" => match (name(&change.before), name(&change.after)) {
+                (_, Some(parent)) => said.push(format!("makes {subject} a sub-issue of {parent}")),
+                (Some(parent), None) => {
+                    said.push(format!("{subject} is no longer a sub-issue of {parent}"))
+                }
+                (None, None) => {}
+            },
+            "owner" => {
+                if let Some(owner) = owner_value_words(&change.after).as_str() {
+                    said.push(format!("assigns it to {owner}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
+/// Show parent and owner changes as people name them: the parent's key, the owner in
+/// words (the approval card is read by the user).
+fn name_issue_changes(changes: &mut [FieldChange], data: &CalendarData) {
+    for change in changes.iter_mut() {
+        match change.field {
+            "parent" => {
+                for value in [&mut change.before, &mut change.after] {
+                    if let Some(task) = value.as_str().and_then(|id| data.task(id).ok()) {
+                        *value = json!(issue_ref(task));
+                    }
+                }
+            }
+            "owner" => {
+                change.before = owner_value_words(&change.before);
+                change.after = owner_value_words(&change.after);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The effects as one line, or `null` when there are none.
+fn effect_line(effects: &[String]) -> Value {
+    if effects.is_empty() {
+        Value::Null
+    } else {
+        json!(effects.join("; "))
+    }
+}
+
 // ── create_task ────────────────────────────────────────────────────────────
 
 pub struct CreateTaskTool {
@@ -401,7 +682,12 @@ impl HostTool for CreateTaskTool {
          from, e.g. a contract path. workspace files the task under a workspace (its id or name \
          from list_workspaces); in a workspace chat it defaults to that workspace, and null files \
          it under no workspace. repeat makes it a repeating task (it needs a due date): the next \
-         copy is made when this one is done, at the next date of the repeat."
+         copy is made when this one is done, at the next date of the repeat. status is backlog, \
+         pending (Todo, the default), in_progress, completed (Done) or canceled. project is one \
+         of its workspace's projects (an id or name from list_projects). parent makes it a \
+         sub-issue of an issue in the same workspace (an id or key like THE-9). owner is me \
+         (the user, the default), shodh (you; this only sets the field) or a person's name \
+         (kept as a label; nobody is told). labels are label names."
     }
     fn schema(&self) -> Value {
         json!({
@@ -410,6 +696,11 @@ impl HostTool for CreateTaskTool {
                 "title": {"type": "string", "minLength": 1, "maxLength": 200},
                 "due": {"type": "string", "minLength": 10, "maxLength": 40},
                 "priority": {"type": "string", "enum": PRIORITIES},
+                "status": {"type": "string", "enum": STATUSES},
+                "project": {"type": "string", "minLength": 1, "maxLength": 200},
+                "parent": {"type": "string", "minLength": 1, "maxLength": 200},
+                "owner": {"type": "string", "minLength": 1, "maxLength": 200},
+                "labels": labels_schema(),
                 "notes": {"type": "string", "maxLength": 4000},
                 "reminder": {"type": "string", "minLength": 16, "maxLength": 40},
                 "source_ref": {"type": "string", "minLength": 1, "maxLength": 1024},
@@ -437,19 +728,50 @@ impl HostTool for CreateTaskTool {
             Some(Some(schedule)) => Some(repeat_words(&schedule, str_arg(args, "due"))),
             _ => None,
         };
+        let data = store(&self.host).load().map_err(|e| tool_error(tool, e))?;
+        let fields = issue_fields(
+            &self.host,
+            tool,
+            args,
+            &data,
+            None,
+            workspace.as_ref().map(|(id, _)| id.as_str()),
+        )
+        .await?;
+        let parent = fields
+            .parent
+            .flatten()
+            .and_then(|id| data.task(&id).ok().map(issue_ref));
+        let project = fields.project.flatten();
+        let mut effects = Vec::new();
+        if let Some(name) = &project {
+            effects.push(format!("joins project {name}"));
+        }
+        if let Some(parent) = &parent {
+            effects.push(format!("makes it a sub-issue of {parent}"));
+        }
+        if let Some(owner) = fields.owner.as_ref().filter(|o| !o.is_me()) {
+            effects.push(format!("assigns it to {}", owner_words(owner)));
+        }
         Ok(ApprovalPreview {
             label: None,
             details: json!({
                 "title": str_arg(args, "title"),
                 "due": str_arg(args, "due"),
                 "priority": str_arg(args, "priority"),
+                "status": str_arg(args, "status"),
                 "notes": str_arg(args, "notes"),
                 "reminder": str_arg(args, "reminder"),
                 "sourceRef": str_arg(args, "source_ref"),
                 "workspace": workspace
                     .map(|(_, name)| name)
                     .unwrap_or_else(|| NO_WORKSPACE.to_string()),
+                "project": project,
+                "parent": parent,
+                "owner": fields.owner.as_ref().map(owner_words),
+                "labels": fields.labels.filter(|l| !l.is_empty()),
                 "repeat": repeat,
+                "effect": effect_line(&effects),
             }),
         })
     }
@@ -470,6 +792,16 @@ impl HostTool for CreateTaskTool {
             _ => None,
         };
         let workspace = new_task_workspace(&self.host, tool, &args, ctx).await?;
+        let data = store(&self.host).load().map_err(|e| tool_error(tool, e))?;
+        let fields = issue_fields(
+            &self.host,
+            tool,
+            &args,
+            &data,
+            None,
+            workspace.as_ref().map(|(id, _)| id.as_str()),
+        )
+        .await?;
         let new = NewTask {
             title: title.to_string(),
             due_date: str_arg(&args, "due").map(str::to_string),
@@ -479,11 +811,33 @@ impl HostTool for CreateTaskTool {
             source: Some("agent".to_string()),
             source_ref: str_arg(&args, "source_ref").map(str::to_string),
             workspace_id: workspace.as_ref().map(|(id, _)| id.clone()),
-            ..NewTask::default()
+            tags: fields.labels,
+            project: fields.project.flatten(),
         };
-        let task = store(&self.host)
-            .update_as(&agent_actor(ctx), |d| d.insert_task(new))
+        // Status, parent and owner are set in the same save, so the task is made once,
+        // with all of them, or not at all (a parent in another workspace fails it).
+        let rest = TaskPatch {
+            status: str_arg(&args, "status").map(str::to_string),
+            parent_id: fields.parent,
+            owner: fields.owner,
+            ..TaskPatch::default()
+        };
+        let calendar = store(&self.host);
+        let task = calendar
+            .update_as(&agent_actor(ctx), |d| {
+                let made = d.insert_task(new)?;
+                if rest.is_empty() {
+                    return Ok(made);
+                }
+                d.patch_task(&made.id, &rest).map(|(_, after, _)| after)
+            })
             .map_err(|e| tool_error(tool, e))?;
+        // Read back as stored: the task database gave it its key.
+        let task = calendar
+            .load()
+            .ok()
+            .and_then(|d| d.task(&task.id).ok().cloned())
+            .unwrap_or(task);
         self.host
             .effects
             .calendar_changed(CalendarChange::TaskSaved(Box::new(task.clone())));
@@ -513,12 +867,18 @@ impl HostTool for CreateTaskTool {
         };
         Ok(ToolOutput {
             text_for_model: format!(
-                "Created task \"{}\" (id {}{due_text}){in_workspace}.{repeats_text} In Tasks: {SHOWN_TO_USER}",
-                task.title, task.id
+                "Created task \"{}\" (id {}{}{due_text}){in_workspace}.{repeats_text} In Tasks: {SHOWN_TO_USER}",
+                task.title,
+                task.id,
+                task.key
+                    .as_deref()
+                    .map(|k| format!(", key {k}"))
+                    .unwrap_or_default()
             ),
             summary_for_ui: format!("Created task “{}”{due_text}{in_workspace}{repeats_text}", task.title),
             detail: Some(json!({
                 "id": task.id,
+                "key": task.key,
                 "title": task.title,
                 "due": task.due_date,
                 "workspaceId": task.workspace_id,
@@ -620,6 +980,47 @@ impl HostTool for CreateEventTool {
 
 // ── list_tasks ─────────────────────────────────────────────────────────────
 
+/// The project `list_tasks` narrows to: a stored project, or, while tasks are kept in the
+/// calendar file (no projects there), the project name a task carries.
+enum ProjectFilter {
+    Id(String),
+    Name(String),
+}
+
+impl ProjectFilter {
+    fn holds(&self, task: &TodoItem) -> bool {
+        match self {
+            Self::Id(id) => task.project_id.as_deref() == Some(id.as_str()),
+            Self::Name(name) => task
+                .project
+                .as_deref()
+                .is_some_and(|p| p.trim().to_lowercase() == *name),
+        }
+    }
+}
+
+async fn project_filter(
+    host: &AgentHost,
+    tool: &str,
+    db: Option<&TaskDb>,
+    value: &str,
+    workspace: Option<&str>,
+) -> Result<ProjectFilter, ToolError> {
+    let Some(db) = db else {
+        return Ok(ProjectFilter::Name(value.trim().to_lowercase()));
+    };
+    let workspaces = all_workspaces(host).await?;
+    let projects = db.projects(None).map_err(ToolError::Failed)?;
+    let found = resolve_project(
+        tool,
+        &projects,
+        value,
+        workspace,
+        &workspace_names(&workspaces),
+    )?;
+    Ok(ProjectFilter::Id(found.id.clone()))
+}
+
 pub struct ListTasksTool {
     host: Arc<AgentHost>,
 }
@@ -633,17 +1034,24 @@ impl HostTool for ListTasksTool {
         "List tasks"
     }
     fn label_template(&self) -> &'static str {
-        "Listing[ {status!}] tasks[ in {workspace}][ due from {due_from!}][ due by {due_to!}][ matching {text}]"
+        "Listing[ {status!}] tasks[ in {workspace}][ in project {project}][ labelled {label}][ due from {due_from!}][ due by {due_to!}][ matching {text}]"
     }
     fn description(&self) -> &'static str {
-        "List the user's tasks (to-dos) with their ids, titles, due dates, status and priority. \
-         Call it for every question about the user's tasks (what they have, what is open, due, \
-         overdue or done): the tasks are not in the indexed documents. Without filters it lists \
-         all tasks (up to limit) and says how many there are. Filter by status, an inclusive due-date range (YYYY-MM-DD; tasks without a \
-         due date are left out when a range is given), text in the title, notes, tags or \
-         project, and workspace (an id or name: only that workspace's tasks). Also use it to \
-         find a task's id before changing it, and to check your own changes. A repeating task \
-         shows its repeat, its next due date and any question waiting for the user."
+        "List the user's tasks (to-dos, also called issues) with their ids, keys (THE-12), \
+         titles, due dates, status (backlog, pending = Todo, in_progress, completed = Done, \
+         canceled), priority, owner, labels, project, parent, links (blocks, blockedBy, \
+         relatesTo, duplicateOf) and \
+         why one is at risk. Call it for every question about the user's tasks (what they \
+         have, what is open, due, overdue, done or at risk): the tasks are not in the indexed \
+         documents. Without filters it lists all tasks (up to limit) and says how many there \
+         are. Filter by status, an inclusive due-date range (YYYY-MM-DD; tasks without a due \
+         date are left out when a range is given), text in the title, notes, tags or project, \
+         workspace (an id or name: only that workspace's tasks), project (an id or name from \
+         list_projects), label, key (one issue), and view: my_work (the user's open tasks) or \
+         at_risk (open tasks overdue, due within two days and not started, or waiting on a late \
+         blocker). Also use it to find a task's id or key before changing it, and to check \
+         your own changes. A repeating task shows its repeat, its next due date and any \
+         question waiting for the user."
     }
     fn schema(&self) -> Value {
         json!({
@@ -654,6 +1062,10 @@ impl HostTool for ListTasksTool {
                 "due_to": {"type": "string", "minLength": 10, "maxLength": 40},
                 "text": {"type": "string", "minLength": 1, "maxLength": 200},
                 "workspace": {"type": "string", "minLength": 1, "maxLength": 200},
+                "project": {"type": "string", "minLength": 1, "maxLength": 200},
+                "label": {"type": "string", "minLength": 1, "maxLength": 200},
+                "key": {"type": "string", "minLength": 3, "maxLength": 40},
+                "view": {"type": "string", "enum": LIST_VIEWS},
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIST}
             },
             "additionalProperties": false
@@ -673,6 +1085,30 @@ impl HostTool for ListTasksTool {
             }
             None => (None, None),
         };
+        let view = str_arg(&args, "view");
+        if let Some(v) = view {
+            if !LIST_VIEWS.contains(&v) {
+                return Err(invalid(
+                    tool,
+                    format!("`view` {v:?}: use {}", LIST_VIEWS.join(" or ")),
+                ));
+            }
+        }
+        let calendar = store(&self.host);
+        let db = calendar.task_db().cloned();
+        let project = match str_arg(&args, "project") {
+            Some(value) => Some(
+                project_filter(
+                    &self.host,
+                    tool,
+                    db.as_deref(),
+                    value,
+                    workspace_id.as_deref(),
+                )
+                .await?,
+            ),
+            None => None,
+        };
         let filter = TaskFilter {
             status: str_arg(&args, "status").map(str::to_string),
             due_from: date_arg(tool, &args, "due_from")?,
@@ -681,8 +1117,37 @@ impl HostTool for ListTasksTool {
             workspace_id,
         };
         let limit = limit_arg(&args, DEFAULT_LIST, MAX_LIST);
-        let data = store(&self.host).load().map_err(|e| tool_error(tool, e))?;
-        let matched = list_tasks(&data, &filter);
+        let data = calendar.load().map_err(|e| tool_error(tool, e))?;
+        let keyed = match str_arg(&args, "key") {
+            Some(key) => Some(resolve_task(&data, key)?.id.clone()),
+            None => None,
+        };
+        let links = match db.as_deref() {
+            Some(db) => db.links(None).map_err(ToolError::Failed)?,
+            None => Vec::new(),
+        };
+        let pairs: Vec<(String, String)> = links
+            .iter()
+            .filter(|l| l.kind == "blocks")
+            .map(|l| (l.from.clone(), l.to.clone()))
+            .collect();
+        let lines = LineContext::new(&data.tasks, &pairs, &links);
+        let label = str_arg(&args, "label").map(|l| l.trim().to_lowercase());
+        let matched: Vec<&TodoItem> = list_tasks(&data, &filter)
+            .into_iter()
+            .filter(|t| keyed.as_deref().is_none_or(|id| t.id == id))
+            .filter(|t| project.as_ref().is_none_or(|p| p.holds(t)))
+            .filter(|t| {
+                label
+                    .as_deref()
+                    .is_none_or(|l| t.tags.iter().any(|tag| tag.trim().to_lowercase() == l))
+            })
+            .filter(|t| match view {
+                Some("my_work") => t.owner.is_me() && !is_closed(&t.status),
+                Some("at_risk") => lines.risk(t).is_some(),
+                _ => true,
+            })
+            .collect();
         let total = matched.len();
         if names.is_none() && matched.iter().any(|t| t.workspace_id.is_some()) {
             // Names are a convenience: without the workspace store the ids still show.
@@ -695,7 +1160,7 @@ impl HostTool for ListTasksTool {
         let mut shown: Vec<Value> = matched
             .iter()
             .take(limit)
-            .map(|t| task_line(t, &names))
+            .map(|t| task_line(t, &names, &lines))
             .collect();
         if let Some(repeats) = self.host.effects.task_repeats().await {
             for (line, task) in shown.iter_mut().zip(matched.iter()) {
@@ -802,7 +1267,7 @@ impl HostTool for ListEventsTool {
 // ── update_task / complete_task ────────────────────────────────────────────
 
 /// A nullable string argument: absent keeps the field, `null` clears it.
-fn nullable_arg(args: &Value, key: &str) -> Option<Option<String>> {
+pub(super) fn nullable_arg(args: &Value, key: &str) -> Option<Option<String>> {
     match args.get(key) {
         Some(Value::Null) => Some(None),
         Some(Value::String(s)) => Some(Some(s.trim().to_string())),
@@ -811,7 +1276,7 @@ fn nullable_arg(args: &Value, key: &str) -> Option<Option<String>> {
 }
 
 /// The fields of `update_task` that change the task itself (not its repeat).
-const TASK_PATCH_FIELDS: [&str; 9] = [
+const TASK_PATCH_FIELDS: [&str; 12] = [
     "title",
     "notes",
     "due",
@@ -821,13 +1286,36 @@ const TASK_PATCH_FIELDS: [&str; 9] = [
     "workspace",
     "reminder",
     "subtasks",
+    "parent",
+    "owner",
+    "labels",
 ];
 
+/// The patch of an `update_task` call for `task` (as stored in `data`). Its project and
+/// parent are checked against the workspace the task will be in.
 async fn task_patch_from_args(
     host: &AgentHost,
     tool: &str,
     args: &Value,
+    task: &TodoItem,
+    data: &CalendarData,
 ) -> Result<TaskPatch, ToolError> {
+    let workspace_id = workspace_arg(host, tool, args)
+        .await?
+        .map(|chosen| chosen.map(|w| w.id));
+    let workspace_after = match &workspace_id {
+        Some(chosen) => chosen.clone(),
+        None => task.workspace_id.clone(),
+    };
+    let fields = issue_fields(
+        host,
+        tool,
+        args,
+        data,
+        Some(&task.id),
+        workspace_after.as_deref(),
+    )
+    .await?;
     let due_date = nullable_arg(args, "due");
     let subtasks = args.get("subtasks").and_then(Value::as_array).map(|items| {
         items
@@ -851,22 +1339,44 @@ async fn task_patch_from_args(
         due_date,
         priority: str_arg(args, "priority").map(str::to_string),
         status: str_arg(args, "status").map(str::to_string),
-        project: nullable_arg(args, "project"),
-        workspace_id: workspace_arg(host, tool, args)
-            .await?
-            .map(|chosen| chosen.map(|w| w.id)),
+        tags: fields.labels,
+        project: fields.project,
+        workspace_id,
         reminder: nullable_arg(args, "reminder"),
         subtasks,
-        ..TaskPatch::default()
+        parent_id: fields.parent,
+        owner: fields.owner,
     };
     if patch.is_empty() {
         return Err(invalid(
             tool,
             "give at least one field to change: title, notes, due, priority, status, project, \
-             workspace, reminder or subtasks",
+             workspace, reminder, subtasks, parent, owner or labels",
         ));
     }
     Ok(patch)
+}
+
+/// The changes `patch` would make to task `task_id` of `data`, made on a copy by the
+/// function the write uses (a move to another workspace leaves the project and parent
+/// behind there too), without saving.
+fn preview_issue_patch(
+    data: &CalendarData,
+    tool: &str,
+    task_id: &str,
+    patch: &TaskPatch,
+) -> Result<Vec<FieldChange>, ToolError> {
+    let mut copy = data.clone();
+    let (before, _, changes) = copy
+        .patch_task(task_id, patch)
+        .map_err(|e| tool_error(tool, e))?;
+    if changes.is_empty() {
+        return Err(ToolError::Failed(format!(
+            "Task \"{}\" already has those values; nothing to change.",
+            before.title
+        )));
+    }
+    Ok(changes)
 }
 
 /// The task as stored and the changes `patch` would make, without saving.
@@ -890,7 +1400,7 @@ fn preview_task_patch(
 }
 
 /// The assistant, in the run (the answer) `ctx` is of: a task's history names it.
-fn agent_actor(ctx: &ToolContext) -> crate::task_db::Actor {
+pub(super) fn agent_actor(ctx: &ToolContext) -> crate::task_db::Actor {
     crate::task_db::Actor::agent(Some(format!("run:{}", ctx.run_id)))
 }
 
@@ -947,11 +1457,15 @@ async fn update_patch(
     tool: &str,
     args: &Value,
     repeat_only: bool,
+    task: &TodoItem,
+    data: &CalendarData,
 ) -> Result<Option<TaskPatch>, ToolError> {
     if repeat_only && !TASK_PATCH_FIELDS.iter().any(|key| args.get(*key).is_some()) {
         return Ok(None);
     }
-    task_patch_from_args(host, tool, args).await.map(Some)
+    task_patch_from_args(host, tool, args, task, data)
+        .await
+        .map(Some)
 }
 
 pub struct UpdateTaskTool {
@@ -970,10 +1484,15 @@ impl HostTool for UpdateTaskTool {
         "Updating task[ {title}]"
     }
     fn description(&self) -> &'static str {
-        "Change a task (id from list_tasks): title, notes (\"\" clears them), due date, priority, \
-         status, project, workspace (an id or name from list_workspaces), reminder, or the full \
-         subtask list (keep a subtask's id to keep it; omit the id to add one; leave one out to \
-         remove it). null clears due, project, workspace or reminder. \
+        "Change a task (its id or key like THE-12 from list_tasks): title, notes (\"\" clears \
+         them), due date, priority, status (backlog, pending = Todo, in_progress, completed = \
+         Done, canceled), project (one of its workspace's, an id or name from list_projects), \
+         workspace (an id or name from list_workspaces), reminder, parent (makes it a sub-issue \
+         of an issue in the same workspace, an id or key), owner (me, shodh: you, which only \
+         sets the field, or a person's name, which notifies nobody), labels (the full list of \
+         label names), or the full subtask list (keep a subtask's id to keep it; omit the id to \
+         add one; leave one out to remove it). null clears due, project, workspace, reminder or \
+         parent. \
          reminder is when to notify the user, a local date-time YYYY-MM-DDTHH:MM (or RFC 3339); \
          setting it again re-arms a reminder that already rang. repeat sets or changes the repeat \
          (\"none\" stops it; the copies stay). When a repeating task's next date came while its \
@@ -994,6 +1513,9 @@ impl HostTool for UpdateTaskTool {
                 "project": {"type": ["string", "null"], "maxLength": 200},
                 "workspace": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
                 "reminder": {"type": ["string", "null"], "maxLength": 40},
+                "parent": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
+                "owner": {"type": "string", "minLength": 1, "maxLength": 200},
+                "labels": labels_schema(),
                 "repeat": {"anyOf": [repeat_schema(), {"type": "string", "enum": ["none"]}]},
                 "repeat_next": {"type": "string", "enum": ["make", "skip"]},
                 "subtasks": {
@@ -1020,18 +1542,28 @@ impl HostTool for UpdateTaskTool {
     }
     async fn preview(&self, args: &Value) -> Result<ApprovalPreview, ToolError> {
         let tool = app_tools::UPDATE_TASK;
-        let task_id =
+        let named =
             str_arg(args, "task_id").ok_or_else(|| invalid(tool, "`task_id` is required"))?;
         let repeat = repeat_arg(tool, args)?;
         let next = repeat_next_arg(tool, args)?;
-        let patch =
-            update_patch(&self.host, tool, args, repeat.is_some() || next.is_some()).await?;
         let data = store(&self.host).load().map_err(|e| tool_error(tool, e))?;
-        let task = data.task(task_id).map_err(|e| tool_error(tool, e))?.clone();
+        let task = resolve_task(&data, named)?.clone();
+        let task_id = task.id.as_str();
+        let patch = update_patch(
+            &self.host,
+            tool,
+            args,
+            repeat.is_some() || next.is_some(),
+            &task,
+            &data,
+        )
+        .await?;
         let mut changes = match &patch {
-            Some(patch) => preview_task_patch(&self.host, tool, task_id, patch)?.1,
+            Some(patch) => preview_issue_patch(&data, tool, task_id, patch)?,
             None => Vec::new(),
         };
+        let effects = issue_effects(&changes, &task, &data);
+        name_issue_changes(&mut changes, &data);
         if changes.iter().any(|c| c.field == "workspace") {
             // Names read better than ids; the ids stay when the store is unavailable.
             if let Ok(workspaces) = all_workspaces(&self.host).await {
@@ -1078,11 +1610,16 @@ impl HostTool for UpdateTaskTool {
                 });
             }
         }
+        let label = match &task.key {
+            Some(key) => format!("Update {key} “{}”", task.title),
+            None => format!("Update task “{}”", task.title),
+        };
         Ok(ApprovalPreview {
-            label: Some(format!("Update task “{}”", task.title)),
+            label: Some(label),
             details: json!({
                 "task": task.title,
                 "changes": changes_json(&changes),
+                "effect": effect_line(&effects),
                 "repeatNext": repeat_next,
             }),
         })
@@ -1090,12 +1627,22 @@ impl HostTool for UpdateTaskTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let tool = app_tools::UPDATE_TASK;
-        let task_id =
+        let named =
             str_arg(&args, "task_id").ok_or_else(|| invalid(tool, "`task_id` is required"))?;
         let repeat = repeat_arg(tool, &args)?;
         let next = repeat_next_arg(tool, &args)?;
-        let patch =
-            update_patch(&self.host, tool, &args, repeat.is_some() || next.is_some()).await?;
+        let stored = store(&self.host).load().map_err(|e| tool_error(tool, e))?;
+        let task = resolve_task(&stored, named)?.clone();
+        let task_id = task.id.as_str();
+        let patch = update_patch(
+            &self.host,
+            tool,
+            &args,
+            repeat.is_some() || next.is_some(),
+            &task,
+            &stored,
+        )
+        .await?;
         let mut out = match &patch {
             Some(patch) => Some(save_task_patch(&self.host, ctx, tool, task_id, patch)?),
             None => None,
@@ -1517,7 +2064,7 @@ fn day_of(moment: Option<&str>) -> Option<String> {
 /// highlighted. Its sheet does not open (`highlight_only`): a write never puts
 /// a dialog over what the user is doing; `show_calendar` opens it. Called only
 /// after the write succeeded (and so after its approval).
-fn reveal_task(ctx: &ToolContext, task: &TodoItem) {
+pub(super) fn reveal_task(ctx: &ToolContext, task: &TodoItem) {
     emit_shown(
         ctx,
         "tasks",

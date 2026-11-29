@@ -197,3 +197,42 @@ test('artifact targets carry the creation, a version and a known pane', () => {
   });
   assert.equal(parseTarget({ kind: 'artifact', artifactId: '', version: 1, pane: 'preview' }), null);
 });
+
+test("an issues target opens a view, a project or an issue, and the issue views get the request", async () => {
+  const { issuesRequestOf } = await import('../src/features/issues/location.ts');
+  const project = parseTarget({ kind: 'issues', view: null, workspaceId: 'ws-1', projectId: 'proj-1', taskId: null });
+  assert.deepEqual(project, { kind: 'issues', view: null, workspaceId: 'ws-1', projectId: 'proj-1', taskId: null });
+  assert.ok(project && project.kind === 'issues');
+  if (!project || project.kind !== 'issues') return;
+  assert.deepEqual(issuesRequestOf(project), {
+    place: { kind: 'project', projectId: 'proj-1' },
+    taskId: null,
+    highlight: { kind: 'project', id: 'proj-1' },
+  });
+  const issue = parseTarget({ kind: 'issues', view: 'my', workspaceId: null, projectId: null, taskId: 't1' });
+  assert.ok(issue && issue.kind === 'issues');
+  if (!issue || issue.kind !== 'issues') return;
+  assert.deepEqual(issuesRequestOf(issue), {
+    place: { kind: 'view', view: 'my', workspaceId: null },
+    taskId: 't1',
+    highlight: { kind: 'task', id: 't1' },
+  });
+  const projects = parseTarget({ kind: 'issues', view: 'projects', workspaceId: null, projectId: null, taskId: null });
+  assert.ok(projects && projects.kind === 'issues');
+  if (!projects || projects.kind !== 'issues') return;
+  assert.deepEqual(issuesRequestOf(projects), {
+    place: { kind: 'projects', workspaceId: null },
+    taskId: null,
+    highlight: { kind: 'issues-view', id: 'projects' },
+  });
+  const workspace = parseTarget({ kind: 'issues', view: null, workspaceId: 'ws-1', projectId: null, taskId: null });
+  assert.ok(workspace && workspace.kind === 'issues');
+  if (!workspace || workspace.kind !== 'issues') return;
+  assert.deepEqual(issuesRequestOf(workspace).place, { kind: 'view', view: 'all', workspaceId: 'ws-1' });
+  // An unknown view is dropped; a target that names nothing is no target.
+  assert.equal(
+    (parseTarget({ kind: 'issues', view: 'at_risk', workspaceId: null, projectId: null, taskId: 't1' }) as { view: unknown }).view,
+    null,
+  );
+  assert.equal(parseTarget({ kind: 'issues', view: null, workspaceId: null, projectId: null, taskId: null }), null);
+});

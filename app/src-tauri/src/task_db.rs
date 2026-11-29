@@ -481,23 +481,7 @@ impl TaskDb {
         target: &str,
         actor: &Actor,
     ) -> Result<(), String> {
-        if task_id == target {
-            return Err("A task cannot be linked to itself.".to_string());
-        }
-        let titles: HashMap<String, String> =
-            self.load()?.into_iter().map(|t| (t.id, t.title)).collect();
-        let title = |id: &str| titles.get(id).cloned().unwrap_or_else(|| id.to_string());
-        if kind == "blocks" {
-            if let Some(chain) = self.blocking_chain(target, task_id)? {
-                let mut names: Vec<String> = vec![title(task_id)];
-                names.extend(chain.iter().map(|id| title(id)));
-                return Err(format!(
-                    "That would make {} wait for itself ({}).",
-                    title(task_id),
-                    names.join(" -> ")
-                ));
-            }
-        }
+        self.check_link(task_id, kind, target)?;
         let at = now();
         self.conn
             .write(|tx| -> rusqlite::Result<()> {
@@ -517,6 +501,31 @@ impl TaskDb {
                 )
             })
             .map_err(db_error)
+    }
+
+    /// Whether [`Self::link`] would make the link: refused for a task linked to itself and
+    /// for a `blocks` link that would make a task wait for itself (the refusal names the
+    /// chain, by title). Changes nothing, so a preview gives the same refusal as the write.
+    pub fn check_link(&self, task_id: &str, kind: &str, target: &str) -> Result<(), String> {
+        if task_id == target {
+            return Err("A task cannot be linked to itself.".to_string());
+        }
+        if kind != "blocks" {
+            return Ok(());
+        }
+        let Some(chain) = self.blocking_chain(target, task_id)? else {
+            return Ok(());
+        };
+        let titles: HashMap<String, String> =
+            self.load()?.into_iter().map(|t| (t.id, t.title)).collect();
+        let title = |id: &str| titles.get(id).cloned().unwrap_or_else(|| id.to_string());
+        let mut names: Vec<String> = vec![title(task_id)];
+        names.extend(chain.iter().map(|id| title(id)));
+        Err(format!(
+            "That would make {} wait for itself ({}).",
+            title(task_id),
+            names.join(" -> ")
+        ))
     }
 
     /// The tasks `from` blocks, followed until `to` (`from`, …, `to`), if `from` waits on
@@ -974,6 +983,83 @@ fn check_lead(lead: &Owner) -> Result<Owner, String> {
     }
 }
 
+/// A project's changed field, as its History records it: name, before, after.
+pub type ProjectFieldChange = (&'static str, Value, Value);
+
+/// `before` with `patch` applied, `at` being now (an archive's time), and the fields that
+/// changed. Validates every field first. Pure: [`TaskDb::update_project`] saves what it
+/// returns, and the assistant's preview shows the same changes before the user approves.
+pub fn apply_project_patch(
+    before: &ProjectSummary,
+    patch: &ProjectPatch,
+    at: &str,
+) -> Result<(ProjectSummary, Vec<ProjectFieldChange>), String> {
+    let name = patch.name.as_deref().map(check_project_name).transpose()?;
+    if let Some(status) = &patch.status {
+        if !PROJECT_STATUSES.contains(&status.as_str()) {
+            return Err(format!(
+                "A project's status is one of {}, not {status:?}.",
+                PROJECT_STATUSES.join(", ")
+            ));
+        }
+    }
+    let lead = match &patch.lead {
+        Some(Some(lead)) => Some(Some(check_lead(lead)?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let target = match &patch.target_date {
+        Some(Some(date)) => Some(Some(check_target_date(date)?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let mut after = before.clone();
+    if let Some(name) = name {
+        after.name = name;
+    }
+    if let Some(description) = &patch.description {
+        after.description.clone_from(description);
+    }
+    if let Some(status) = &patch.status {
+        after.status.clone_from(status);
+    }
+    if let Some(lead) = lead {
+        after.lead = lead;
+    }
+    if let Some(target) = target {
+        after.target_date = target;
+    }
+    match patch.archived {
+        Some(true) if before.archived_at.is_none() => after.archived_at = Some(at.to_string()),
+        Some(false) => after.archived_at = None,
+        _ => {}
+    }
+    let changes: Vec<ProjectFieldChange> = [
+        ("name", json!(before.name), json!(after.name)),
+        (
+            "description",
+            json!(before.description),
+            json!(after.description),
+        ),
+        ("status", json!(before.status), json!(after.status)),
+        ("lead", json!(before.lead), json!(after.lead)),
+        (
+            "target",
+            json!(before.target_date),
+            json!(after.target_date),
+        ),
+        (
+            "archived",
+            json!(before.archived_at.is_some()),
+            json!(after.archived_at.is_some()),
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, b, a)| b != a)
+    .collect();
+    Ok((after, changes))
+}
+
 const PROJECT_COLS: &str = "id, workspace_id, name, description, status, lead_kind, lead_ref, \
      target_date, archived_at, created_at, updated_at";
 
@@ -1121,71 +1207,9 @@ impl TaskDb {
         patch: &ProjectPatch,
         actor: &Actor,
     ) -> Result<ProjectSummary, String> {
-        let name = patch.name.as_deref().map(check_project_name).transpose()?;
-        if let Some(status) = &patch.status {
-            if !PROJECT_STATUSES.contains(&status.as_str()) {
-                return Err(format!(
-                    "A project's status is one of {}, not {status:?}.",
-                    PROJECT_STATUSES.join(", ")
-                ));
-            }
-        }
-        let lead = match &patch.lead {
-            Some(Some(lead)) => Some(Some(check_lead(lead)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
-        let target = match &patch.target_date {
-            Some(Some(date)) => Some(Some(check_target_date(date)?)),
-            Some(None) => Some(None),
-            None => None,
-        };
         let before = self.project(project_id)?;
         let at = now();
-        let mut after = before.clone();
-        if let Some(name) = &name {
-            after.name = name.clone();
-        }
-        if let Some(description) = &patch.description {
-            after.description = description.clone();
-        }
-        if let Some(status) = &patch.status {
-            after.status = status.clone();
-        }
-        if let Some(lead) = lead {
-            after.lead = lead;
-        }
-        if let Some(target) = target {
-            after.target_date = target;
-        }
-        match patch.archived {
-            Some(true) if before.archived_at.is_none() => after.archived_at = Some(at.clone()),
-            Some(false) => after.archived_at = None,
-            _ => {}
-        }
-        let changes: Vec<(&str, Value, Value)> = [
-            ("name", json!(before.name), json!(after.name)),
-            (
-                "description",
-                json!(before.description),
-                json!(after.description),
-            ),
-            ("status", json!(before.status), json!(after.status)),
-            ("lead", json!(before.lead), json!(after.lead)),
-            (
-                "target",
-                json!(before.target_date),
-                json!(after.target_date),
-            ),
-            (
-                "archived",
-                json!(before.archived_at.is_some()),
-                json!(after.archived_at.is_some()),
-            ),
-        ]
-        .into_iter()
-        .filter(|(_, b, a)| b != a)
-        .collect();
+        let (after, changes) = apply_project_patch(&before, patch, &at)?;
         if changes.is_empty() {
             return Ok(before);
         }

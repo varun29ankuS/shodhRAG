@@ -559,6 +559,8 @@ const PHONE_COMMANDS: Record<string, string> = {
   load_events: 'Read the calendar',
   create_task: 'Added a task',
   update_task: 'Changed a task',
+  phone_subtask_set: 'Changed a checklist',
+  task_links: 'Read the links of a task',
   create_event: 'Added an event',
   update_event: 'Changed an event',
   delete_event: 'Removed an event',

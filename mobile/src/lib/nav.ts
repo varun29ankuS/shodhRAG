@@ -83,6 +83,8 @@ export interface Nav {
   drawer: boolean;
   reader: ReaderTarget | null;
   sheet: SheetTarget | null;
+  /** The issue open in Tasks (its id), over the list; null: the list. */
+  issue: string | null;
 }
 
 export type NavAction =
@@ -96,12 +98,14 @@ export type NavAction =
   | { type: 'crumb'; depth: number }
   | { type: 'read'; target: ReaderTarget }
   | { type: 'sheet'; target: SheetTarget | null }
+  /** Open an issue's page in Tasks. */
+  | { type: 'issue'; id: string }
   | { type: 'back' };
 
 export const HOME: AskScreen = { kind: 'home' };
 
 export function initialNav(section: Section = 'ask'): Nav {
-  return { section, ask: [HOME], library: [], drawer: false, reader: null, sheet: null };
+  return { section, ask: [HOME], library: [], drawer: false, reader: null, sheet: null, issue: null };
 }
 
 /** Whether Back has anything to close or leave (otherwise the phone leaves the app). */
@@ -121,7 +125,7 @@ export function navigate(nav: Nav, action: NavAction): Nav {
     case 'go':
       // Choosing a section shows its first screen; choosing the one shown again goes to its top.
       if (action.section === nav.section) {
-        return { ...nav, drawer: false, ask: action.section === 'ask' ? [HOME] : nav.ask, library: action.section === 'library' ? [] : nav.library };
+        return { ...nav, drawer: false, ask: action.section === 'ask' ? [HOME] : nav.ask, library: action.section === 'library' ? [] : nav.library, issue: action.section === 'tasks' ? null : nav.issue };
       }
       return { ...nav, section: action.section, drawer: false };
     case 'drawer':
@@ -141,6 +145,8 @@ export function navigate(nav: Nav, action: NavAction): Nav {
       return { ...nav, drawer: false, reader: action.target };
     case 'sheet':
       return { ...nav, sheet: action.target };
+    case 'issue':
+      return { ...nav, section: 'tasks', drawer: false, issue: action.id };
     case 'back':
       // What is on top closes first: the menu, the sheet, the Reader.
       if (nav.drawer) return { ...nav, drawer: false };
@@ -148,6 +154,7 @@ export function navigate(nav: Nav, action: NavAction): Nav {
       if (nav.reader) return { ...nav, reader: null };
       if (nav.section === 'ask' && nav.ask.length > 1) return { ...nav, ask: nav.ask.slice(0, -1) };
       if (nav.section === 'library' && nav.library.length > 0) return { ...nav, library: nav.library.slice(0, -1) };
+      if (nav.section === 'tasks' && nav.issue !== null) return { ...nav, issue: null };
       if (nav.section !== 'ask') return { ...nav, section: 'ask' };
       return nav;
   }

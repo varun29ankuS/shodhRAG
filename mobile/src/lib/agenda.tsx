@@ -37,17 +37,31 @@ import { SYSTEM } from './platform';
 import { useDevice } from './queue';
 import { useRemote } from './remote';
 
-/** A task on the computer (`load_tasks`). */
+/**
+ * A task on the computer (`load_tasks`). The issue fields came later: a computer or a
+ * sealed copy from before them has none, and the screens show such a task as before.
+ */
 export interface Task {
   id: string;
   title: string;
   description?: string;
   dueDate?: string | null;
   priority?: string;
+  /** One of the five (`backlog`, `pending` Todo, `in_progress`, `completed` Done, `canceled`). */
   status: string;
   source?: string;
   sourceRef?: string | null;
   updatedAt?: string;
+  /** Its id in its workspace (`SP-2`). */
+  key?: string | null;
+  /** The checklist. */
+  subtasks?: Array<{ id: string; title: string; completed: boolean }>;
+  /** The project's name (read only on the phone). */
+  project?: string | null;
+  /** The issue it is a sub-issue of (read only on the phone). */
+  parentId?: string | null;
+  /** Who it is for; absent means the user (read only on the phone). */
+  owner?: { kind: 'me' | 'person' | 'shodh'; ref?: string | null } | null;
 }
 
 /** The computer's tasks or calendar changed. */

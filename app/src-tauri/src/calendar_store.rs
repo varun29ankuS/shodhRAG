@@ -1091,6 +1091,29 @@ impl CalendarData {
         Ok(task.clone())
     }
 
+    /// Ticks a checklist item (or unticks it, with `completed` false). Unlike
+    /// [`Self::toggle_subtask`] it says the state wanted, so the same request sent twice
+    /// (a phone's edit sent again after its app was closed) changes nothing the second
+    /// time.
+    pub fn set_subtask(
+        &mut self,
+        task_id: &str,
+        subtask_id: &str,
+        completed: bool,
+    ) -> CalendarResult<TodoItem> {
+        let task = self.task_mut(task_id)?;
+        let subtask = task
+            .subtasks
+            .iter_mut()
+            .find(|s| s.id == subtask_id)
+            .ok_or_else(|| CalendarError::SubtaskNotFound(subtask_id.to_string()))?;
+        if subtask.completed != completed {
+            subtask.completed = completed;
+            task.updated_at = now();
+        }
+        Ok(task.clone())
+    }
+
     pub fn rename_subtask(
         &mut self,
         task_id: &str,

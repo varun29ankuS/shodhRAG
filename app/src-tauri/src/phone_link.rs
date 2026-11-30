@@ -44,6 +44,7 @@ use crate::agent_session_commands::{
 use crate::agent_tools::files::{containing_root, IndexedRoots, SourceRoots};
 use crate::api_key_store;
 use crate::audit_commands::AuditState;
+use crate::calendar_store::TaskPatch;
 use crate::connectors::telegram::{qr_matrix, QrMatrix};
 use crate::conversation_commands::{
     ConversationMode, ConversationRecord, CONVERSATION_CHANGED_EVENT,
@@ -887,7 +888,77 @@ struct TaskPatchArgs {
     project: Option<String>,
     workspace_id: Option<String>,
     reminder: Option<String>,
+    /// Read only to refuse it: the phone does not change sub-issues or owners.
+    parent_id: Option<Value>,
+    owner: Option<Value>,
     clear: Option<Vec<String>>,
+}
+
+/// What a phone may not change: the project a task is in.
+const PROJECTS_ON_COMPUTER: &str = "Projects are changed on your computer.";
+
+/// The phone's change of a task, checked (plan PR 7, decision 5). The phone changes the
+/// title, status, priority and due date, and may clear only the due date. What it does
+/// not show it may neither set nor clear: notes, labels, the reminder, the workspace and
+/// project, the parent (sub-issues) and the owner (it has no field for one). Every
+/// request older phones send (a tick, a new due date, a cleared one) is one of these.
+fn phone_task_patch(a: TaskPatchArgs) -> Result<(String, TaskPatch), Value> {
+    if a.project.is_some() || a.workspace_id.is_some() {
+        return Err(invalid(PROJECTS_ON_COMPUTER));
+    }
+    if a.parent_id.is_some() {
+        return Err(invalid("The phone does not change sub-issues."));
+    }
+    if a.owner.is_some() {
+        return Err(invalid("Owners are changed on your computer."));
+    }
+    if a.description.is_some() || a.tags.is_some() || a.reminder.is_some() {
+        return Err(invalid(
+            "Notes, labels and reminders are changed on your computer.",
+        ));
+    }
+    let clear = a.clear.unwrap_or_default();
+    for field in &clear {
+        match field.trim() {
+            "due_date" => {}
+            "parent_id" => return Err(invalid("The phone does not change sub-issues.")),
+            "project" | "workspace_id" => return Err(invalid(PROJECTS_ON_COMPUTER)),
+            other => {
+                return Err(invalid(format!(
+                    "The phone does not clear {other:?}; change it on your computer."
+                )))
+            }
+        }
+    }
+    let patch = TaskPatch {
+        title: a.title,
+        due_date: a.due_date.map(Some),
+        priority: a.priority,
+        status: a.status,
+        ..TaskPatch::default()
+    }
+    .clearing(&clear)
+    .map_err(|e| invalid(e.to_string()))?;
+    Ok((a.id, patch))
+}
+
+/// Who a phone's change is recorded as: the phone, by the name it was paired with.
+fn phone_actor(caller: &Caller) -> crate::task_db::Actor {
+    crate::task_db::Actor::phone(Some(caller.name.clone()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtaskSetArgs {
+    task_id: String,
+    subtask_id: String,
+    completed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TaskLinksArgs {
+    task_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1152,57 +1223,61 @@ async fn dispatch(
         // desktop's Tasks view saves them, always as made on the phone.
         "load_tasks" => reply(crate::calendar_commands::load_tasks(app.clone()).await),
         "load_events" => reply(crate::calendar_commands::load_events(app.clone()).await),
+        // Each is recorded in the task's History as the phone's change, with its name.
         "create_task" => {
             let a: NewTaskArgs = args(raw)?;
             let source_ref = phone_source_ref(a.source_ref.as_deref())?;
+            // A project named here would be made: projects are the computer's to make.
+            if a.project.is_some() {
+                return Err(invalid(PROJECTS_ON_COMPUTER));
+            }
             reply(
-                crate::calendar_commands::create_task(
-                    app.clone(),
-                    app.state(),
-                    a.title,
-                    a.description,
-                    a.due_date,
-                    a.priority,
-                    a.tags,
-                    a.project,
-                    a.workspace_id,
-                    Some(PHONE_SOURCE.to_string()),
-                    source_ref,
-                    a.reminder,
+                crate::calendar_commands::create_task_as(
+                    app,
+                    &app.state::<crate::workspace_commands::WorkspaceState>(),
+                    &phone_actor(caller),
+                    crate::calendar_commands::NewTask {
+                        title: a.title,
+                        description: a.description,
+                        due_date: a.due_date,
+                        priority: a.priority,
+                        tags: a.tags,
+                        project: None,
+                        workspace_id: a.workspace_id,
+                        source: Some(PHONE_SOURCE.to_string()),
+                        source_ref,
+                        reminder: a.reminder,
+                    },
                 )
                 .await,
             )
         }
         "update_task" => {
-            let a: TaskPatchArgs = args(raw)?;
-            // The phone shows sub-issues and owners but does not change them (plan PR 7,
-            // decision 5): it sends neither, and may not clear a parent.
-            if a.clear
-                .as_ref()
-                .is_some_and(|c| c.iter().any(|f| f.trim() == "parent_id"))
-            {
-                return Err(invalid("The phone does not change sub-issues."));
-            }
+            let (id, patch) = phone_task_patch(args(raw)?)?;
             reply(
-                crate::calendar_commands::update_task(
-                    app.clone(),
-                    app.state(),
-                    a.id,
-                    a.title,
-                    a.description,
-                    a.due_date,
-                    a.priority,
-                    a.status,
-                    a.tags,
-                    a.project,
-                    a.workspace_id,
-                    a.reminder,
-                    None,
-                    None,
-                    a.clear,
+                crate::calendar_commands::update_task_as(
+                    app,
+                    &app.state::<crate::workspace_commands::WorkspaceState>(),
+                    &phone_actor(caller),
+                    &id,
+                    &patch,
                 )
                 .await,
             )
+        }
+        "phone_subtask_set" => {
+            let a: SubtaskSetArgs = args(raw)?;
+            reply(crate::calendar_commands::set_subtask_as(
+                app,
+                &phone_actor(caller),
+                &a.task_id,
+                &a.subtask_id,
+                a.completed,
+            ))
+        }
+        "task_links" => {
+            let a: TaskLinksArgs = args(raw)?;
+            reply(crate::calendar_commands::task_links(app.clone(), Some(a.task_id)).await)
         }
         "create_event" => {
             let a: NewEventArgs = args(raw)?;
@@ -1505,6 +1580,74 @@ mod tests {
             ..source.find("\"workspaces_list\" =>").unwrap()];
         assert_eq!(body.matches("Some(PHONE_SOURCE.to_string())").count(), 2);
         assert!(!body.contains("a.source,"));
+    }
+
+    /// A phone changes a task's title, status, priority, due date and checklist, as its
+    /// own change; what it does not show it may neither set nor clear. Every request an
+    /// older phone sends is still taken.
+    #[test]
+    fn a_phone_changes_only_what_it_shows_and_older_phones_still_work() {
+        let patch = |v: Value| phone_task_patch(serde_json::from_value(v).unwrap());
+        // What older phones send: a tick, a new due date, a cleared one.
+        let (id, tick) = patch(json!({"id": "t1", "status": "completed"})).unwrap();
+        assert_eq!(id, "t1");
+        assert_eq!(
+            tick,
+            TaskPatch {
+                status: Some("completed".into()),
+                ..TaskPatch::default()
+            }
+        );
+        let (_, moved) = patch(json!({"id": "t1", "dueDate": "2026-12-01"})).unwrap();
+        assert_eq!(moved.due_date, Some(Some("2026-12-01".into())));
+        let (_, cleared) = patch(json!({"id": "t1", "clear": ["due_date"]})).unwrap();
+        assert_eq!(cleared.due_date, Some(None));
+        // The issue sheet: the five statuses and the priorities, one field at a time.
+        let (_, quick) =
+            patch(json!({"id": "t1", "status": "in_progress", "priority": "urgent"})).unwrap();
+        assert_eq!(
+            quick,
+            TaskPatch {
+                status: Some("in_progress".into()),
+                priority: Some("urgent".into()),
+                ..TaskPatch::default()
+            }
+        );
+        // What the phone shows read-only, or not at all.
+        for refused in [
+            json!({"id": "t1", "project": "Baselines"}),
+            json!({"id": "t1", "workspaceId": "ws-1"}),
+            json!({"id": "t1", "clear": ["project"]}),
+            json!({"id": "t1", "clear": ["workspace_id"]}),
+            json!({"id": "t1", "clear": ["parent_id"]}),
+            json!({"id": "t1", "clear": [" parent_id "]}),
+            json!({"id": "t1", "clear": ["description"]}),
+            json!({"id": "t1", "clear": ["reminder"]}),
+            json!({"id": "t1", "description": ""}),
+            json!({"id": "t1", "tags": []}),
+            json!({"id": "t1", "reminder": "2026-12-01T09:00"}),
+            json!({"id": "t1", "dueDate": "2026-12-01", "clear": ["due_date"]}),
+            json!({"id": "t1", "parentId": "t2"}),
+            json!({"id": "t1", "owner": {"kind": "shodh"}}),
+        ] {
+            let error = patch(refused.clone()).expect_err(&refused.to_string());
+            assert_eq!(error["code"], "invalid_request", "{refused}");
+        }
+        // Recorded as the phone, by its paired name.
+        let caller = Caller {
+            node_id: "ab".repeat(32),
+            name: "Pixel 8".into(),
+        };
+        assert_eq!(
+            phone_actor(&caller),
+            crate::task_db::Actor::phone(Some("Pixel 8".into()))
+        );
+        let source = include_str!("phone_link.rs");
+        let body = &source[source.find("\"create_task\" =>").unwrap()
+            ..source.find("\"create_event\" =>").unwrap()];
+        assert_eq!(body.matches("&phone_actor(caller)").count(), 3);
+        assert!(!body.contains("calendar_commands::update_task("));
+        assert!(!body.contains("calendar_commands::create_task("));
     }
 
     /// The phone's Conversations: each summary says the conversation's mode and agent

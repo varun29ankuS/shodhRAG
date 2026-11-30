@@ -46,6 +46,10 @@ describe('tour', () => {
     expect(demoScroll('answer-end')).toBe('end');
     expect(demoScroll('settings-calendar')).toBe('settings-calendar');
     expect(demoScroll('home')).toBeNull();
+    // Tasks with ids and statuses, and an issue's page, in both themes.
+    expect(demoNav('tasks')).toMatchObject({ section: 'tasks', issue: null });
+    expect(demoNav('issue')).toMatchObject({ section: 'tasks', issue: 'demo-sp-2' });
+    expect(androidShots()).toEqual(expect.arrayContaining(['connected-tasks:demo-tasks:demo-tasks', 'connected-issue:demo-issue:demo-issue']));
 
     const base = { lock: { status: async () => ({ required: false }) }, files: { takeIncoming: async () => ({ kind: 'none' }) } } as unknown as Device;
     const lock = await demoDevice('lock', base).lock.status();

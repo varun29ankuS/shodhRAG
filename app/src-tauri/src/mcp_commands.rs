@@ -152,9 +152,9 @@ pub fn tool_group(name: &str) -> &'static str {
             "Papers and research"
         }
         "create_task" | "create_event" | "list_tasks" | "list_events" | "update_task"
-        | "complete_task" | "update_event" | "delete_task" | "delete_event" | "show_calendar" => {
-            "Tasks and calendar"
-        }
+        | "complete_task" | "update_event" | "delete_task" | "delete_event" | "show_calendar"
+        | "list_projects" | "create_project" | "update_project" | "delete_project"
+        | "link_tasks" | "unlink_tasks" | "task_history" | "show_tasks" => "Tasks and calendar",
         "list_automations" | "show_automation" | "create_automation" | "update_automation"
         | "delete_automation" | "pause_automation" | "resume_automation" | "run_automation" => {
             "Automations"

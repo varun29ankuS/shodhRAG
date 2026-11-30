@@ -23,6 +23,7 @@ pub(crate) mod files;
 mod graph;
 mod history;
 mod indexing;
+mod issues;
 mod memory;
 mod papers;
 mod recall;
@@ -158,6 +159,9 @@ pub struct IndexJob {
 pub trait HostEffects: Send + Sync {
     /// A calendar record changed: re-index it and refresh open views.
     fn calendar_changed(&self, change: CalendarChange);
+    /// A project or a link between tasks changed (no task's own fields did): open views
+    /// read the projects and links again.
+    fn issues_changed(&self);
     /// The repeating tasks (the scheduler engine), when the app database can be opened.
     async fn task_repeats(&self) -> Option<Arc<crate::task_repeat::Repeats>> {
         None
@@ -300,6 +304,7 @@ pub fn build_registry(host: Arc<AgentHost>) -> Result<ToolRegistry, RegistryErro
     registry.register(Arc::new(ShowAuditTool::new(host.audit.clone())))?;
     registry.register(Arc::new(ShowSourceTool::new(rag)))?;
     calendar::register(&mut registry, &host)?;
+    issues::register(&mut registry, &host)?;
     history::register(&mut registry, &host)?;
     audit::register(&mut registry, &host)?;
     settings::register(&mut registry, &host)?;
@@ -384,6 +389,8 @@ pub(crate) mod testing {
     pub struct Recorder {
         pub documents: PathBuf,
         pub calendar: Mutex<Vec<CalendarChange>>,
+        /// How many times projects or links changed (`issues_changed`).
+        pub issues: std::sync::atomic::AtomicUsize,
         pub indexing: Mutex<Vec<IndexJob>>,
         pub conversations: Mutex<Vec<ConversationChange>>,
         pub settings: Mutex<Vec<AppSettings>>,
@@ -460,6 +467,10 @@ pub(crate) mod testing {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(change);
+        }
+        fn issues_changed(&self) {
+            self.issues
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         async fn task_repeats(&self) -> Option<Arc<crate::task_repeat::Repeats>> {
             Some(self.repeats.clone())
@@ -601,6 +612,7 @@ pub(crate) mod testing {
         let effects = Arc::new(Recorder {
             documents: dir.path().join("Documents"),
             calendar: Mutex::default(),
+            issues: std::sync::atomic::AtomicUsize::new(0),
             indexing: Mutex::default(),
             conversations: Mutex::default(),
             settings: Mutex::default(),
@@ -1099,6 +1111,10 @@ mod tests {
             app_tools::ORGANIZE_CONVERSATION,
             app_tools::CREATE_FOLDER,
             app_tools::EXPORT_DOCUMENT,
+            // The links between the user's own issues (plan PR 7 §7): no text of the
+            // model's, each recorded in History and undone from the issue views.
+            app_tools::LINK_TASKS,
+            app_tools::UNLINK_TASKS,
         ];
         expected.sort_unstable();
         assert_eq!(local, expected);
@@ -1126,6 +1142,11 @@ mod tests {
             app_tools::CREATE_EVENT,
             app_tools::UPDATE_EVENT,
             app_tools::CREATE_SNIPPET,
+            // A project's name and description are the model's words, and a rename
+            // re-indexes every issue of the project under it.
+            app_tools::CREATE_PROJECT,
+            app_tools::UPDATE_PROJECT,
+            app_tools::DELETE_PROJECT,
         ] {
             assert!(!local.contains(&name), "{name} must ask in every mode");
         }

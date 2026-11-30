@@ -315,6 +315,13 @@ impl HostEffects for TauriEffects {
         crate::whats_new::watched_folders(&self.app.state::<FolderSyncState>())
     }
 
+    fn issues_changed(&self) {
+        // The issue views read projects and links again on the same signal as tasks.
+        if let Err(e) = self.app.emit(CALENDAR_CHANGED_EVENT, ()) {
+            tracing::warn!("Failed to emit {}: {}", CALENDAR_CHANGED_EVENT, e);
+        }
+    }
+
     fn calendar_changed(&self, change: CalendarChange) {
         spawn_reindex(&self.app, &change);
         // Every task/event change (UI, agent tools, subtasks) goes through

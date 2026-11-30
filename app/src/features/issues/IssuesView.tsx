@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, CheckCircle2, CircleUser, FolderKanban, Layers, ListTodo, Plus } from 'lucide-react';
 import { ViewState } from '../../components/shell/ViewState';
 import { cn } from '../../lib/utils';
+import { agentItemKey, revealAgentItem } from '../../lib/agentHighlight';
 import { tr } from '../../i18n/tr';
 import { IS_MAC_PLATFORM, withShortcut } from '../../lib/shortcuts';
 import { useWorkspaces } from '../workspaces/WorkspaceContext';
@@ -73,13 +74,16 @@ function viewLabel(view: IssuesViewId): string {
   return tr('tasks.issuesView.allIssues');
 }
 
-function RailButton({ active, icon, label, count, onClick, depth = 0 }: {
+function RailButton({ active, icon, label, count, onClick, depth = 0, itemKey }: {
   active: boolean; icon?: React.ReactNode; label: string; count?: number; onClick: () => void; depth?: number;
+  /** Its `agentItemKey`, so the assistant's show_tasks can highlight it. */
+  itemKey: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      data-agent-item={itemKey}
       aria-current={active ? 'page' : undefined}
       className={cn(
         'w-full h-8 rounded-md flex items-center gap-2 text-small min-w-0',
@@ -200,6 +204,9 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   const orderIds = useMemo(() => (layout === 'board'
     ? groups.flatMap(g => g.issues.map(t => t.id))
     : rows.flatMap(r => (r.kind === 'issue' ? [r.issue.id] : []))), [layout, groups, rows]);
+  // Read by a request applied from outside, which is not re-subscribed on every list change.
+  const orderIdsRef = useRef(orderIds);
+  orderIdsRef.current = orderIds;
 
   const openId = detailTask?.id ?? null;
   const targets = useCallback((focused: string | null = focusedId): TodoItem[] => {
@@ -327,8 +334,22 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
       if (request.layout) onLayout(request.layout);
       if (request.grouping) setDisplay(d => ({ ...d, grouping: request.grouping ?? d.grouping }));
       if (request.filters) setFilters({ ...NO_FILTERS, ...request.filters });
-      if (request.taskId) openTask(request.taskId);
-      else if (request.place) closeDetail();
+      const taskId = request.taskId;
+      if (taskId) {
+        openTask(taskId);
+        // An issue the current view leaves out is shown in All issues, unfiltered.
+        if (!request.place && !orderIdsRef.current.includes(taskId)) {
+          switchPlace({ kind: 'view', view: 'all', workspaceId: null });
+          setFilters(NO_FILTERS);
+        }
+        setFocusedId(taskId);
+        setRowRequest(prev => ({ id: taskId, focus: false, seq: (prev?.seq ?? 0) + 1 }));
+      } else if (request.place) closeDetail();
+      if (request.highlight) {
+        revealAgentItem(agentItemKey(request.highlight.kind, request.highlight.id), {
+          missed: tr('tasks.issuesView.notShown'),
+        });
+      }
     };
     apply();
     return subscribeIssuesRequest(apply);
@@ -374,6 +395,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
           icon={view === 'my' ? <CircleUser className="w-4 h-4" aria-hidden="true" /> : view === 'shodh' ? <Bot className="w-4 h-4" aria-hidden="true" /> : <ListTodo className="w-4 h-4" aria-hidden="true" />}
           label={viewLabel(view)}
           count={view === 'all' ? undefined : counts[view]}
+          itemKey={agentItemKey('issues-view', view)}
           onClick={() => { closeDetail(); switchPlace({ kind: 'view', view, workspaceId: null }); }}
         />
       ))}
@@ -381,6 +403,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
         active={place.kind === 'projects' && place.workspaceId === null}
         icon={<FolderKanban className="w-4 h-4" aria-hidden="true" />}
         label={tr('tasks.issuesView.projects')}
+        itemKey={agentItemKey('issues-view', 'projects')}
         onClick={() => { closeDetail(); switchPlace({ kind: 'projects', workspaceId: null }); }}
       />
       {workspaces.length > 0 && <div className="mt-3 mb-1 px-2 text-caption font-semibold uppercase tracking-wide text-shodh-text-faint">{tr('tasks.issuesView.workspaces')}</div>}
@@ -390,6 +413,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
             active={place.kind === 'view' && place.workspaceId === w.id}
             icon={<Layers className="w-4 h-4" aria-hidden="true" />}
             label={w.name}
+            itemKey={agentItemKey('issues-workspace', w.id)}
             onClick={() => { closeDetail(); switchPlace({ kind: 'view', view: 'all', workspaceId: w.id }); }}
           />
           {activeProjects.filter(p => p.workspaceId === w.id).map(p => (
@@ -398,6 +422,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
               depth={1}
               active={place.kind === 'project' && place.projectId === p.id}
               label={p.name}
+              itemKey={agentItemKey('project', p.id)}
               onClick={() => { closeDetail(); switchPlace({ kind: 'project', projectId: p.id }); }}
             />
           ))}

@@ -7,6 +7,7 @@
  * No React, so Node loads it.
  */
 import type { Grouping, IssueFilters, IssuesViewId } from './model.ts';
+import type { IssuesTarget } from '../agent/events.ts';
 
 export type IssuesPlace =
   | { kind: 'view'; view: IssuesViewId; workspaceId: string | null }
@@ -24,6 +25,33 @@ export interface IssuesRequest {
   filters?: Partial<IssueFilters>;
   /** The issue to open on its page. */
   taskId?: string | null;
+  /** The item to highlight once shown: the issue's row, the project, or the rail entry. */
+  highlight?: IssuesHighlight;
+}
+
+/** An item the issue views mark with `agentItemKey(kind, id)`. */
+export interface IssuesHighlight {
+  kind: 'task' | 'project' | 'issues-view' | 'issues-workspace';
+  id: string;
+}
+
+/**
+ * What the assistant's `show_tasks` asks the issue views for: the place it names (a
+ * project's page, the projects list, a view, a workspace's issues), the issue's page, and
+ * what to highlight (the issue, else the project, else the rail entry).
+ */
+export function issuesRequestOf(target: IssuesTarget): Omit<IssuesRequest, 'seq'> {
+  let place: IssuesPlace | undefined;
+  if (target.projectId) place = { kind: 'project', projectId: target.projectId };
+  else if (target.view === 'projects') place = { kind: 'projects', workspaceId: target.workspaceId };
+  else if (target.view) place = { kind: 'view', view: target.view, workspaceId: target.workspaceId };
+  else if (target.workspaceId) place = { kind: 'view', view: 'all', workspaceId: target.workspaceId };
+  const highlight: IssuesHighlight | undefined = target.taskId ? { kind: 'task', id: target.taskId }
+    : target.projectId ? { kind: 'project', id: target.projectId }
+      : target.workspaceId ? { kind: 'issues-workspace', id: target.workspaceId }
+        : target.view ? { kind: 'issues-view', id: target.view }
+          : undefined;
+  return { place, taskId: target.taskId, highlight };
 }
 
 let seq = 0;

@@ -19,6 +19,15 @@ pub mod app_tools {
     pub const DELETE_TASK: &str = "delete_task";
     pub const DELETE_EVENT: &str = "delete_event";
     pub const SHOW_CALENDAR: &str = "show_calendar";
+    /// Tasks' projects, the links between issues, their History, and the issue views.
+    pub const LIST_PROJECTS: &str = "list_projects";
+    pub const CREATE_PROJECT: &str = "create_project";
+    pub const UPDATE_PROJECT: &str = "update_project";
+    pub const DELETE_PROJECT: &str = "delete_project";
+    pub const LINK_TASKS: &str = "link_tasks";
+    pub const UNLINK_TASKS: &str = "unlink_tasks";
+    pub const TASK_HISTORY: &str = "task_history";
+    pub const SHOW_TASKS: &str = "show_tasks";
     pub const ADD_FOLDER: &str = "add_folder";
     pub const REINDEX_SOURCE: &str = "reindex_source";
     pub const REMOVE_SOURCE: &str = "remove_source";
@@ -97,7 +106,7 @@ pub mod app_tools {
     pub const REVIEW_CODE: &str = "review_code";
 
     /// Every app-layer tool, in registration order.
-    pub const ALL: [&str; 74] = [
+    pub const ALL: [&str; 82] = [
         CREATE_TASK,
         CREATE_EVENT,
         LIST_TASKS,
@@ -108,6 +117,14 @@ pub mod app_tools {
         DELETE_TASK,
         DELETE_EVENT,
         SHOW_CALENDAR,
+        LIST_PROJECTS,
+        CREATE_PROJECT,
+        UPDATE_PROJECT,
+        DELETE_PROJECT,
+        LINK_TASKS,
+        UNLINK_TASKS,
+        TASK_HISTORY,
+        SHOW_TASKS,
         ADD_FOLDER,
         REINDEX_SOURCE,
         REMOVE_SOURCE,
@@ -309,7 +326,7 @@ first, then open_document when a passage needs more context. Do not answer from 
 answer should come from the documents.
 - Questions about the user's own records are answered by the tool that reads them, called in this \
 answer every time, never from earlier in the conversation (they change between answers): their \
-tasks or to-dos with list_tasks, their events, meetings or schedule with list_events, what is \
+tasks or to-dos with list_tasks, their projects with list_projects, their events, meetings or schedule with list_events, what is \
 indexed with list_sources, saved snippets with list_snippets, what you remember about them with \
 recall, earlier chats with search_conversations, workspaces with list_workspaces. Tasks and events \
 are not documents: list_sources and search_documents do not list them, and a task or event is not \

@@ -368,6 +368,9 @@ pub(crate) mod tests {
             "library" => Some("features/library/LibraryView.tsx"),
             "status" => Some("components/shell/SystemStatusStrip.tsx"),
             "automation" => Some("features/automations/AutomationsView.tsx"),
+            // Tasks is mounted in every layout, so it takes the target and hands it to the
+            // issue views as a request (`features/issues/location.ts`).
+            "issues" => Some("features/tasks/TasksView.tsx"),
             _ => Some("(no owner: add the kind to kind_owner)"),
         }
     }
@@ -516,7 +519,6 @@ pub(crate) mod tests {
     async fn every_view_and_item_the_assistant_can_open_has_a_tool_and_a_handler() {
         use shodh_rag::harness::events::NavigationTarget;
         use shodh_rag::harness::tools::navigate::VIEWS;
-        use shodh_rag::harness::tools::HostTool;
         use shodh_rag::harness::RiskTier;
 
         let t = testing::host().await;

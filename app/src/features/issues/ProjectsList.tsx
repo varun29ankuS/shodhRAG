@@ -6,6 +6,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { agentItemKey } from '../../lib/agentHighlight';
 import { tr } from '../../i18n/tr';
 import { notify } from '../../lib/notify';
 import { formatDate } from '../../i18n/format';
@@ -181,7 +182,7 @@ export function ProjectsList({ projects, tasks, index, now, workspaces, workspac
                   const riskText = risk ? projectRiskLabel(risk) : '';
                   const lead = leadText(project.lead);
                   return (
-                    <tr key={project.id} className="border-b border-shodh-border hover:bg-shodh-raised">
+                    <tr key={project.id} data-agent-item={agentItemKey('project', project.id)} className="border-b border-shodh-border hover:bg-shodh-raised">
                       <td className="ps-4 pe-2 h-10">
                         <span className="flex items-center gap-1.5 min-w-0">
                         {!wide && risk && <TriangleAlert className="w-3 h-3 shrink-0 text-shodh-warning" aria-label={riskText} />}

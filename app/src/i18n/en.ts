@@ -342,6 +342,7 @@ export const en = {
   "tasks.issuesView.myIssues": "My issues",
   "tasks.issuesView.noIssuesYet": "No issues yet. Press C to add one.",
   "tasks.issuesView.noneMatch": "No issues match these filters.",
+  "tasks.issuesView.notShown": "Not shown in this view.",
   "tasks.issuesView.nothingAssignedToYou": "Nothing assigned to you. Press C to add one.",
   "tasks.issuesView.nothingForShodh": "Nothing assigned to Shodh.",
   "tasks.issuesView.order": "Order",

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarDays, Columns3, List } from 'lucide-react';
 import IssuesView from '../issues/IssuesView';
-import { peekIssuesRequest, subscribeIssuesRequest } from '../issues/location';
+import { issuesRequestOf, peekIssuesRequest, requestIssues, subscribeIssuesRequest } from '../issues/location';
+import { useNavigationTarget } from '../agent/useNavigationTarget';
 import { cn } from '../../lib/utils';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { StaleNotice } from '../../components/ui/StaleNotice';
@@ -103,6 +104,14 @@ function TasksLayouts() {
     return subscribeIssuesRequest(follow);
   }, []);
 
+  // The assistant opened a view, a workspace's issues, a project or an issue (show_tasks):
+  // read again first (it may have just made it), then ask the issue views for it, in the
+  // List when the Calendar is shown.
+  useNavigationTarget('issues', target => {
+    const layout = mode === 'calendar' ? 'list' : undefined;
+    void refresh().then(() => requestIssues({ ...issuesRequestOf(target), layout }));
+  });
+
   const choose = (next: TasksMode) => {
     setMode(next);
     storeMode(next);
@@ -122,7 +131,8 @@ function TasksLayouts() {
       fill
       width="full"
       title="Tasks"
-      toolbar={
+      // The layout switch sits on the title row, in its action slot, so the list starts higher.
+      action={
         <div
           role="radiogroup"
           aria-label="Tasks layout"

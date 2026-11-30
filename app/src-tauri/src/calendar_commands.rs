@@ -196,24 +196,39 @@ pub async fn create_task(
     source_ref: Option<String>,
     reminder: Option<String>,
 ) -> Result<TodoItem, String> {
-    check_workspace(&workspaces, workspace_id.as_deref()).await?;
-    let task = store(&app)?
-        .update(|d| {
-            d.insert_task(NewTask {
-                title,
-                description,
-                due_date,
-                priority,
-                tags,
-                project,
-                workspace_id,
-                source,
-                source_ref,
-                reminder,
-            })
-        })
+    create_task_as(
+        &app,
+        &workspaces,
+        &crate::task_db::Actor::user(),
+        NewTask {
+            title,
+            description,
+            due_date,
+            priority,
+            tags,
+            project,
+            workspace_id,
+            source,
+            source_ref,
+            reminder,
+        },
+    )
+    .await
+}
+
+/// Adds a task as `actor`'s change: the Tasks view's are the user's, a phone's are the
+/// phone's (its History says which).
+pub(crate) async fn create_task_as(
+    app: &AppHandle,
+    workspaces: &WorkspaceState,
+    actor: &crate::task_db::Actor,
+    new: NewTask,
+) -> Result<TodoItem, String> {
+    check_workspace(workspaces, new.workspace_id.as_deref()).await?;
+    let task = store(app)?
+        .update_as(actor, |d| d.insert_task(new))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(Box::new(task.clone())));
+    report(app, CalendarChange::TaskSaved(Box::new(task.clone())));
     tracing::info!(task_id = %task.id, "Created task");
     Ok(task)
 }
@@ -242,7 +257,6 @@ pub async fn update_task(
     owner: Option<crate::calendar_store::Owner>,
     clear: Option<Vec<String>>,
 ) -> Result<TodoItem, String> {
-    check_workspace(&workspaces, workspace_id.as_deref()).await?;
     let patch = TaskPatch {
         title,
         description,
@@ -259,11 +273,48 @@ pub async fn update_task(
     }
     .clearing(&clear.unwrap_or_default())
     .map_err(|e| e.to_string())?;
-    let (_, updated, _) = store(&app)?
-        .update(|d| d.patch_task(&id, &patch))
+    update_task_as(
+        &app,
+        &workspaces,
+        &crate::task_db::Actor::user(),
+        &id,
+        &patch,
+    )
+    .await
+}
+
+/// Saves `patch` to the task `id` as `actor`'s change (see [`create_task_as`]).
+pub(crate) async fn update_task_as(
+    app: &AppHandle,
+    workspaces: &WorkspaceState,
+    actor: &crate::task_db::Actor,
+    id: &str,
+    patch: &TaskPatch,
+) -> Result<TodoItem, String> {
+    if let Some(Some(workspace_id)) = &patch.workspace_id {
+        check_workspace(workspaces, Some(workspace_id)).await?;
+    }
+    let (_, updated, _) = store(app)?
+        .update_as(actor, |d| d.patch_task(id, patch))
         .map_err(|e| e.to_string())?;
-    report(&app, CalendarChange::TaskSaved(Box::new(updated.clone())));
+    report(app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     tracing::info!(task_id = %updated.id, "Updated task");
+    Ok(updated)
+}
+
+/// Ticks or unticks a checklist item as `actor`'s change. Saying the state wanted, not
+/// "toggle", a request sent twice changes it once.
+pub(crate) fn set_subtask_as(
+    app: &AppHandle,
+    actor: &crate::task_db::Actor,
+    task_id: &str,
+    subtask_id: &str,
+    completed: bool,
+) -> Result<TodoItem, String> {
+    let updated = store(app)?
+        .update_as(actor, |d| d.set_subtask(task_id, subtask_id, completed))
+        .map_err(|e| e.to_string())?;
+    report(app, CalendarChange::TaskSaved(Box::new(updated.clone())));
     Ok(updated)
 }
 

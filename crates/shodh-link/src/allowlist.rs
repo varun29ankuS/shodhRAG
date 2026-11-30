@@ -166,7 +166,19 @@ pub const ALLOWED: &[Entry] = &[
     ),
     command(
         "update_task",
-        "Tasks: tick a task off, rename it or reschedule it, as the desktop's Tasks view does.",
+        "Tasks: change a task's status, priority, title or due date, recorded as the phone's \
+         change. Projects, sub-issues, owners, notes, labels and reminders are refused: the \
+         phone shows them read only, or not at all.",
+    ),
+    bridge_only(
+        "phone_subtask_set",
+        "Tasks: tick or untick a checklist item, recorded as the phone's change. It names the \
+         state wanted, never a toggle, so an edit sent again from the outbox changes nothing.",
+    ),
+    command(
+        "task_links",
+        "Tasks: an issue's links (blocks, blocked by, related, duplicate), shown on the phone \
+         read only. Read only.",
     ),
     command(
         "create_event",
@@ -306,6 +318,12 @@ mod tests {
             "delete_task",
             "delete_subtask",
             "add_subtask",
+            "toggle_subtask",
+            "task_link",
+            "task_unlink",
+            "task_project_create",
+            "task_project_update",
+            "task_project_delete",
             "clear_all_documents",
             "reset_database",
             "set_app_policy",

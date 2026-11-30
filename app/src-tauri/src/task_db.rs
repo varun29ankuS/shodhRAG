@@ -57,6 +57,10 @@ impl Actor {
     pub fn automation(reference: Option<String>) -> Self {
         Self::of("automation", reference)
     }
+    /// The user, on a paired phone (`reference`: the phone's name as paired).
+    pub fn phone(reference: Option<String>) -> Self {
+        Self::of("phone", reference)
+    }
     /// The app itself (a reminder that rang, a deleted workspace).
     pub fn system() -> Self {
         Self::of("system", None)

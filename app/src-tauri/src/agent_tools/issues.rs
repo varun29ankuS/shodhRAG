@@ -66,7 +66,7 @@ pub(super) fn register(
 pub(super) const DUE_SOON_DAYS: i64 = 2;
 
 /// Why an issue is at risk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Risk<'a> {
     Overdue,
     DueSoon,
@@ -77,7 +77,7 @@ pub(super) enum Risk<'a> {
 }
 
 /// Why a project is at risk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum ProjectRisk<'a> {
     /// An open issue is due after the project's target date.
     DueAfterTarget(&'a TodoItem),
@@ -741,9 +741,8 @@ impl HostTool for CreateProjectTool {
     fn tier(&self) -> RiskTier {
         RiskTier::Write
     }
-    fn edits_locally(&self) -> bool {
-        true
-    }
+    // Not a local edit: a project's name and description are the model's words, read back
+    // by later answers, so making one always asks.
     async fn preview_in(
         &self,
         args: &Value,
@@ -895,9 +894,8 @@ impl HostTool for UpdateProjectTool {
     fn tier(&self) -> RiskTier {
         RiskTier::Write
     }
-    fn edits_locally(&self) -> bool {
-        true
-    }
+    // Not a local edit: a new name or description is the model's words, and a rename
+    // re-indexes every issue of the project under it, so a change always asks.
     async fn preview(&self, args: &Value) -> Result<ApprovalPreview, ToolError> {
         let tool = app_tools::UPDATE_PROJECT;
         let db = task_db(&self.host)?;

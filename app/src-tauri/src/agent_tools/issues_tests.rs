@@ -313,7 +313,7 @@ async fn projects_are_made_listed_changed_and_deleted_with_plain_previews() {
         host: t.host.clone(),
     };
     assert_eq!(create.tier(), RiskTier::Write);
-    assert!(create.edits_locally(), "a local edit");
+    assert!(!create.edits_locally(), "the model's words: it always asks");
     let args = json!({"name": "Baselines", "workspace": "thesis", "target_date": "2030-01-31"});
     let preview = create.preview_in(&args, &ctx).await.unwrap();
     assert_eq!(
@@ -369,7 +369,10 @@ async fn projects_are_made_listed_changed_and_deleted_with_plain_previews() {
     let update = UpdateProjectTool {
         host: t.host.clone(),
     };
-    assert!(update.edits_locally());
+    assert!(
+        !update.edits_locally(),
+        "a rename re-indexes its issues: it always asks"
+    );
     let preview = update
         .preview(&json!({"project": "Baselines", "status": "in_progress", "lead": "shodh", "archived": true}))
         .await

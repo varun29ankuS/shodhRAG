@@ -519,7 +519,6 @@ pub(crate) mod tests {
     async fn every_view_and_item_the_assistant_can_open_has_a_tool_and_a_handler() {
         use shodh_rag::harness::events::NavigationTarget;
         use shodh_rag::harness::tools::navigate::VIEWS;
-        use shodh_rag::harness::tools::HostTool;
         use shodh_rag::harness::RiskTier;
 
         let t = testing::host().await;

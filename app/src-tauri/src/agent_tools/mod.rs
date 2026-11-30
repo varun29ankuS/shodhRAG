@@ -1111,11 +1111,8 @@ mod tests {
             app_tools::ORGANIZE_CONVERSATION,
             app_tools::CREATE_FOLDER,
             app_tools::EXPORT_DOCUMENT,
-            // How the user's own issues are grouped and linked (plan PR 7 §7): a project's
-            // fields and the links between issues, each recorded in History and undone
-            // from the issue views. Deleting a project always asks (destructive).
-            app_tools::CREATE_PROJECT,
-            app_tools::UPDATE_PROJECT,
+            // The links between the user's own issues (plan PR 7 §7): no text of the
+            // model's, each recorded in History and undone from the issue views.
             app_tools::LINK_TASKS,
             app_tools::UNLINK_TASKS,
         ];
@@ -1145,6 +1142,11 @@ mod tests {
             app_tools::CREATE_EVENT,
             app_tools::UPDATE_EVENT,
             app_tools::CREATE_SNIPPET,
+            // A project's name and description are the model's words, and a rename
+            // re-indexes every issue of the project under it.
+            app_tools::CREATE_PROJECT,
+            app_tools::UPDATE_PROJECT,
+            app_tools::DELETE_PROJECT,
         ] {
             assert!(!local.contains(&name), "{name} must ask in every mode");
         }

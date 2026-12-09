@@ -90,6 +90,48 @@ export interface EndpointConnected {
   onDevice: boolean;
 }
 
+/** Why a connect command (`connect_commands.rs`) refused. */
+export type ConnectErrorCode =
+  | 'ambiguous'
+  | 'rejected'
+  | 'needs_key'
+  | 'missing_key'
+  | 'not_connected'
+  | 'not_openai'
+  | 'redirect'
+  | 'insecure'
+  | 'local_only'
+  | 'unreachable'
+  | 'invalid'
+  | 'runtime_missing'
+  | 'busy'
+  | 'failed';
+
+export const CONNECT_CODES: readonly ConnectErrorCode[] = [
+  'ambiguous',
+  'rejected',
+  'needs_key',
+  'missing_key',
+  'not_connected',
+  'not_openai',
+  'redirect',
+  'insecure',
+  'local_only',
+  'unreachable',
+  'invalid',
+  'runtime_missing',
+  'busy',
+  'failed',
+];
+
+/** A refusal from a connect command. */
+export interface ConnectError {
+  code: ConnectErrorCode;
+  message: string;
+  /** For `ambiguous`: the providers the key may belong to. */
+  candidates: ProviderId[];
+}
+
 /** Providers connected with an API key. */
 export const KEY_PROVIDERS: readonly ProviderId[] = ['openrouter', 'anthropic', 'openai', 'google', 'grok'];
 
@@ -148,6 +190,8 @@ export interface ModelPrefs {
   pick: PickId | null;
   providerOrder: ProviderId[];
   baseUrls: BaseUrl[];
+  /** Connected OpenAI-compatible endpoints (Sarvam, the person's own server); never their keys. */
+  endpoints: Endpoint[];
 }
 
 export const EMPTY_MODEL_PREFS: ModelPrefs = {
@@ -161,6 +205,7 @@ export const EMPTY_MODEL_PREFS: ModelPrefs = {
   pick: null,
   providerOrder: [],
   baseUrls: [],
+  endpoints: [],
 };
 
 /** One of the four picks, resolved from the connected providers. */
@@ -319,6 +364,34 @@ function baseUrls(value: unknown): BaseUrl[] {
     .map(v => ({ provider: v.provider as ProviderId, url: v.url as string }));
 }
 
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+function readEndpointModel(value: unknown): EndpointModel | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id.trim()) return null;
+  const context = count(value.context);
+  const maxOutput = count(value.maxOutput);
+  const access = typeof value.access === 'string' && value.access.trim() ? value.access.trim() : undefined;
+  return {
+    id: value.id,
+    ...(context === undefined ? {} : { context }),
+    ...(maxOutput === undefined ? {} : { maxOutput }),
+    ...(access === undefined ? {} : { access }),
+  };
+}
+
+/** A saved endpoint (`harness::endpoint::Endpoint`), or null when it is not one. */
+export function readEndpoint(value: unknown): Endpoint | null {
+  if (!isRecord(value) || !isProviderId(value.provider) || !ENDPOINT_PROVIDERS.includes(value.provider)) return null;
+  if (typeof value.url !== 'string' || !value.url.trim()) return null;
+  const name = typeof value.name === 'string' && value.name.trim() ? value.name.trim() : null;
+  const models = Array.isArray(value.models) ? value.models.map(readEndpointModel).filter((m): m is EndpointModel => m !== null) : [];
+  const byId = Array.isArray(value.byId) ? value.byId.filter((id): id is string => typeof id === 'string' && id.trim().length > 0) : [];
+  const listedAtMs = typeof value.listedAtMs === 'number' && Number.isFinite(value.listedAtMs) ? value.listedAtMs : null;
+  return { provider: value.provider, url: value.url, name, models, byId, listedAtMs, keyRequired: value.keyRequired !== false };
+}
+
 /** The `models` section of the settings (from `app-settings-changed`); defaults for anything missing. */
 export function readModelPrefs(value: unknown): ModelPrefs {
   if (!isRecord(value)) return EMPTY_MODEL_PREFS;
@@ -333,6 +406,7 @@ export function readModelPrefs(value: unknown): ModelPrefs {
     pick: isPickId(value.pick) ? value.pick : null,
     providerOrder: Array.isArray(value.providerOrder) ? value.providerOrder.filter(isProviderId) : [],
     baseUrls: baseUrls(value.baseUrls),
+    endpoints: Array.isArray(value.endpoints) ? value.endpoints.map(readEndpoint).filter((e): e is Endpoint => e !== null) : [],
   };
 }
 

@@ -5,10 +5,10 @@ import { test } from 'node:test';
 
 import { ROOT, jobsOf } from './workflow-jobs.mjs';
 
-// release.yml's Android jobs: the build never has a key, and the signing job
-// runs no build code. A job's block runs up to the next job, so it also holds
-// the next job's leading comments: the checks read the block without
-// comments.
+// release.yml's build and signing jobs, desktop and Android: the builds never
+// have a key, and the signing jobs run no build code. A job's block runs up
+// to the next job, so it also holds the next job's leading comments: the
+// checks read the block without comments.
 const jobs = () => jobsOf('release.yml');
 const job = (id) => {
   const found = jobs().find((j) => j.id === id);
@@ -26,6 +26,85 @@ const needs = (block) => {
   assert.ok(list, 'the job lists its needs');
   return list[1].split(',').map((s) => s.trim());
 };
+// The artifact names a job uploads (upload-artifact's name:).
+const uploads = (block) =>
+  [...code(block).matchAll(/uses: actions\/upload-artifact@\S+[ \t]*\n {8}with:\n {10}name: (.+?)[ \t]*\n/g)].map((m) => m[1]);
+// What a build or signing job must never run or restore.
+const BUILD_TOOLING = [
+  /\bnpm\b/,
+  /\bnpx\b/,
+  /\bcargo (build|install|run|fetch)\b/,
+  /gradle/i,
+  /rust-cache/,
+  /rust-toolchain/,
+  /actions\/cache/,
+  /setup-java/,
+  /setup-android/,
+  /working-directory/,
+];
+
+test('the desktop build job reads no secret and is not in the release environment', () => {
+  const build = code(job('build').block);
+  assert.doesNotMatch(build, /^ {4}environment:/m);
+  assert.doesNotMatch(build, /secrets\./);
+  assert.doesNotMatch(build, /signer sign/);
+  // The bundler signs with this run's throwaway key, on every run.
+  assert.match(build, /^ {10}export TAURI_SIGNING_PRIVATE_KEY="\$\{RUNNER_TEMP\}\/pr-key\/updater\.key"$/m);
+  const keyDownload = build.match(/^ {6}- name: The throwaway signing key\n((?: {8}.+\n)+)/m);
+  assert.ok(keyDownload, 'the build downloads the throwaway key');
+  assert.doesNotMatch(keyDownload[1], /^ {8}if:/m, 'on every run');
+  assert.doesNotMatch(code(job('pr-key').block), /^ {4}if:/m, 'pr-key runs on every run');
+  // The app trusts the release key of tauri.conf.json unless the run is
+  // build-only, which replaces it with the throwaway key's.
+  assert.match(build, /if \[ "\$PUBLISH" != true \]; then pubkey=\$\(cat "\$\{RUNNER_TEMP\}\/pr-key\/updater\.key\.pub"\); fi/);
+  // It hands desktop-sign the bundles, no .sig, and their digests.
+  assert.match(build, /^ {6}windows-x64-sha256: \$\{\{ steps\.digest\.outputs\.windows-x64 \}\}$/m);
+  assert.match(build, /^ {6}macos-aarch64-sha256: \$\{\{ steps\.digest\.outputs\.macos-aarch64 \}\}$/m);
+  assert.deepEqual(uploads(job('build').block), ['cargo-timings-${{ matrix.name }}', '${{ matrix.name }}-bundles']);
+});
+
+test('the desktop signing job runs no build code', () => {
+  const sign = job('desktop-sign');
+  const body = code(sign.block);
+  assert.ok(needs(sign.block).includes('build'));
+  assert.match(body, /^ {4}environment: \$\{\{ needs\.plan\.outputs\.publish == 'true' && 'release' \|\| '' \}\}$/m);
+  for (const pattern of [...BUILD_TOOLING, /actions\/checkout/, /setup-node/, /\bnode\b/]) assert.doesNotMatch(body, pattern);
+  // It signs only downloads whose list has the SHA-256 each build leg recorded.
+  assert.match(body, /WINDOWS_SHA256: \$\{\{ needs\.build\.outputs\.windows-x64-sha256 \}\}/);
+  assert.match(body, /MACOS_SHA256: \$\{\{ needs\.build\.outputs\.macos-aarch64-sha256 \}\}/);
+  assert.match(body, /echo "\$\{digest\}  \$\{dir\}\/SHA256SUMS" \| sha256sum --check --strict/);
+  assert.match(body, /\(cd "\$dir" && sha256sum --check --strict SHA256SUMS\)/);
+  assert.match(body, /^ {10}name: windows-x64-bundles$/m);
+  assert.match(body, /^ {10}name: macos-aarch64-bundles$/m);
+  // Both update bundles, each signature bound to the version as the bundler binds it.
+  assert.match(body, /for bundle in "\$WINDOWS_BUNDLE" "\$MACOS_BUNDLE"; do/);
+  assert.match(body, /"\$TAURI_CLI" signer sign --app-version "\$VERSION" /);
+  // A publishing run without the release key fails here.
+  assert.match(body, /::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret/);
+  assert.deepEqual(uploads(sign.block), ['shodh-windows-x64', 'shodh-macos-aarch64']);
+});
+
+test('only the signing jobs read the updater key', () => {
+  const readers = jobs()
+    .filter((j) => /secrets\.TAURI_SIGNING_/.test(code(j.block)))
+    .map((j) => j.id)
+    .sort();
+  assert.deepEqual(readers, ['android-sign', 'desktop-sign']);
+});
+
+test('the launch tests, verify and publish take the installers desktop-sign uploaded', () => {
+  for (const id of ['launch-macos', 'launch-windows', 'verify', 'publish']) {
+    const list = needs(job(id).block);
+    assert.ok(list.includes('desktop-sign'), `${id} needs desktop-sign`);
+    assert.ok(!list.includes('build'), `${id} does not take the build's result for the signed bundles'`);
+    assert.match(code(job(id).block), /needs\.desktop-sign\.result == 'success'/);
+  }
+  const uploaders = jobs()
+    .filter((j) => uploads(j.block).some((name) => name.startsWith('shodh-')))
+    .map((j) => j.id)
+    .sort();
+  assert.deepEqual(uploaders, ['android-sign', 'desktop-sign']);
+});
 
 test('the Android build job reads no secret and is not in the release environment', () => {
   const build = code(job('android').block);
@@ -44,19 +123,7 @@ test('the Android signing job runs no build code', () => {
   const body = code(sign.block);
   assert.ok(needs(sign.block).includes('android'));
   assert.match(body, /^ {4}environment: \$\{\{ needs\.plan\.outputs\.publish == 'true' && 'release' \|\| '' \}\}$/m);
-  const forbidden = [
-    /\bnpm\b/,
-    /\bnpx\b/,
-    /\bcargo (build|install|run|fetch)\b/,
-    /gradle/i,
-    /rust-cache/,
-    /rust-toolchain/,
-    /actions\/cache/,
-    /setup-java/,
-    /setup-android/,
-    /working-directory/,
-  ];
-  for (const pattern of forbidden) assert.doesNotMatch(body, pattern);
+  for (const pattern of BUILD_TOOLING) assert.doesNotMatch(body, pattern);
   // A sparse checkout of the release scripts and the manifest checks only.
   const sparse = body.match(/^ {10}sparse-checkout: \|\n((?: {12}.+\n)+)/m);
   assert.ok(sparse, 'the checkout is sparse');
@@ -94,13 +161,28 @@ test('verify and publish take the APK android-sign uploaded', () => {
   assert.deepEqual(uploaders, ['android-sign']);
 });
 
+// The Tauri CLI a signing job pins (version and the Linux archive's SHA-256).
+const pinnedCli = (id) => {
+  const body = code(job(id).block);
+  const version = body.match(/^ {6}TAURI_CLI_VERSION: (\S+)$/m)?.[1];
+  const sha256 = body.match(/^ {6}TAURI_CLI_SHA256: ([0-9a-f]{64})$/m)?.[1];
+  assert.ok(version, `${id} pins TAURI_CLI_VERSION`);
+  assert.ok(sha256, `${id} pins TAURI_CLI_SHA256`);
+  return { version, sha256 };
+};
+const lockedCli = (app) =>
+  JSON.parse(readFileSync(join(ROOT, app, 'package-lock.json'), 'utf8')).packages['node_modules/@tauri-apps/cli'].version;
+
 test("the signing job's Tauri CLI is the version the phone app's lockfile pins", () => {
-  const body = code(job('android-sign').block);
-  const pinned = body.match(/^ {6}TAURI_CLI_VERSION: (\S+)$/m)?.[1];
-  assert.ok(pinned, 'android-sign pins TAURI_CLI_VERSION');
-  assert.match(body, /^ {6}TAURI_CLI_SHA256: [0-9a-f]{64}$/m);
-  const lock = JSON.parse(readFileSync(join(ROOT, 'mobile', 'package-lock.json'), 'utf8'));
-  assert.equal(pinned, lock.packages['node_modules/@tauri-apps/cli'].version);
+  assert.equal(pinnedCli('android-sign').version, lockedCli('mobile'));
+});
+
+test("the desktop signing job's Tauri CLI is the version the desktop app's lockfile pins", () => {
+  const desktop = pinnedCli('desktop-sign');
+  assert.equal(desktop.version, lockedCli('app'));
+  // One version, one archive: the same pin as android-sign's when the two agree.
+  const android = pinnedCli('android-sign');
+  if (desktop.version === android.version) assert.equal(desktop.sha256, android.sha256);
 });
 
 test("the Windows launch job's views tour is the probe's own list, in its order", () => {

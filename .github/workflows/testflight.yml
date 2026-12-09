@@ -29,8 +29,8 @@ name: TestFlight
 #   IOS_MOBILE_PROVISION       an App Store provisioning profile for
 #                              com.shodhrag.mobile, in base64
 #
-# Unlike the Android key (release.yml's android-sign, a job that runs no
-# build code), the Apple key is in the environment of the step that builds:
+# Unlike the Android and updater keys (release.yml's android-sign and
+# desktop-sign, jobs that run no build code), the Apple key is in the environment of the step that builds:
 # Xcode signs as it exports the archive it built, in one `tauri ios build`.
 # So that step is the only one with the key, it runs after every dependency
 # is installed, and the key file is in a private folder removed when the

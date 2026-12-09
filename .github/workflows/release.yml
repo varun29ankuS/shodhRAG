@@ -12,16 +12,27 @@ name: Release
 #                   (scripts/release/versions.mjs, which also lists the files).
 #   create-release  a draft release named after the tag (body from
 #                   .github/release-notes.md); a re-run reuses its draft.
+#   pr-key          a throwaway updater key made for this run (every run).
 #   build           the Windows NSIS installer and the Apple Silicon dmg, built
-#                   without the signing key (tauri build --no-bundle), then
-#                   bundled and their update bundles signed in a later step
-#                   (tauri bundle), the only step given the key. That step is
-#                   in the same job as the build, so whatever the build left
-#                   running (a build script's process, the restored caches'
-#                   code) is still there when it runs: unlike android-sign,
-#                   the key is not kept from build code. In the `release`
-#                   environment. Uploaded as workflow artifacts; the build has
-#                   no write token.
+#                   (tauri build --no-bundle) and bundled (tauri bundle) with
+#                   no release key: the bundler's update-bundle signature is
+#                   made with this run's throwaway key and discarded. The app
+#                   embeds the updater public key of tauri.conf.json on
+#                   publishing runs and the throwaway key's elsewhere (the
+#                   public key is public; only the private key is secret). Not
+#                   in the `release` environment: it reads no secret. Uploads
+#                   the installers and the update bundle without any .sig
+#                   (<platform>-bundles, never a shodh-* name) and records the
+#                   SHA-256 of their list.
+#   desktop-sign    signs those update bundles in a job that runs no build
+#                   code (no checkout, cache, npm or cargo; a pinned Tauri CLI
+#                   binary), since what the build started outlives its steps.
+#                   Only downloads with the recorded SHA-256 are signed, in one
+#                   step, the only one to see the release key: the .sig of the
+#                   Windows installer and of the macOS .app.tar.gz, which
+#                   installed apps check before they update. Uploads them, the
+#                   dmg alongside, under the names launch-*, verify and publish
+#                   read. In the `release` environment; no write token.
 #   android         Shodh for Android (mobile/), a release build for arm64
 #                   phones (one APK, the name the phone's one-tap update
 #                   downloads), unsigned; no debug-only code in its frontend or
@@ -42,17 +53,19 @@ name: Release
 #                   ABIs and size; the manifest checks of ci.yml's android job
 #                   (.github/actions/android-apk-manifest). In the `release`
 #                   environment; no write token.
-#   launch-macos    the dmg installed as a tester installs it (quarantined, copied
-#                   out of the mounted image), its signature, architectures,
+#   launch-macos    the dmg desktop-sign uploaded, installed as a tester
+#                   installs it (quarantined, copied out of the mounted image),
+#                   its signature, architectures,
 #                   minimum macOS and libraries checked, Gatekeeper's refusal
 #                   recorded, then (quarantine removed, as README.md says)
 #                   started on a macOS runner until the main window reports
 #                   ready, the embedded-preview probe run on a separate profile
 #                   (launch_probe.rs: hit test and screen pixels), kept up and quit.
 #                   Publishing waits for it.
-#   launch-windows  the Windows installer installed silently and started on a
-#                   separate profile with the same probe (hit test, pixels, the
-#                   layers hidden again). Publishing waits for it.
+#   launch-windows  the Windows installer desktop-sign uploaded, installed
+#                   silently and started on a separate profile with the same
+#                   probe (hit test, pixels, the layers hidden again).
+#                   Publishing waits for it.
 #   publish         (environment `release`, one at a time across releases)
 #                   checks the artifacts' signatures with the release key,
 #                   stages the eight release files with latest.json, and the
@@ -90,13 +103,14 @@ name: Release
 #
 # Build-only runs (called by ci.yml without a tag: on pull requests whose
 # changed files can affect the installers or the phone app, on every master
-# push and in the nightly run): plan, build, android, android-sign,
-# launch-macos and launch-windows, then verify checks the installers the
-# builds uploaded, with update bundles signed by a throwaway key made for that
-# run (pr-key), and the APK signed by a throwaway Android key android-sign
-# makes for itself: pull requests never see a release key, and they sign
-# through the same jobs and steps a release does. verify also stages them as
-# a release and runs the publish-time checks on the result.
+# push and in the nightly run): plan, pr-key, build, desktop-sign, android,
+# android-sign, launch-macos and launch-windows, then verify checks the
+# installers the signing jobs uploaded, with update bundles signed by a
+# throwaway key made for that run (pr-key), and the APK signed by a throwaway
+# Android key android-sign makes for itself: pull requests never see a release
+# key, and they sign through the same jobs and steps a release does. verify
+# also stages them as a release and runs the publish-time checks on the
+# result.
 # published-release runs the publish and smoke checks, read-only, against the
 # latest published release. No release is created or changed. ci.yml's
 # Changes job decides when a pull request needs this (a deny-list: only
@@ -108,7 +122,8 @@ name: Release
 # tags). Until they are moved there, publishing runs use the repository
 # secrets, which tag-release.yml passes to this workflow; once moved, the
 # environment's secrets take precedence and the repository copies can be
-# deleted. A publishing run without the key fails before bundling.
+# deleted. Only desktop-sign's and android-sign's signing steps read it; the
+# build never has it. A publishing run without the key fails before signing.
 #
 # Android key: ANDROID_KEYSTORE_BASE64 (a PKCS12 keystore), its password
 # ANDROID_KEYSTORE_PASSWORD (the store's and the key's) and ANDROID_KEY_ALIAS,
@@ -137,7 +152,7 @@ on:
         type: string
     secrets:
       # Optional: once the key is a secret of the `release` environment, the
-      # build reads it from there and these stay empty.
+      # signing jobs read it from there and these stay empty.
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
@@ -278,14 +293,16 @@ jobs:
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "Publishing ${tag} from ${sha}"
 
-  # Pull requests sign their update bundles with a key made for this run:
-  # the release key never reaches pull request code. The key signs nothing
-  # anyone installs (the app built here trusts only it) and expires with the
-  # run's artifacts.
+  # A key made for this run, on every run. The build bundles with it (the
+  # bundler signs the update bundles and needs a key to do so) and its
+  # signatures are discarded, so the release key never reaches the build.
+  # Build-only runs also sign the released files with it (desktop-sign,
+  # android-sign) and build the app to trust only it, so pull requests never
+  # see the release key either. It signs nothing anyone installs and expires
+  # with the run's artifacts.
   pr-key:
     name: Throwaway signing key
     needs: plan
-    if: needs.plan.outputs.publish != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -364,13 +381,16 @@ jobs:
           fi
           echo "id=${id}" >> "$GITHUB_OUTPUT"
 
+  # Never has the release key: it is not in the `release` environment and
+  # reads no secret. It bundles with this run's throwaway key and uploads no
+  # signature; desktop-sign signs what it uploads.
   build:
     name: Build (${{ matrix.name }})
     needs: [plan, pr-key, create-release]
-    # pr-key runs on pull requests only, create-release on publishing runs only.
+    # create-release runs on publishing runs only.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && (needs.pr-key.result == 'success' || needs.pr-key.result == 'skipped')
+      && needs.pr-key.result == 'success'
       && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     # Cold caches: master's Windows builds 51-93 minutes; master's macOS
     # builds 45-101 minutes (the macos-latest runners differ by about 2x).
@@ -381,10 +401,14 @@ jobs:
     # (app/src-tauri/Cargo.toml); the build step's cargo-timings-* artifact
     # shows where the time goes.
     timeout-minutes: 130
-    # The release key is read from here on publishing runs only.
-    environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || '' }}
     permissions:
       contents: read
+    # The SHA-256 of each leg's list of bundles (SHA256SUMS), one output per
+    # leg, each set only by its own: desktop-sign signs only downloads that
+    # match.
+    outputs:
+      windows-x64-sha256: ${{ steps.digest.outputs.windows-x64 }}
+      macos-aarch64-sha256: ${{ steps.digest.outputs.macos-aarch64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -587,16 +611,20 @@ jobs:
           @{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 4 |
             Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/vc-runtime.conf.json"
 
-      - name: The throwaway signing key (pull requests)
-        if: needs.plan.outputs.publish != 'true'
+      # Every run: the bundler signs with it (below), and build-only runs
+      # build the app to trust its public key.
+      - name: The throwaway signing key
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: pr-updater-key
           path: ${{ runner.temp }}/pr-key
 
       # One merged --config file: the bundled runtime (Windows) and the update
-      # bundles. Pull requests also replace the updater public key with the
-      # throwaway key's, so what they build trusts only that key.
+      # bundles. The app embeds the updater public key at build time. On
+      # publishing runs it is tauri.conf.json's, the release key's: nothing
+      # overrides it, and only the private key is secret, so the build needs
+      # no secret for it. Build-only runs replace it with the throwaway key's,
+      # so what they build trusts only that key.
       - name: Build configuration
         id: conf
         shell: bash
@@ -640,32 +668,22 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      # Only the Tauri bundler is given the key: it makes the installers and
-      # signs the update bundles. Publishing runs use the release key (from
-      # the `release` environment); pull requests the throwaway key. It runs
-      # in the build's job, after the build's processes and the restored
-      # caches' code, so this keeps the key out of the build's environment
-      # but not out of the build's reach (android-sign's header says why).
-      - name: Bundle and sign the update bundles
+      # The installers and the update bundles. With update bundles enabled
+      # the bundler signs them and needs a key: always this run's throwaway
+      # key, never the release key, and the .sig files it writes are not
+      # uploaded (desktop-sign signs the bundles). On publishing runs the
+      # app trusts the release key, not this one, and the bundler warns that
+      # the key "does not match the public key" (tauri-cli bundle.rs
+      # sign_updaters: a warning, not an error): expected here.
+      - name: Bundle the installers
         working-directory: app
         shell: bash
         env:
           CONF: ${{ steps.conf.outputs.path }}
-          RELEASE_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          RELEASE_KEY_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
-          if [ "$PUBLISH" = true ]; then
-            if [ -z "$RELEASE_KEY" ]; then
-              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment, or passed by tag-release.yml): without it installed apps are never offered this release."
-              exit 1
-            fi
-            export TAURI_SIGNING_PRIVATE_KEY="$RELEASE_KEY"
-            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
-          else
-            export TAURI_SIGNING_PRIVATE_KEY="${RUNNER_TEMP}/pr-key/updater.key"
-            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-          fi
+          export TAURI_SIGNING_PRIVATE_KEY="${RUNNER_TEMP}/pr-key/updater.key"
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
           npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF"
 
       # What the installer ships: the app binary's non-system libraries and
@@ -801,18 +819,223 @@ jobs:
         shell: bash
         run: python -I scripts/ci/ort_archive.py verify
 
-      # The installers and the signed update bundles, for verify (pull
-      # requests) or publish (publishing runs).
-      - name: Upload the installers
+      # What desktop-sign signs and passes on: the Windows installer (also
+      # its update bundle), or the dmg and the macOS update bundle, in one
+      # folder under the bundler's names (a .sig names the file it signs),
+      # without the throwaway key's .sig files. SHA256SUMS lists them; its
+      # SHA-256 is this leg's job output, which desktop-sign checks.
+      - name: The bundles and their digest
+        id: digest
+        shell: bash
+        env:
+          LEG: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle=target/release/bundle
+          out="$RUNNER_TEMP/bundles"
+          mkdir "$out"
+          one() {
+            if [ "$#" -ne 1 ]; then echo "::error::Expected one bundle, found $#: $*"; exit 1; fi
+            cp "$1" "$out/"
+          }
+          if [ "$RUNNER_OS" = Windows ]; then
+            one "$bundle"/nsis/*-setup.exe
+          else
+            one "$bundle"/dmg/*.dmg
+            one "$bundle"/macos/*.app.tar.gz
+          fi
+          # Read from stdin: sha256sum escapes a name with a backslash (a
+          # Windows path) by prefixing the digest with one.
+          sha256() {
+            if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d ' ' -f 1
+          }
+          sums="$RUNNER_TEMP/SHA256SUMS"
+          (cd "$out" && for f in *; do printf '%s  %s\n' "$(sha256 "$f")" "$f"; done) > "$sums"
+          mv "$sums" "$out/SHA256SUMS"
+          cat "$out/SHA256SUMS"
+          digest=$(sha256 "$out/SHA256SUMS")
+          echo "${LEG}=${digest}" >> "$GITHUB_OUTPUT"
+          echo "- ${LEG} bundles, SHA256SUMS SHA-256 \`${digest}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Not named shodh-*: verify and publish download that pattern, and
+      # these are not signed for the updater.
+      - name: Upload the bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: shodh-${{ matrix.name }}
-          path: |
-            target/release/bundle/nsis/*-setup.exe
-            target/release/bundle/nsis/*-setup.exe.sig
-            target/release/bundle/dmg/*.dmg
-            target/release/bundle/macos/*.app.tar.gz
-            target/release/bundle/macos/*.app.tar.gz.sig
+          name: ${{ matrix.name }}-bundles
+          path: ${{ runner.temp }}/bundles
+          retention-days: 1
+          if-no-files-found: error
+
+  # Signs the desktop update bundles the build uploaded, in a job of its own,
+  # as android-sign signs the APK and for the same reason: what the build
+  # started (a build script's process, an npm install script's, the restored
+  # caches' code) outlives its steps as the same user, so a key read later in
+  # the build's job would be within its reach. This job runs no build code
+  # and checks out nothing: no cache, npm or cargo, only a pinned,
+  # checksum-verified Tauri CLI binary. It signs only downloads whose
+  # SHA256SUMS has the SHA-256 the build recorded, in one step, the only one
+  # that sees the key, and uploads them with their .sig under the names
+  # launch-macos, launch-windows, verify and publish read. Build-only runs
+  # sign through the same steps with this run's throwaway key. A compromised
+  # build can still make bundles that this job signs for this release; it can
+  # no longer read the key and sign anything else.
+  desktop-sign:
+    name: Sign (desktop)
+    needs: [plan, pr-key, build]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && needs.pr-key.result == 'success'
+      && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The release key is read from here on publishing runs only.
+    environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+    env:
+      # The Tauri CLI the app's package-lock.json pins, as the release
+      # publishes it for Linux: the bundler that signed the update bundles
+      # before this job, without npm (scripts/release/test/release-jobs.test.mjs
+      # keeps the two equal). SHA-256 of
+      # tauri-cli-v<version>/cargo-tauri-x86_64-unknown-linux-gnu.tgz.
+      TAURI_CLI_VERSION: 2.12.4
+      TAURI_CLI_SHA256: 820ae3c7580ca637cad15f65638960ee2a96e5a491e224691c86d6f25e6c9e8a
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      WINDOWS_SHA256: ${{ needs.build.outputs.windows-x64-sha256 }}
+      MACOS_SHA256: ${{ needs.build.outputs.macos-aarch64-sha256 }}
+    steps:
+      - name: Download the Windows bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: windows-x64-bundles
+          path: ${{ runner.temp }}/desktop/windows-x64
+
+      - name: Download the macOS bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: macos-aarch64-bundles
+          path: ${{ runner.temp }}/desktop/macos-aarch64
+
+      # Each download holds exactly the files its SHA256SUMS lists, with
+      # those digests, and SHA256SUMS has the SHA-256 the build leg recorded.
+      # Then exactly the Windows installer, and the dmg and the macOS update
+      # bundle.
+      - name: The downloads are the bundles the build made
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          check() {
+            local leg="$1" digest="$2" dir="$RUNNER_TEMP/desktop/$1" listed present
+            if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::The ${leg} build recorded no SHA-256 for its bundles ('${digest}')"
+              exit 1
+            fi
+            echo "${digest}  ${dir}/SHA256SUMS" | sha256sum --check --strict
+            listed=$(cut -d ' ' -f 3- "$dir/SHA256SUMS" | sort)
+            present=$(cd "$dir" && find . -mindepth 1 ! -name SHA256SUMS | sed 's|^\./||' | sort)
+            if [ "$listed" != "$present" ]; then
+              echo "::error::The ${leg} download holds other files than its SHA256SUMS lists. Listed: ${listed//$'\n'/, }. Present: ${present//$'\n'/, }"
+              exit 1
+            fi
+            (cd "$dir" && sha256sum --check --strict SHA256SUMS)
+            rm "$dir/SHA256SUMS"
+          }
+          check windows-x64 "$WINDOWS_SHA256"
+          check macos-aarch64 "$MACOS_SHA256"
+          win="$RUNNER_TEMP/desktop/windows-x64"
+          mac="$RUNNER_TEMP/desktop/macos-aarch64"
+          setup=("$win"/*-setup.exe); dmg=("$mac"/*.dmg); app=("$mac"/*.app.tar.gz)
+          windows_files=("$win"/*); macos_files=("$mac"/*)
+          if [ "${#setup[@]}" -ne 1 ] || [ "${#windows_files[@]}" -ne 1 ]; then
+            echo "::error::Expected only the Windows installer, found: ${windows_files[*]}"
+            exit 1
+          fi
+          if [ "${#dmg[@]}" -ne 1 ] || [ "${#app[@]}" -ne 1 ] || [ "${#macos_files[@]}" -ne 2 ]; then
+            echo "::error::Expected only the dmg and the macOS update bundle, found: ${macos_files[*]}"
+            exit 1
+          fi
+          {
+            echo "WINDOWS_BUNDLE=${setup[0]}"
+            echo "MACOS_BUNDLE=${app[0]}"
+          } >> "$GITHUB_ENV"
+
+      - name: The throwaway signing key (build-only runs)
+        if: needs.plan.outputs.publish != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: pr-updater-key
+          path: ${{ runner.temp }}/pr-key
+
+      # The Tauri CLI's own signer, from its release rather than npm: the
+      # archive is checked against the pinned SHA-256 before it is opened.
+      - name: The Tauri CLI (pinned binary)
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/tauri-cli.XXXXXXXX")
+          archive="$dir/cargo-tauri.tgz"
+          curl -fsSL --retry 3 --max-time 120 -o "$archive" \
+            "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${TAURI_CLI_VERSION}/cargo-tauri-x86_64-unknown-linux-gnu.tgz"
+          echo "${TAURI_CLI_SHA256}  ${archive}" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$dir" cargo-tauri
+          "$dir/cargo-tauri" --version
+          echo "TAURI_CLI=$dir/cargo-tauri" >> "$GITHUB_ENV"
+
+      # The only step that sees the release key: the .sig installed apps
+      # check before they install an update. Publishing runs use the release
+      # key (the `release` environment, or what tag-release.yml passes),
+      # build-only runs this run's throwaway key (pr-key). Each signature is
+      # bound to the version (--app-version), as the bundler binds it, and
+      # names the file under the bundler's name. verify.mjs checks each .sig
+      # against the matching public key.
+      - name: Sign the update bundles
+        env:
+          RELEASE_KEY: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          RELEASE_KEY_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH" = true ]; then
+            if [ -z "$RELEASE_KEY" ]; then
+              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment, or passed by tag-release.yml): without it installed apps are never offered this release."
+              exit 1
+            fi
+            TAURI_SIGNING_PRIVATE_KEY="$RELEASE_KEY"
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
+          else
+            TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/pr-key/updater.key")
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          fi
+          export TAURI_SIGNING_PRIVATE_KEY
+          # A key without a password says so, or the CLI asks for one.
+          password=()
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            password=(--password "")
+          else
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          fi
+          for bundle in "$WINDOWS_BUNDLE" "$MACOS_BUNDLE"; do
+            "$TAURI_CLI" signer sign --app-version "$VERSION" ${password[@]+"${password[@]}"} "$bundle"
+            test -s "$bundle.sig" || { echo "::error::tauri signer wrote no $(basename "$bundle").sig"; exit 1; }
+          done
+
+      # For the launch tests and verify (build-only runs) or publish: the
+      # installers and the signed update bundles, under the names they read.
+      - name: Upload the Windows installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shodh-windows-x64
+          path: ${{ runner.temp }}/desktop/windows-x64
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload the macOS app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shodh-macos-aarch64
+          path: ${{ runner.temp }}/desktop/macos-aarch64
           retention-days: 14
           if-no-files-found: error
 
@@ -829,10 +1052,10 @@ jobs:
   android:
     name: Build (android-arm64)
     needs: [plan, pr-key, create-release]
-    # pr-key runs on pull requests only, create-release on publishing runs only.
+    # create-release runs on publishing runs only.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && (needs.pr-key.result == 'success' || needs.pr-key.result == 'skipped')
+      && needs.pr-key.result == 'success'
       && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     runs-on: ubuntu-latest
     # A cold release build of the phone app's Rust library for one target,
@@ -1012,10 +1235,9 @@ jobs:
   android-sign:
     name: Sign (android-arm64)
     needs: [plan, pr-key, android]
-    # pr-key runs on pull requests only.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && (needs.pr-key.result == 'success' || needs.pr-key.result == 'skipped')
+      && needs.pr-key.result == 'success'
       && needs.android.result == 'success' }}
     # ubuntu-24.04, not -latest: its image lists the build-tools and JDK this
     # job uses (actions/runner-images, Ubuntu2404-Readme.md).
@@ -1235,8 +1457,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The macOS app installed and started the way a tester gets it: the dmg the
-  # build uploaded (the file users download), quarantined as a browser marks a
+  # The macOS app installed and started the way a tester gets it: the dmg
+  # desktop-sign uploaded (the file users download), quarantined as a browser marks a
   # download, copied out of the mounted image into an Applications folder,
   # checked for what makes macOS refuse an app or crash it at launch, and
   # opened: Gatekeeper refuses it (an app without a Developer ID signature
@@ -1249,10 +1471,10 @@ jobs:
   # system's Quit command.
   launch-macos:
     name: Launch test (macOS)
-    needs: [plan, build]
+    needs: [plan, desktop-sign]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && needs.build.result == 'success' }}
+      && needs.desktop-sign.result == 'success' }}
     # The build's image. Install, checks, launch and quit take a few minutes;
     # 20 bounds a hung step instead of the default 6 hours.
     runs-on: macos-latest
@@ -1774,10 +1996,10 @@ jobs:
   # alone, the app above it), then both layers hidden again.
   launch-windows:
     name: Launch test (Windows)
-    needs: [plan, build]
+    needs: [plan, desktop-sign]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && needs.build.result == 'success' }}
+      && needs.desktop-sign.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -1950,12 +2172,12 @@ jobs:
 
   verify:
     name: Verify the installers
-    needs: [plan, build, android-sign]
-    # build runs after create-release, which is skipped on pull requests; a skipped
+    needs: [plan, desktop-sign, android-sign]
+    # The builds run after create-release, which is skipped on pull requests; a skipped
     # ancestor makes the implicit success() false, so the result is checked directly.
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
-      && needs.build.result == 'success'
+      && needs.desktop-sign.result == 'success'
       && needs.android-sign.result == 'success'
       && needs.plan.outputs.publish != 'true' }}
     runs-on: ubuntu-latest
@@ -2066,15 +2288,16 @@ jobs:
 
   publish:
     name: Verify and publish
-    needs: [plan, create-release, build, android-sign, launch-macos, launch-windows]
-    # build needs pr-key, which is skipped on publishing runs; a skipped ancestor makes the
-    # implicit success() false, so this job was skipped and the release stayed an empty
-    # draft (v0.0.11, run 43993975752). Each result is checked directly, as verify does.
+    needs: [plan, create-release, desktop-sign, android-sign, launch-macos, launch-windows]
+    # A skipped ancestor makes the implicit success() false: when build needed pr-key,
+    # which was then skipped on publishing runs, this job was skipped and the release
+    # stayed an empty draft (v0.0.11, run 43993975752). Each result is checked directly,
+    # as verify does.
     if: >-
       ${{ !cancelled() && needs.plan.outputs.publish == 'true'
       && needs.plan.result == 'success'
       && needs.create-release.result == 'success'
-      && needs.build.result == 'success'
+      && needs.desktop-sign.result == 'success'
       && needs.android-sign.result == 'success'
       && needs.launch-macos.result == 'success'
       && needs.launch-windows.result == 'success' }}

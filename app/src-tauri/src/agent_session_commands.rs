@@ -26,7 +26,7 @@ use shodh_rag::harness::code_mode::{
 };
 use shodh_rag::harness::mcp::Mode;
 use shodh_rag::harness::model::EnvValue;
-use shodh_rag::harness::model_catalog::ProviderId;
+use shodh_rag::harness::model_catalog::{ProviderId, ProviderKind};
 use shodh_rag::harness::model_choice::base_url_var;
 use shodh_rag::harness::modes::AgentMode;
 use shodh_rag::harness::profile::{app_tools, is_valid_slug};
@@ -66,7 +66,6 @@ use crate::visual_commands::VisualState;
 use crate::workspace_commands::{
     answer_sources, answer_workspace, AnswerWorkspace, WorkspaceState,
 };
-use shodh_rag::audit::payload::is_cloud;
 use shodh_rag::audit::LOCAL_OWNER;
 use shodh_rag::engine::ledger::Spender;
 use shodh_rag::harness::grounding::{GroundingConfig, ScorerSet, SharedEntailment};
@@ -823,6 +822,7 @@ fn model_fingerprint(model: &OmpModel) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     model.model_arg.hash(&mut hasher);
+    model.config_digest.hash(&mut hasher);
     for (name, value) in &model.env {
         name.hash(&mut hasher);
         match value {
@@ -1322,6 +1322,8 @@ fn key_store_id(provider: &ApiProvider) -> Option<&'static str> {
         ApiProvider::OpenRouter => Some("openrouter"),
         ApiProvider::Google => Some("google"),
         ApiProvider::Grok => Some("grok"),
+        ApiProvider::Sarvam => Some("sarvam"),
+        ApiProvider::Custom { .. } => Some("custom"),
         _ => None,
     }
 }
@@ -2125,9 +2127,38 @@ async fn start_attempt(
             ));
         }
     }
-    // Local-only mode: refuse any model whose provider is off this computer.
+    // An endpoint (Sarvam, the person's own server): its saved address and models
+    // are the runtime's `models.yml`, written before omp starts; its key travels in
+    // this session's environment only (`select_model_with`).
+    if let LLMMode::External {
+        provider,
+        model: model_id,
+        ..
+    } = &mode
+    {
+        if let Some(provider) =
+            ProviderId::from_api(provider).filter(|p| p.kind() == ProviderKind::Endpoint)
+        {
+            let endpoint =
+                crate::connect_commands::endpoint_for_session(&app, provider, model_id.trim())
+                    .map_err(AgentCommandError::invalid)?;
+            let var = endpoint.key_var();
+            if endpoint.key_required {
+                if !model.env.iter().any(|(name, _)| name == var) {
+                    return Err(HarnessError::MissingApiKey(provider.label()).into());
+                }
+            } else {
+                // Written `auth: none`: no key goes to a server that needs none.
+                model.env.retain(|(name, _)| name != var);
+            }
+            model.is_local = endpoint.is_on_device();
+            model.config_digest = Some(endpoint.config_digest());
+        }
+    }
+    // Local-only mode: refuse any model whose provider is off this computer (a
+    // local server, or the person's own server at a loopback address).
     let local_only = settings.policy.local_only;
-    if local_only && is_cloud(&model.model_arg) {
+    if local_only && !model.is_local {
         return Err(HarnessError::LocalOnlyCloudModel(model.model_arg.clone()).into());
     }
     let fingerprint = model_fingerprint(&model);

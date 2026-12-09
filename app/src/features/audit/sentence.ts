@@ -325,6 +325,16 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         text(' · it was never used'),
       ]);
     }
+    case 'endpoint_connect': {
+      const models = num(p.models);
+      return sentence('key', 'Model server connected', [
+        strong(providerName(p.provider)),
+        ...(models === null ? [] : [text(` · ${plural(models, 'model', 'models')}`)]),
+        ...(p.encrypted === false ? [text(' · Not encrypted')] : []),
+      ]);
+    }
+    case 'endpoint_remove':
+      return sentence('key', 'Model server disconnected', [strong(providerName(p.provider))]);
     case 'model_switch': {
       const target = [str(p.provider) ? providerName(p.provider) : null, str(p.model)].filter(Boolean).join(' · ');
       if (p.mode === 'disabled') return sentence('model', 'Model turned off', failed.length > 0 ? [strong('failed')] : []);

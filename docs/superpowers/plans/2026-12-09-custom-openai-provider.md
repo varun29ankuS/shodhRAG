@@ -183,7 +183,9 @@ saved or `key_required` is false. Wire this into `keyed_providers` /
 Factor `check_base_url` (`model_choice.rs:95-113`) into
 `check_endpoint_url(url)`, which no longer depends on `base_url_var`:
 
-- https, or plain http on loopback only;
+- https, or plain http only to `localhost` or a numeric address on this
+  computer or a private network (127/8, ::1, 10/8, 172.16/12, 192.168/16,
+  fc00::/7). A host name always needs https (decided in D5; no DNS lookup);
 - no credentials, query or fragment;
 - at most 300 characters.
 
@@ -858,6 +860,12 @@ and the Antigravity login. A single PR, after PR 1 and PR 2 here. It changes
 `ProviderId` too, so serialise it after PR 1 to avoid conflicts.
 
 ## 12. Decisions for the owner
+
+Ruled 2026-12-09: D1 two ids; D2 (B) loopback allowed; D3, D6 and D7 as
+recommended; D4 changed: Sarvam's official logo, unchanged, sized like the other
+provider logos (PR 2); D5 changed: plain http to `localhost` and numeric private
+addresses (IPv6 ULA included), host names need https, with a visible "Not
+encrypted" state; D8 done in #226.
 
 - **D1. Two fixed provider ids (Sarvam, Custom) vs one slot.** Recommend two.
   It is the smallest design in which Sarvam and a self-hosted server coexist,

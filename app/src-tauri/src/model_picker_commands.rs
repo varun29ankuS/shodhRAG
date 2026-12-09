@@ -26,9 +26,10 @@ use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord};
 use shodh_rag::harness::catalog_cache::{CachedCatalog, CatalogCache, CATALOG_TTL};
 use shodh_rag::harness::catalog_fetch::fetch_openrouter;
+use shodh_rag::harness::endpoint::Endpoint;
 use shodh_rag::harness::model::OLLAMA_DEFAULT_HOST;
 use shodh_rag::harness::model_catalog::{
-    build_catalog, CatalogInputs, CatalogModel, ModelRef, ProviderId,
+    build_catalog, CatalogInputs, CatalogModel, ModelRef, ProviderId, ProviderKind,
 };
 use shodh_rag::harness::model_choice::{
     check_selection, model_change_payload, resolve_active, ActiveModel, BaseUrl, ChangeReason,
@@ -195,14 +196,94 @@ fn keyed_providers(llm: &LLMState) -> Vec<ProviderId> {
 }
 
 /// Providers that can answer now: a key, a signed-in subscription, LM
-/// Studio running (as last detected).
-pub(crate) fn connected_providers(llm: &LLMState, connect: &ConnectState) -> Vec<ProviderId> {
+/// Studio running (as last detected), a connected endpoint with its key (or one
+/// that needs none).
+pub(crate) fn connected_providers(
+    llm: &LLMState,
+    connect: &ConnectState,
+    prefs: &ModelPrefs,
+) -> Vec<ProviderId> {
     let mut out = keyed_providers(llm);
     out.extend(connect.signed_in());
     if connect.lmstudio().running {
         out.push(ProviderId::LmStudio);
     }
+    out.extend(
+        prefs
+            .endpoints
+            .iter()
+            .filter(|e| endpoint_key(llm, e).is_ok())
+            .map(|e| e.provider),
+    );
     out
+}
+
+fn not_connected(provider: ProviderId) -> PickerError {
+    PickerError {
+        code: "not_connected",
+        message: format!(
+            "{} is not connected. Connect it in Settings → Model.",
+            provider.label()
+        ),
+    }
+}
+
+fn missing_key(provider: ProviderId) -> PickerError {
+    PickerError {
+        code: "missing_key",
+        message: format!(
+            "{} has no API key. Add one in Settings → Model.",
+            provider.label()
+        ),
+    }
+}
+
+/// An endpoint's key: required for Sarvam (and an own server connected with one),
+/// none for a server that needs none. Never logged.
+pub(crate) fn endpoint_key(llm: &LLMState, endpoint: &Endpoint) -> PickerResult<Option<String>> {
+    if !endpoint.key_required {
+        return Ok(None);
+    }
+    provider_key(llm, endpoint.provider)
+        .map(Some)
+        .ok_or_else(|| missing_key(endpoint.provider))
+}
+
+/// The key a call to `provider` carries, whatever kind of provider it is: a pasted
+/// key, an endpoint's key (or none when its server needs none), or none for a
+/// subscription or a server on this computer. An error says what is missing.
+pub(crate) fn key_for(
+    llm: &LLMState,
+    prefs: &ModelPrefs,
+    provider: ProviderId,
+) -> PickerResult<Option<String>> {
+    match provider.kind() {
+        ProviderKind::ApiKey => provider_key(llm, provider)
+            .map(Some)
+            .ok_or_else(|| missing_key(provider)),
+        ProviderKind::Endpoint => {
+            let endpoint = prefs
+                .endpoint(provider)
+                .ok_or_else(|| not_connected(provider))?;
+            endpoint_key(llm, endpoint)
+        }
+        ProviderKind::Subscription | ProviderKind::Local => Ok(None),
+    }
+}
+
+/// The in-process client's provider for `provider`: an endpoint's comes from its
+/// saved address.
+pub(crate) fn api_provider_for(
+    prefs: &ModelPrefs,
+    provider: ProviderId,
+) -> PickerResult<ApiProvider> {
+    match provider.api_provider() {
+        Some(api) => Ok(api),
+        None => prefs
+            .endpoint(provider)
+            .map(Endpoint::api_provider)
+            .ok_or_else(|| not_connected(provider)),
+    }
 }
 
 pub(crate) fn ollama_host() -> String {
@@ -230,25 +311,19 @@ pub(crate) fn configured_model(llm: &LLMState) -> Option<ModelRef> {
     }
 }
 
-/// The LLM mode for `model`, with its key (subscriptions and local servers need none).
-fn mode_for(llm: &LLMState, model: &ModelRef) -> PickerResult<LLMMode> {
-    let api_key = if model.provider.needs_key() {
-        provider_key(llm, model.provider).ok_or_else(|| PickerError {
-            code: "missing_key",
-            message: format!(
-                "{} has no API key. Add one in Settings → Model.",
-                model.provider.label()
-            ),
-        })?
-    } else {
-        match model.provider {
+/// The LLM mode for `model`, with its key (subscriptions and local servers need
+/// none; neither does an own server connected without one).
+fn mode_for(llm: &LLMState, prefs: &ModelPrefs, model: &ModelRef) -> PickerResult<LLMMode> {
+    let api_key = match key_for(llm, prefs, model.provider)? {
+        Some(key) => key,
+        None => match model.provider {
             ProviderId::Ollama => "ollama".to_string(),
             ProviderId::LmStudio => "lm-studio".to_string(),
             _ => String::new(),
-        }
+        },
     };
     Ok(LLMMode::External {
-        provider: model.provider.api_provider(),
+        provider: api_provider_for(prefs, model.provider)?,
         api_key,
         model: model.model.clone(),
     })
@@ -256,8 +331,8 @@ fn mode_for(llm: &LLMState, model: &ModelRef) -> PickerResult<LLMMode> {
 
 /// Use `model` for the next answers (the agent sessions pick it up when they
 /// next start; a running answer is never interrupted).
-async fn apply(llm: &LLMState, model: &ModelRef) -> PickerResult<()> {
-    let mode = mode_for(llm, model)?;
+async fn apply(llm: &LLMState, prefs: &ModelPrefs, model: &ModelRef) -> PickerResult<()> {
+    let mode = mode_for(llm, prefs, model)?;
     activate_mode(llm, mode)
         .await
         .map(|_| ())
@@ -445,11 +520,12 @@ async fn build_view(
     let (list, catalog_status, catalog_error) = openrouter;
     let lmstudio = connect.lmstudio();
     let ollama = connect.ollama();
-    let connected = connected_providers(llm, &connect);
+    let connected = connected_providers(llm, &connect, &prefs);
     let models = build_catalog(&CatalogInputs {
         openrouter: list.as_ref().map(|c| c.models.as_slice()),
         connected: &connected,
         lmstudio: &lmstudio.models,
+        endpoints: &prefs.endpoints,
         local_only,
     });
     let order = provider_order(&prefs.provider_order, &table().order);
@@ -551,7 +627,7 @@ async fn select_model(
         .load()
         .map_err(|e| PickerError::failed(e.to_string()))?;
     let prefs = settings.models.clone().sanitized();
-    let connected = connected_providers(llm, &app.state::<ConnectState>());
+    let connected = connected_providers(llm, &app.state::<ConnectState>(), &prefs);
     let environment = picker.environment();
     let (model, selection) = check_selection(
         requested,
@@ -567,7 +643,7 @@ async fn select_model(
     )?;
     let from = configured_model(llm);
 
-    apply(llm, &model).await?;
+    apply(llm, &prefs, &model).await?;
 
     let reason = match selection {
         Selection::Saved => ChangeReason::UserChoice,
@@ -950,7 +1026,7 @@ pub(crate) fn override_mode(
         .load()
         .map_err(|e| PickerError::failed(e.to_string()))?;
     let prefs = settings.models.sanitized();
-    let connected = connected_providers(llm, &app.state::<ConnectState>());
+    let connected = connected_providers(llm, &app.state::<ConnectState>(), &prefs);
     let (model, _) = check_selection(
         request.model.clone(),
         &SelectionContext {
@@ -963,7 +1039,7 @@ pub(crate) fn override_mode(
         false,
         false,
     )?;
-    let mode = mode_for(llm, &model)?;
+    let mode = mode_for(llm, &prefs, &model)?;
     let from = configured_model(llm);
     let reason = if request.automatic {
         ChangeReason::FallbackAutomatic
@@ -989,13 +1065,14 @@ pub async fn apply_startup_choice(app: &AppHandle, environment: Option<ModelRef>
     let Ok(dir) = data_dir(app) else {
         return;
     };
-    let chosen = match SettingsStore::in_dir(&dir).load() {
-        Ok(settings) => settings.models.sanitized().chosen,
+    let prefs = match SettingsStore::in_dir(&dir).load() {
+        Ok(settings) => settings.models.sanitized(),
         Err(e) => {
             tracing::warn!("Saved model choice not read: {e}");
             return;
         }
     };
+    let chosen = prefs.chosen.clone();
     let Some(ActiveModel {
         model,
         source: ModelSource::Settings,
@@ -1005,7 +1082,7 @@ pub async fn apply_startup_choice(app: &AppHandle, environment: Option<ModelRef>
         return;
     };
     let llm = app.state::<LLMState>();
-    match apply(&llm, &model).await {
+    match apply(&llm, &prefs, &model).await {
         Ok(()) => tracing::info!("Model from settings: {}", model.describe()),
         Err(e) => tracing::warn!(
             "Saved model {} not applied: {}",
@@ -1134,7 +1211,9 @@ mod tests {
             "the saved key is used whatever the environment holds"
         );
         assert!(keyed_providers(&llm).contains(&ProviderId::OpenRouter));
-        let ollama = mode_for(&llm, &ModelRef::new(ProviderId::Ollama, "qwen3:4b")).unwrap();
+        let prefs = ModelPrefs::default();
+        let ollama =
+            mode_for(&llm, &prefs, &ModelRef::new(ProviderId::Ollama, "qwen3:4b")).unwrap();
         assert!(matches!(
             ollama,
             LLMMode::External {
@@ -1145,6 +1224,7 @@ mod tests {
         if std::env::var("ANTHROPIC_API_KEY").is_err() {
             let missing = mode_for(
                 &llm,
+                &prefs,
                 &ModelRef::new(ProviderId::Anthropic, "claude-haiku-4-5"),
             )
             .unwrap_err();

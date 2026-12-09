@@ -811,6 +811,10 @@ pub fn run() {
             connect_commands::connect_save_key,
             connect_commands::connect_set_lmstudio_token,
             connect_commands::connect_remove_key,
+            connect_commands::connect_endpoint,
+            connect_commands::connect_endpoint_refresh,
+            connect_commands::connect_endpoint_add_model,
+            connect_commands::connect_endpoint_remove,
             connection_health::connection_status,
             connection_health::connection_check,
             // Database management commands

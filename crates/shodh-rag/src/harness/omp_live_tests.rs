@@ -15,7 +15,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::code_mode::CodeFolder;
+use super::endpoint::{models_config, Endpoint, EndpointModel};
 use super::model::{EnvValue, OmpModel, Secret};
+use super::model_catalog::ProviderId;
 use super::sidecar::{spawn, LaunchSpec, OmpLayout, Thinking};
 
 const PRIMARY: &str = "claude-haiku-4-5";
@@ -240,6 +242,7 @@ fn spec_with(
             env,
             warning: None,
             uses_accounts: false,
+            config_digest: None,
         },
         system_prompt: "Reply briefly.".into(),
         session_id: "live".into(),
@@ -675,4 +678,189 @@ async fn a_system_prompt_longer_than_a_command_line_reaches_omp_whole() {
                 .map(|p| p.chars().take(200).collect::<String>())
         );
     }
+}
+
+/// One request to the scripted OpenAI-compatible server: its request line, its
+/// `Authorization` header (if any) and its JSON body.
+#[derive(Debug, Clone)]
+struct ChatCall {
+    line: String,
+    authorization: Option<String>,
+    body: Value,
+}
+
+/// A scripted OpenAI-compatible server (Sarvam, vLLM): every request is kept, and
+/// chat completions are answered with a short streamed reply shaped like
+/// Sarvam's (reasoning in `delta.reasoning_content`, then the text, then a last
+/// chunk with empty `choices` carrying `usage`). Anything else gets 404.
+async fn chat_completions_server(calls: Arc<Mutex<Vec<ChatCall>>>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let calls = calls.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut length = 0usize;
+                let mut authorization = None;
+                loop {
+                    let mut header = String::new();
+                    if stream.read_line(&mut header).await.unwrap_or(0) == 0
+                        || header.trim().is_empty()
+                    {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        let name = name.trim();
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap_or(0);
+                        } else if name.eq_ignore_ascii_case("authorization") {
+                            authorization = Some(value.trim().to_string());
+                        }
+                    }
+                }
+                let mut body = vec![0u8; length];
+                if stream.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let line = line.trim().to_string();
+                let chat = line.starts_with("POST /v1/chat/completions");
+                let model = body["model"].as_str().unwrap_or_default().to_string();
+                calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ChatCall {
+                        line,
+                        authorization,
+                        body,
+                    });
+                if !chat {
+                    respond(&mut stream, "404 Not Found", "text/plain", "").await;
+                    return;
+                }
+                let chunk = |delta: Value, finish: Value| {
+                    json!({"id": "c1", "object": "chat.completion.chunk", "created": 1,
+                           "model": model, "choices": [{"index": 0, "delta": delta,
+                           "finish_reason": finish}]})
+                };
+                let events = [
+                    chunk(json!({"role": "assistant", "content": ""}), Value::Null),
+                    chunk(json!({"reasoning_content": "Thinking."}), Value::Null),
+                    chunk(json!({"content": "hi there"}), Value::Null),
+                    chunk(json!({}), json!("stop")),
+                    json!({"id": "c1", "object": "chat.completion.chunk", "created": 1,
+                           "model": model, "choices": [],
+                           "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}}),
+                ];
+                let mut sse: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+                sse.push_str("data: [DONE]\n\n");
+                respond(&mut stream, "200 OK", "text/event-stream", &sse).await;
+            });
+        }
+    });
+    port
+}
+
+/// Against the real agent runtime: an OpenAI-compatible endpoint written to omp's
+/// `models.yml` the way the app writes it is called through chat completions (not
+/// the Responses API) at its address, with the key from the session's environment
+/// as a bearer (the file names only the variable), the model's output cap in
+/// `max_tokens` (never `max_completion_tokens` or `store`), and no other host
+/// contacted. A model added by id answers the same way. A rejected `models.yml`
+/// would be ignored by omp without an error: only this test catches one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn an_openai_compatible_endpoint_answers_through_chat_completions() {
+    let network: Log = Arc::default();
+    let proxy = refusing_proxy(&network).await;
+    let calls: Arc<Mutex<Vec<ChatCall>>> = Arc::default();
+    let port = chat_completions_server(calls.clone()).await;
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+
+    let mut endpoint = Endpoint::new(
+        ProviderId::Custom,
+        format!("http://127.0.0.1:{port}/v1"),
+        Some("Lab server".into()),
+        true,
+    );
+    endpoint.models = vec![EndpointModel {
+        id: "listed-model".into(),
+        context: Some(32_768),
+        max_output: Some(1_234),
+        access: None,
+    }];
+    endpoint.add_by_id("by-id-model").unwrap();
+    let layout = super::sidecar::OmpLayout::new(data.path());
+    let config = models_config(std::slice::from_ref(&endpoint));
+    layout.write_models_config(config.as_ref()).unwrap();
+    let written = std::fs::read_to_string(layout.models_config()).unwrap();
+    assert!(!written.contains("sk-live-own"), "the key is never written");
+
+    let launch_for = |model: &str| {
+        let selected = super::model::select_model(
+            &crate::llm::LLMMode::External {
+                provider: endpoint.api_provider(),
+                api_key: "sk-live-own".into(),
+                model: model.into(),
+            },
+            |_| None,
+        )
+        .unwrap();
+        let mut launch = spec_with(binary.clone(), data.path(), port, proxy, None);
+        launch
+            .model
+            .env
+            .retain(|(name, _)| !name.starts_with("ANTHROPIC_"));
+        launch.model.env.extend(selected.env);
+        launch.model.model_arg = selected.model_arg;
+        launch.model.provider_label = selected.provider_label;
+        launch.model.config_digest = Some(endpoint.config_digest());
+        launch
+    };
+
+    for (model, cap) in [("listed-model", 1_234), ("by-id-model", 8_192)] {
+        let frames = run_prompt(&launch_for(model), "agent_end").await;
+        assert_eq!(reply(&frames), "hi there", "{model}");
+        let seen = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let call = seen
+            .iter()
+            .find(|c| c.body["model"] == model)
+            .unwrap_or_else(|| panic!("{model} was not called: {seen:#?}"));
+        assert!(
+            call.line.starts_with("POST /v1/chat/completions "),
+            "{model}: {}",
+            call.line
+        );
+        assert_eq!(
+            call.authorization.as_deref(),
+            Some("Bearer sk-live-own"),
+            "{model}"
+        );
+        assert_eq!(
+            call.body["max_tokens"],
+            json!(cap),
+            "{model}: {}",
+            call.body
+        );
+        assert!(
+            call.body.get("max_completion_tokens").is_none() && call.body.get("store").is_none(),
+            "{model}: {}",
+            call.body
+        );
+        assert!(call.body.get("n").is_none(), "{model}: {}", call.body);
+        assert_eq!(call.body["stream"], json!(true), "{model}");
+    }
+    let seen = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(
+        seen.iter()
+            .all(|c| c.line.starts_with("POST /v1/chat/completions ")),
+        "only chat completions were requested: {seen:#?}"
+    );
+    assert_only_the_provider_was_contacted(&network);
 }

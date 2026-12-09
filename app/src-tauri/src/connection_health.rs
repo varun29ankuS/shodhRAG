@@ -31,8 +31,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use shodh_rag::harness::catalog_fetch::{answer_error_message, check_key, KeyHealth};
+use shodh_rag::harness::endpoint::{check_endpoint, EndpointCheck};
 use shodh_rag::harness::model_catalog::{ProviderId, ProviderKind};
-use shodh_rag::harness::model_choice::ActiveModel;
+use shodh_rag::harness::model_choice::{ActiveModel, ModelPrefs};
 use shodh_rag::harness::omp_auth::SignInState;
 use shodh_rag::harness::provider_error::{limit_reset_at_ms, ProviderError, ProviderErrorKind};
 use shodh_rag::harness::{AgentEvent, RunStatus};
@@ -475,15 +476,52 @@ fn local_only_from(settings: Option<crate::app_settings::AppSettings>) -> bool {
     settings.is_none_or(|settings| settings.policy.local_only)
 }
 
+/// The saved model settings (the connected endpoints); none when they cannot be read.
+fn saved_prefs(app: &AppHandle) -> ModelPrefs {
+    crate::profile::app_data_dir(app)
+        .ok()
+        .and_then(|dir| SettingsStore::in_dir(&dir).load().ok())
+        .map(|settings| settings.models.sanitized())
+        .unwrap_or_default()
+}
+
+/// What an endpoint check says about the connection. A server without a model list
+/// says nothing about its key (`None`: the status stays unchecked, never
+/// "unreachable").
+fn endpoint_health(check: EndpointCheck) -> Option<KeyHealth> {
+    match check {
+        EndpointCheck::Listed(_) => Some(KeyHealth::Works),
+        EndpointCheck::NoList { .. } => None,
+        EndpointCheck::Rejected { status, message } => {
+            Some(KeyHealth::Rejected { status, message })
+        }
+        EndpointCheck::Limited { status, message } => Some(KeyHealth::Limited {
+            status,
+            quota: status != 429,
+            message,
+            reset_at_ms: None,
+        }),
+        EndpointCheck::NotOpenAi => Some(KeyHealth::Unreachable {
+            message: "That address is not an OpenAI-compatible API.".to_string(),
+        }),
+        EndpointCheck::Redirect => Some(KeyHealth::Unreachable {
+            message: "The server redirected. Enter the final address in Settings → Model."
+                .to_string(),
+        }),
+        EndpointCheck::Unreachable { message } => Some(KeyHealth::Unreachable { message }),
+    }
+}
+
 /// The providers the top bar lists: the active model's first, then every
 /// connected one, then subscriptions whose sign-in expired.
 fn listed_providers(
     active: Option<ProviderId>,
     llm: &LLMState,
     connect: &ConnectState,
+    prefs: &ModelPrefs,
 ) -> Vec<ProviderId> {
     let mut out: Vec<ProviderId> = active.into_iter().collect();
-    out.extend(connected_providers(llm, connect));
+    out.extend(connected_providers(llm, connect, prefs));
     out.extend(
         connect
             .subscription_statuses()
@@ -568,6 +606,26 @@ fn provider_status(
             status.source = Some(ConnectionSource::Local);
             record.shown(None, now_ms)
         }
+        ProviderKind::Endpoint => match saved_prefs(app).endpoint(provider) {
+            None => Shown::unchecked(Some("Not connected.".to_string())),
+            Some(endpoint) => {
+                let key = key_in_use(&llm, provider).filter(|_| endpoint.key_required);
+                if let Some((key, origin)) = &key {
+                    status.source = Some((*origin).into());
+                    status.key_hint = Some(mask_key(key));
+                }
+                if endpoint.key_required && key.is_none() {
+                    Shown::unchecked(Some("No key is connected.".to_string()))
+                } else if local_only && !endpoint.is_on_device() {
+                    Shown::unchecked(Some(
+                        "Local-only mode is on: cloud providers are not used or checked."
+                            .to_string(),
+                    ))
+                } else {
+                    record.shown(key.map(|(k, _)| fingerprint(&k)), now_ms)
+                }
+            }
+        },
     };
     status.health = shown.health;
     status.message = shown.message;
@@ -586,10 +644,16 @@ pub fn snapshot(app: &AppHandle) -> ConnectionSnapshot {
     let active = app.state::<ModelPickerState>().active(&llm);
     let local_only = local_only(app);
     let now = now_ms();
-    let providers = listed_providers(active.as_ref().map(|a| a.model.provider), &llm, &connect)
-        .into_iter()
-        .map(|provider| provider_status(app, provider, local_only, now))
-        .collect();
+    let prefs = saved_prefs(app);
+    let providers = listed_providers(
+        active.as_ref().map(|a| a.model.provider),
+        &llm,
+        &connect,
+        &prefs,
+    )
+    .into_iter()
+    .map(|provider| provider_status(app, provider, local_only, now))
+    .collect();
     ConnectionSnapshot {
         active,
         providers,
@@ -664,6 +728,24 @@ async fn check_provider(app: &AppHandle, provider: ProviderId) -> bool {
             };
             health.update(provider, |r| r.apply_check(result, None, now));
         }
+        ProviderKind::Endpoint => {
+            // Only a result learned now counts as checked: a server without a model
+            // list says nothing about the key.
+            checked = false;
+            let endpoint = saved_prefs(app).endpoint(provider).cloned();
+            if let Some(endpoint) = endpoint.filter(|e| e.is_on_device() || !local_only(app)) {
+                let key =
+                    crate::model_picker_commands::endpoint_key(&app.state::<LLMState>(), &endpoint);
+                if let Ok(key) = key {
+                    let check = check_endpoint(&endpoint.url, key.as_deref()).await;
+                    if let Some(result) = endpoint_health(check) {
+                        let fp = key.as_deref().map(fingerprint);
+                        health.update(provider, |r| r.apply_check(result, fp, now_ms()));
+                        checked = true;
+                    }
+                }
+            }
+        }
         // Cloud providers in local-only mode are not contacted.
         _ => checked = false,
     }
@@ -714,7 +796,12 @@ pub async fn check(app: &AppHandle, only: Option<ProviderId>) -> Vec<ProviderId>
             let llm = app.state::<LLMState>();
             let connect = app.state::<ConnectState>();
             let active = app.state::<ModelPickerState>().active(&llm);
-            listed_providers(active.map(|a| a.model.provider), &llm, &connect)
+            listed_providers(
+                active.map(|a| a.model.provider),
+                &llm,
+                &connect,
+                &saved_prefs(app),
+            )
         }
     };
     let ran = futures::future::join_all(
@@ -776,7 +863,9 @@ pub fn observe_answer(app: &AppHandle, provider: Option<ProviderId>, event: &Age
         _ => return,
     };
     let key = match provider.kind() {
-        ProviderKind::ApiKey => key_in_use(&app.state::<LLMState>(), provider).map(|(k, _)| k),
+        ProviderKind::ApiKey | ProviderKind::Endpoint => {
+            key_in_use(&app.state::<LLMState>(), provider).map(|(k, _)| k)
+        }
         _ => None,
     };
     let now = now_ms();
@@ -1110,5 +1199,51 @@ mod tests {
         assert!(!state.begin_check(ProviderId::OpenRouter), "one at a time");
         state.end_check(ProviderId::OpenRouter);
         assert!(state.begin_check(ProviderId::OpenRouter));
+    }
+
+    /// A server without a model list stays unchecked (never "unreachable"); every
+    /// other check is the usual health, the provider's message kept.
+    #[test]
+    fn endpoint_checks_become_connection_health() {
+        assert_eq!(
+            endpoint_health(EndpointCheck::NoList { try_v1: true }),
+            None
+        );
+        assert_eq!(
+            endpoint_health(EndpointCheck::Listed(Vec::new())),
+            Some(KeyHealth::Works)
+        );
+        assert_eq!(
+            endpoint_health(EndpointCheck::Rejected {
+                status: Some(403),
+                message: Some("Invalid API key".into())
+            }),
+            Some(KeyHealth::Rejected {
+                status: Some(403),
+                message: Some("Invalid API key".into())
+            })
+        );
+        assert!(matches!(
+            endpoint_health(EndpointCheck::Limited {
+                status: 402,
+                message: None
+            }),
+            Some(KeyHealth::Limited {
+                status: 402,
+                quota: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            endpoint_health(EndpointCheck::Limited {
+                status: 429,
+                message: None
+            }),
+            Some(KeyHealth::Limited { quota: false, .. })
+        ));
+        assert!(matches!(
+            endpoint_health(EndpointCheck::NotOpenAi),
+            Some(KeyHealth::Unreachable { .. })
+        ));
     }
 }

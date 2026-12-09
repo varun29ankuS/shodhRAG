@@ -35,6 +35,10 @@ pub struct ApiKeys {
     pub perplexity: Option<String>,
     pub google: Option<String>,
     pub baseten: Option<String>,
+    /// Sarvam's key (an endpoint: see `harness::endpoint`).
+    pub sarvam: Option<String>,
+    /// The key of the person's own OpenAI-compatible server, when it needs one.
+    pub custom: Option<String>,
     /// Bumped every time a provider's key is set or removed in this run
     /// ([`ApiKeys::set`]), so work that read a key can tell it changed since.
     generations: KeyGenerations,
@@ -68,6 +72,8 @@ impl ApiKeys {
             "perplexity" => Some(&mut self.perplexity),
             "google" => Some(&mut self.google),
             "baseten" => Some(&mut self.baseten),
+            "sarvam" => Some(&mut self.sarvam),
+            "custom" => Some(&mut self.custom),
             _ => None,
         }
     }
@@ -103,6 +109,8 @@ impl ApiKeys {
             "perplexity" => &self.perplexity,
             "google" => &self.google,
             "baseten" => &self.baseten,
+            "sarvam" => &self.sarvam,
+            "custom" => &self.custom,
             _ => return None,
         };
         value.clone()
@@ -118,6 +126,8 @@ impl ApiKeys {
             "perplexity" => &self.perplexity,
             "google" => &self.google,
             "baseten" => &self.baseten,
+            "sarvam" => &self.sarvam,
+            "custom" => &self.custom,
             _ => return false,
         };
         value.as_deref().is_some_and(|k| !k.trim().is_empty())

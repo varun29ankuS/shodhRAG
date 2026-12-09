@@ -511,6 +511,27 @@ impl OmpLayout {
             .join(format!("host-tools-{}.yml", &digest[..16]))
     }
 
+    /// omp's custom provider config in its agent folder (`models.yml`): the
+    /// connected endpoints ([`super::endpoint::models_config`]).
+    pub fn models_config(&self) -> PathBuf {
+        self.agent_dir.join("models.yml")
+    }
+
+    /// Write the endpoints' `models.yml` (JSON, which is YAML), or remove it when
+    /// there are none. Content already current is left alone (a session may be
+    /// reading it); a new one replaces it at once.
+    pub fn write_models_config(&self, config: Option<&Value>) -> Result<(), HarnessError> {
+        let path = self.models_config();
+        match config {
+            Some(config) => write_if_changed(&path, &serde_json::to_string_pretty(config)?),
+            None => match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            },
+        }
+    }
+
     /// Where [`omp_settings`] caches omp's settings (per omp version).
     pub fn code_settings_cache(&self) -> PathBuf {
         self.root
@@ -705,11 +726,14 @@ pub fn overlay_config() -> Value {
 /// discovery contacts only the configured provider. omp's `disabledProviders`
 /// also names the discovery sources Code mode turns off
 /// ([`DISABLED_DISCOVERY`]); it is one list (overlays replace lists), so it
-/// carries both, in Research sessions too (they work in an empty folder).
+/// carries both, in Research sessions too (they work in an empty folder). The
+/// endpoints Shodh adds to omp's `models.yml` ([`super::endpoint::OMP_PROVIDERS`])
+/// are disabled in every session but their own the same way.
 pub fn provider_overlay_config(provider: &str) -> Value {
     let disabled: Vec<&str> = DISABLED_DISCOVERY
         .iter()
         .chain(OMP_MODEL_PROVIDERS.iter())
+        .chain(super::endpoint::OMP_PROVIDERS.iter())
         .copied()
         .filter(|id| *id != provider)
         .collect();
@@ -995,6 +1019,7 @@ pub async fn omp_settings(
         env: Vec::new(),
         warning: None,
         uses_accounts: false,
+        config_digest: None,
     };
     let mut command = Command::new(binary);
     command
@@ -1314,6 +1339,7 @@ mod tests {
             )],
             warning: None,
             uses_accounts: false,
+            config_digest: None,
         }
     }
 
@@ -1554,6 +1580,7 @@ mod tests {
             model_arg: "anthropic/claude-opus-5-5".into(),
             env: Vec::new(),
             uses_accounts: true,
+            config_digest: None,
             ..model()
         };
         assert_eq!(
@@ -1744,6 +1771,24 @@ mod tests {
     }
 
     #[test]
+    fn the_endpoints_config_is_written_to_the_agent_folder_and_removed() {
+        let data = tempfile::tempdir().unwrap();
+        let layout = OmpLayout::new(data.path());
+        let path = layout.models_config();
+        assert_eq!(path, layout.agent_dir.join("models.yml"));
+        layout.write_models_config(None).unwrap();
+        assert!(!path.exists());
+        let config =
+            json!({"providers": {"shodh-custom": {"baseUrl": "http://127.0.0.1:8000/v1"}}});
+        layout.write_models_config(Some(&config)).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written, config);
+        layout.write_models_config(None).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn only_the_configured_provider_stays_enabled() {
         let overlay = provider_overlay_config("anthropic");
         let disabled: Vec<&str> = overlay["disabledProviders"]
@@ -1775,9 +1820,28 @@ mod tests {
         for source in DISABLED_DISCOVERY {
             assert!(disabled.contains(&source), "{source} enabled");
         }
+        // So are the endpoints Shodh adds, in every session but their own.
+        for endpoint in super::super::endpoint::OMP_PROVIDERS {
+            assert!(disabled.contains(&endpoint), "{endpoint} enabled");
+            assert!(
+                !OMP_MODEL_PROVIDERS.contains(&endpoint),
+                "never an omp provider id"
+            );
+        }
+        let own: Vec<String> = provider_overlay_config("shodh-sarvam")["disabledProviders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert!(!own.iter().any(|p| p == "shodh-sarvam"));
+        assert!(own.iter().any(|p| p == "shodh-custom"));
         assert_eq!(
             disabled.len(),
-            DISABLED_DISCOVERY.len() + OMP_MODEL_PROVIDERS.len() - 1
+            DISABLED_DISCOVERY.len()
+                + OMP_MODEL_PROVIDERS.len()
+                + super::super::endpoint::OMP_PROVIDERS.len()
+                - 1
         );
         // Every provider Shodh maps to omp is one omp knows.
         for provider in [

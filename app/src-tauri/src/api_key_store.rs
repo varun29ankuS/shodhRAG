@@ -17,6 +17,8 @@ pub const KEY_PROVIDERS: &[&str] = &[
     "perplexity",
     "google",
     "baseten",
+    "sarvam",
+    "custom",
 ];
 
 /// Returns true when `provider` is a known provider id.
@@ -147,6 +149,7 @@ pub const ENV_KEY_VARS: &[(&str, &[&str])] = &[
     ("openai", &["OPENAI_API_KEY"]),
     ("google", &["GEMINI_API_KEY", "GOOGLE_API_KEY"]),
     ("grok", &["XAI_API_KEY"]),
+    ("sarvam", &["SARVAM_API_KEY"]),
 ];
 
 /// The first non-empty environment key of `provider`.

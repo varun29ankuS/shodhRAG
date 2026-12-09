@@ -89,6 +89,10 @@ pub enum ApiProvider {
     HuggingFace {
         model_id: String,
     },
+    /// Sarvam's Token Factory (OpenAI-compatible, `harness::endpoint::SARVAM_BASE_URL`).
+    Sarvam,
+    /// An OpenAI-compatible server the person connected: `endpoint` is its full
+    /// chat completions URL (`<base>/chat/completions`).
     Custom {
         endpoint: String,
     },

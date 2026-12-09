@@ -8,8 +8,11 @@ import { BUTTON, FOCUS_RING, INPUT } from './ConnectPanel';
 import type { PickerError, ProviderId } from './modelTypes';
 import { PROVIDER_LABELS, toPickerError } from './modelTypes';
 
-/** Providers whose address the runtime lets you change. */
-const BASE_URL_PROVIDERS: readonly ProviderId[] = ['openai', 'anthropic', 'openrouter', 'grok', 'lmstudio'];
+/**
+ * Providers whose address the runtime lets you change. Not OpenAI or OpenRouter: the
+ * runtime never used their base URL (`base_url_var` in model_choice.rs).
+ */
+const BASE_URL_PROVIDERS: readonly ProviderId[] = ['anthropic', 'grok', 'lmstudio'];
 
 /**
  * Settings → Model → Advanced (collapsed by default): a model by id, base

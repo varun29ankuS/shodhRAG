@@ -68,16 +68,34 @@ pub struct BaseUrl {
 
 /// The runtime's base URL variable for a provider, for providers whose
 /// address can be changed.
+///
+/// OpenAI and OpenRouter are not among them: omp 18.4.10 never reads
+/// `OPENAI_BASE_URL` for its OpenAI models (each carries its own address, and
+/// the variable is only a fallback for a model without one), and reads
+/// `OPENROUTER_BASE_URL` only in its memory backend, which Shodh turns off.
+/// Addresses saved for them before are [`RETIRED_BASE_URL_PROVIDERS`].
 pub fn base_url_var(provider: ProviderId) -> Option<&'static str> {
     match provider {
         ProviderId::Anthropic => Some("ANTHROPIC_BASE_URL"),
-        ProviderId::OpenAI => Some("OPENAI_BASE_URL"),
-        ProviderId::OpenRouter => Some("OPENROUTER_BASE_URL"),
         ProviderId::Grok => Some("XAI_BASE_URL"),
         ProviderId::LmStudio => Some(super::model::LM_STUDIO_URL_VAR),
-        _ => None,
+        ProviderId::OpenAI
+        | ProviderId::OpenRouter
+        | ProviderId::Google
+        | ProviderId::Ollama
+        | ProviderId::ClaudeSub
+        | ProviderId::ChatGptSub
+        | ProviderId::CopilotSub
+        | ProviderId::GeminiSub => None,
     }
 }
+
+/// Providers whose base URL could be set in earlier versions but never reached
+/// the runtime (see [`base_url_var`]). An address saved for one is kept in the
+/// settings until the person has been told it was never used
+/// ([`ModelPrefs::take_retired_base_urls`]).
+pub const RETIRED_BASE_URL_PROVIDERS: [ProviderId; 2] =
+    [ProviderId::OpenAI, ProviderId::OpenRouter];
 
 /// Why a base URL is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -94,6 +112,11 @@ pub enum BaseUrlError {
 /// this computer. Returns it trimmed, without a trailing slash.
 pub fn check_base_url(provider: ProviderId, url: &str) -> Result<String, BaseUrlError> {
     base_url_var(provider).ok_or(BaseUrlError::NotSupported(provider.label()))?;
+    check_url(url)
+}
+
+/// The address rules of [`check_base_url`], whatever the provider.
+fn check_url(url: &str) -> Result<String, BaseUrlError> {
     let url = url.trim().trim_end_matches('/');
     let parsed = url::Url::parse(url).map_err(|_| BaseUrlError::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https")
@@ -150,7 +173,14 @@ impl ModelPrefs {
             if urls.iter().any(|u| u.provider == b.provider) {
                 continue;
             }
-            if let Ok(url) = check_base_url(b.provider, &b.url) {
+            // A retired provider's address is kept (never used) until the
+            // person is told about it.
+            let checked = if RETIRED_BASE_URL_PROVIDERS.contains(&b.provider) {
+                check_url(&b.url)
+            } else {
+                check_base_url(b.provider, &b.url)
+            };
+            if let Ok(url) = checked {
                 urls.push(BaseUrl {
                     provider: b.provider,
                     url,
@@ -161,12 +191,33 @@ impl ModelPrefs {
         self
     }
 
-    /// The base URL override of `provider`, if any.
+    /// The base URL override of `provider`, if any (never one of a provider
+    /// whose address cannot be changed).
     pub fn base_url(&self, provider: ProviderId) -> Option<&str> {
+        base_url_var(provider)?;
         self.base_urls
             .iter()
             .find(|b| b.provider == provider)
             .map(|b| b.url.as_str())
+    }
+
+    /// The addresses saved for [`RETIRED_BASE_URL_PROVIDERS`]: the runtime
+    /// never used them.
+    pub fn retired_base_urls(&self) -> Vec<BaseUrl> {
+        self.base_urls
+            .iter()
+            .filter(|b| RETIRED_BASE_URL_PROVIDERS.contains(&b.provider))
+            .cloned()
+            .collect()
+    }
+
+    /// Remove and return [`Self::retired_base_urls`], once the person has
+    /// been told they were never used.
+    pub fn take_retired_base_urls(&mut self) -> Vec<BaseUrl> {
+        let retired = self.retired_base_urls();
+        self.base_urls
+            .retain(|b| !RETIRED_BASE_URL_PROVIDERS.contains(&b.provider));
+        retired
     }
 
     /// Set (or, with `None`, clear) the base URL of `provider`.
@@ -658,7 +709,12 @@ mod tests {
                     url: "http://127.0.0.1:4321/v1".into()
                 },
             ],
-            "duplicates, plain http off this computer and unsupported providers are dropped"
+            "duplicates, plain http off this computer and unsupported providers are dropped (a retired address is kept for its notice)"
+        );
+        assert_eq!(
+            prefs.base_url(ProviderId::OpenAI),
+            None,
+            "a retired address never reaches the runtime"
         );
         assert!(prefs.env_keys_migrated);
         let again: ModelPrefs =
@@ -674,14 +730,14 @@ mod tests {
     fn base_urls_are_checked() {
         let mut prefs = ModelPrefs::default();
         prefs
-            .set_base_url(ProviderId::OpenAI, Some(" https://gw.example.com/v1/ "))
+            .set_base_url(ProviderId::Anthropic, Some(" https://gw.example.com/v1/ "))
             .unwrap();
         assert_eq!(
-            prefs.base_url(ProviderId::OpenAI),
+            prefs.base_url(ProviderId::Anthropic),
             Some("https://gw.example.com/v1")
         );
         assert_eq!(
-            prefs.set_base_url(ProviderId::OpenAI, Some("http://gw.example.com")),
+            prefs.set_base_url(ProviderId::Anthropic, Some("http://gw.example.com")),
             Err(BaseUrlError::Insecure)
         );
         assert_eq!(
@@ -689,21 +745,78 @@ mod tests {
             Err(BaseUrlError::NotSupported("Google"))
         );
         assert_eq!(
-            prefs.set_base_url(ProviderId::OpenAI, Some("https://user:pw@gw.example.com")),
+            prefs.set_base_url(
+                ProviderId::Anthropic,
+                Some("https://user:pw@gw.example.com")
+            ),
             Err(BaseUrlError::Invalid)
         );
         assert_eq!(
-            prefs.set_base_url(ProviderId::OpenAI, Some("not a url")),
+            prefs.set_base_url(ProviderId::Anthropic, Some("not a url")),
             Err(BaseUrlError::Invalid)
         );
         assert_eq!(
-            prefs.base_url(ProviderId::OpenAI),
+            prefs.base_url(ProviderId::Anthropic),
             Some("https://gw.example.com/v1")
         );
-        prefs.set_base_url(ProviderId::OpenAI, None).unwrap();
-        assert_eq!(prefs.base_url(ProviderId::OpenAI), None);
+        prefs.set_base_url(ProviderId::Anthropic, None).unwrap();
+        assert_eq!(prefs.base_url(ProviderId::Anthropic), None);
         assert_eq!(base_url_var(ProviderId::Grok), Some("XAI_BASE_URL"));
         assert_eq!(base_url_var(ProviderId::ClaudeSub), None);
+    }
+
+    /// omp 18.4.10 never used an OpenAI or OpenRouter base URL: neither can be
+    /// set, and one saved before is kept only until the person is told.
+    #[test]
+    fn openai_and_openrouter_addresses_are_retired() {
+        for provider in RETIRED_BASE_URL_PROVIDERS {
+            assert_eq!(base_url_var(provider), None);
+            assert_eq!(
+                ModelPrefs::default().set_base_url(provider, Some("https://gw.example.com/v1")),
+                Err(BaseUrlError::NotSupported(provider.label()))
+            );
+        }
+        let saved: ModelPrefs = serde_json::from_str(
+            r#"{"baseUrls": [
+                {"provider": "openai", "url": "https://gw.example.com/v1"},
+                {"provider": "openrouter", "url": "https://or.example.com/api/v1/"},
+                {"provider": "anthropic", "url": "https://claude.example.com"}
+            ]}"#,
+        )
+        .unwrap();
+        let mut prefs = saved.sanitized();
+        assert_eq!(prefs.base_url(ProviderId::OpenAI), None);
+        assert_eq!(prefs.base_url(ProviderId::OpenRouter), None);
+        let retired = vec![
+            BaseUrl {
+                provider: ProviderId::OpenAI,
+                url: "https://gw.example.com/v1".into(),
+            },
+            BaseUrl {
+                provider: ProviderId::OpenRouter,
+                url: "https://or.example.com/api/v1".into(),
+            },
+        ];
+        assert_eq!(prefs.retired_base_urls(), retired);
+        // Sanitizing again (any later save) keeps them for the notice.
+        assert_eq!(prefs.clone().sanitized().retired_base_urls(), retired);
+        assert_eq!(prefs.take_retired_base_urls(), retired);
+        assert!(prefs.retired_base_urls().is_empty());
+        assert!(prefs.take_retired_base_urls().is_empty(), "told once");
+        assert_eq!(
+            prefs.base_urls,
+            vec![BaseUrl {
+                provider: ProviderId::Anthropic,
+                url: "https://claude.example.com".into(),
+            }],
+            "other addresses stay"
+        );
+        // An address that was never valid is dropped, not reported.
+        let bad: ModelPrefs = serde_json::from_str(
+            r#"{"baseUrls": [{"provider": "openai", "url": "http://gw.example.com"}]}"#,
+        )
+        .unwrap();
+        assert!(bad.sanitized().retired_base_urls().is_empty());
     }
 
     #[test]

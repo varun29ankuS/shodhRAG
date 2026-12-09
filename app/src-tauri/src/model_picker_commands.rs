@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord};
 use shodh_rag::harness::catalog_cache::{CachedCatalog, CatalogCache, CATALOG_TTL};
 use shodh_rag::harness::catalog_fetch::fetch_openrouter;
@@ -30,13 +31,14 @@ use shodh_rag::harness::model_catalog::{
     build_catalog, CatalogInputs, CatalogModel, ModelRef, ProviderId,
 };
 use shodh_rag::harness::model_choice::{
-    check_selection, model_change_payload, resolve_active, ActiveModel, ChangeReason, ModelPrefs,
-    ModelSource, Selection, SelectionContext,
+    check_selection, model_change_payload, resolve_active, ActiveModel, BaseUrl, ChangeReason,
+    ModelPrefs, ModelSource, Selection, SelectionContext,
 };
 use shodh_rag::harness::model_picks::{
     model_name, provider_order, resolve_chain, table, Pick, PickContext,
 };
 use shodh_rag::harness::stealth_allowed_by_env;
+use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 use shodh_rag::llm::{ApiProvider, LLMMode};
 use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex as AsyncMutex;
@@ -690,6 +692,90 @@ pub async fn model_set_base_url(
     Ok(saved.models)
 }
 
+/// Inbox id of the notice that a saved OpenAI or OpenRouter base URL was never used.
+const RETIRED_BASE_URL_NOTICE: &str = "model:base-url-retired";
+
+/// The Inbox notice for base URLs the runtime never used (see
+/// [`shodh_rag::harness::model_choice::RETIRED_BASE_URL_PROVIDERS`]): which ones,
+/// where the requests went instead, and where a gateway is connected now.
+fn retired_base_url_notice(retired: &[BaseUrl]) -> NewInboxItem {
+    let names: Vec<&str> = retired.iter().map(|b| b.provider.label()).collect();
+    let (title, own) = match names.as_slice() {
+        [one] => (
+            format!("Your {one} base URL was never used"),
+            format!("{one}'s own address"),
+        ),
+        _ => (
+            format!("Your {} base URLs were never used", names.join(" and ")),
+            "each provider's own address".to_string(),
+        ),
+    };
+    let urls: Vec<&str> = retired.iter().map(|b| b.url.as_str()).collect();
+    NewInboxItem {
+        id: RETIRED_BASE_URL_NOTICE.to_string(),
+        kind: InboxKind::Model,
+        status: InboxStatus::NeedsYou,
+        title,
+        detail: Some(format!(
+            "Answers went to {own}, not {}. The setting is removed. Connect a gateway with \"Your own API\" in Settings → Model.",
+            urls.join(" or ")
+        )),
+        link: Some(InboxLink::new(
+            "settings",
+            Some(json!({ "kind": "settings", "section": "models" })),
+        )),
+        data: json!({
+            "providers": retired.iter().map(|b| b.provider.as_str()).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+/// At launch: an OpenAI or OpenRouter base URL saved by an earlier version never
+/// reached the runtime. Say so once in the Inbox, then remove it from the settings
+/// (the notice first: an interrupted launch posts the same item again, by id, instead
+/// of losing it).
+pub fn retire_base_urls_on_launch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let store = match data_dir(&app) {
+            Ok(dir) => SettingsStore::in_dir(&dir),
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "retired base URLs not checked: {e}");
+                return;
+            }
+        };
+        let retired = match store.load() {
+            Ok(settings) => settings.models.sanitized().retired_base_urls(),
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "retired base URLs not checked: {e}");
+                return;
+            }
+        };
+        if retired.is_empty() {
+            return;
+        }
+        crate::inbox_commands::post(&app, retired_base_url_notice(&retired)).await;
+        match store.update(|s| {
+            let mut prefs = std::mem::take(&mut s.models).sanitized();
+            let taken = prefs.take_retired_base_urls();
+            s.models = prefs;
+            Ok(taken)
+        }) {
+            Ok((saved, taken)) => {
+                broadcast(&app, &saved);
+                let providers: Vec<&str> = taken.iter().map(|b| b.provider.as_str()).collect();
+                app.state::<AuditState>().record(AuditRecord::new(
+                    AuditEventType::SettingsChange,
+                    json!({ "action": "base_url_retired", "providers": providers }),
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "retired base URLs not removed: {e}")
+            }
+        }
+    });
+}
+
 /// Star or unstar a model.
 #[tauri::command]
 pub async fn model_set_favourite(
@@ -939,6 +1025,42 @@ pub fn model_ref_for(provider: &ApiProvider, model: &str) -> Option<ModelRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_retired_base_url_notice_says_where_answers_went() {
+        let openai = BaseUrl {
+            provider: ProviderId::OpenAI,
+            url: "https://gw.example.com/v1".into(),
+        };
+        let one = retired_base_url_notice(std::slice::from_ref(&openai));
+        assert_eq!(one.id, RETIRED_BASE_URL_NOTICE);
+        assert_eq!(one.kind, InboxKind::Model);
+        assert_eq!(one.status, InboxStatus::NeedsYou);
+        assert_eq!(one.title, "Your OpenAI base URL was never used");
+        let detail = one.detail.unwrap();
+        assert!(detail.contains("OpenAI's own address"), "{detail}");
+        assert!(detail.contains("https://gw.example.com/v1"), "{detail}");
+        assert!(detail.contains("Your own API"), "{detail}");
+        assert_eq!(one.link.unwrap().view, "settings");
+        assert_eq!(one.data["providers"], json!(["openai"]));
+
+        let both = retired_base_url_notice(&[
+            openai,
+            BaseUrl {
+                provider: ProviderId::OpenRouter,
+                url: "https://or.example.com/api/v1".into(),
+            },
+        ]);
+        assert_eq!(
+            both.title,
+            "Your OpenAI and OpenRouter base URLs were never used"
+        );
+        assert!(both
+            .detail
+            .unwrap()
+            .contains("not https://gw.example.com/v1 or https://or.example.com/api/v1"));
+        assert_eq!(both.data["providers"], json!(["openai", "openrouter"]));
+    }
     use shodh_rag::harness::model_choice::SelectionError;
     use shodh_rag::llm::LLMConfig;
     use tokio::sync::RwLock as AsyncRwLock;

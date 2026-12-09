@@ -90,6 +90,8 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'provider_connection', provider: 'chatgpt-sub', change: 'sign_out' } },
   { eventType: 'settings_change', payload: { action: 'api_key_set', provider: 'openrouter' } },
   { eventType: 'settings_change', payload: { action: 'api_key_deleted', provider: 'anthropic' } },
+  { eventType: 'settings_change', payload: { action: 'base_url_retired', providers: ['openai'] } },
+  { eventType: 'settings_change', payload: { action: 'base_url_retired', providers: ['openai', 'openrouter'] } },
   { eventType: 'settings_change', payload: { action: 'model_switch', mode: 'external', provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct', cloud: true } },
   { eventType: 'settings_change', payload: { action: 'model_switch', mode: 'local', provider: 'local', model: 'qwen2.5-7b.gguf', cloud: false } },
   { eventType: 'settings_change', payload: { action: 'model_switch', mode: 'disabled', provider: null, model: null, cloud: false } },

@@ -317,6 +317,14 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
       return sentence('key', 'API key saved', [text('For '), strong(providerName(p.provider))]);
     case 'api_key_deleted':
       return sentence('key', 'API key removed', [text('For '), strong(providerName(p.provider))]);
+    case 'base_url_retired': {
+      const providers = Array.isArray(p.providers) ? p.providers.map(providerName) : [];
+      return sentence('settings', 'Unused base URL removed', [
+        text('For '),
+        strong(providers.length > 0 ? providers.join(' and ') : 'a provider'),
+        text(' · it was never used'),
+      ]);
+    }
     case 'model_switch': {
       const target = [str(p.provider) ? providerName(p.provider) : null, str(p.model)].filter(Boolean).join(' · ');
       if (p.mode === 'disabled') return sentence('model', 'Model turned off', failed.length > 0 ? [strong('failed')] : []);

@@ -99,7 +99,9 @@ export function YourOwnApiRow({
           <p className="m-0 mt-0.5 text-small text-shodh-text-muted">Sarvam, or any OpenAI-compatible server.</p>
         </div>
       </div>
-      <ul className="m-0 ps-7 list-none grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-[44rem]">
+      {/* One card per row, full width; two side by side only where the row gives each 20rem,
+          so a card's name and status always have their line. */}
+      <ul className="m-0 ps-7 list-none grid grid-cols-[repeat(auto-fit,minmax(min(20rem,100%),1fr))] gap-3 max-w-[44rem]">
         {ENDPOINT_CARDS.map(provider => {
           const saved = savedEndpoint(endpoints, provider);
           const summary = cardSummary({ provider, saved, keyOk: view.connected.includes(provider), localOnly: view.localOnly });
@@ -193,10 +195,14 @@ function EndpointCard({
           </span>
         )}
         <span className="min-w-0 flex-1 flex flex-col gap-0.5">
-          <span className="text-body font-semibold text-shodh-text">{name}</span>
-          <span className={cn('inline-flex items-start gap-1 text-caption', TONE_TEXT[summary.tone])}>
-            {summary.tone === 'ok' && <Check className="w-3.5 h-3.5 mt-px shrink-0" aria-hidden="true" />}
-            <span className="min-w-0 break-words">{line}</span>
+          <span className="truncate text-body font-semibold text-shodh-text" title={name}>
+            {name}
+          </span>
+          <span className={cn('flex items-center gap-1 min-w-0 text-caption', TONE_TEXT[summary.tone])}>
+            {summary.tone === 'ok' && <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+            <span className="truncate" title={line}>
+              {line}
+            </span>
           </span>
           {plainHttp && <NotEncryptedBadge />}
         </span>

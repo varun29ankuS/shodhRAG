@@ -1,6 +1,6 @@
 /**
  * Tasks on the phone: today's agenda and what is coming up, the task list
- * with a tick to finish one and a date to move it, and a quick add for a task
+ * with a tick to finish one (a tap opens its page, where its date moves), and a quick add for a task
  * or an event. Everything is the computer's (its own Tasks and calendar);
  * while it is away the phone shows its sealed copy and keeps the user's edits
  * to send when it wakes. Events of the phone calendars the user chose show
@@ -242,7 +242,7 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
                         <span className="row-sub">
                           {line.key && (
                             <>
-                              <span className="mono">{line.key}</span>
+                              <span>{line.key}</span>
                               {' · '}
                             </>
                           )}
@@ -255,22 +255,6 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
                           )}
                         </span>
                       </button>
-                      <label className="date-field">
-                        <span className="visually-hidden">{`Due date for “${task.title}”`}</span>
-                        <input
-                          type="date"
-                          value={task.dueDate?.slice(0, 10) ?? ''}
-                          disabled={!canEdit}
-                          onChange={event => {
-                            const value = event.target.value;
-                            void edit(
-                              'update_task',
-                              value ? { id: task.id, dueDate: value } : { id: task.id, clear: ['due_date'] },
-                              `Move “${task.title}”`,
-                            );
-                          }}
-                        />
-                      </label>
                     </div>
                   );
                 })}

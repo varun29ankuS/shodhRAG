@@ -2323,11 +2323,10 @@ html.scanning #root {
   transform: scale(0.98);
 }
 
-/* An issue's page: its id over the title, then one row per property. */
-.issue-key {
-  padding: 0 20px;
-  font-size: 13px;
-  color: var(--label-2);
+/* An issue's page: its title, then one row per property, 24px under the title as a
+   screen's first block is (.search, .toolbar, .skeleton-lines). */
+.issue-fields {
+  margin-top: 24px;
 }
 
 .issue-field select {
@@ -2343,8 +2342,11 @@ html.scanning #root {
   font-size: 15px;
 }
 
+/* Its details are names and keys, not figures to line up: tabular figures (.row-value's)
+   give a key's hyphen and digits a figure's width, "SP - 1" for SP-1. */
 .issue-field .row-value {
   max-width: 55%;
+  font-variant-numeric: normal;
   text-align: right;
   overflow-wrap: anywhere;
 }

@@ -553,6 +553,10 @@ describe('Tasks', () => {
     const lines = [...document.querySelectorAll('.rows-tasks .row-open .row-sub')].map(e => e.textContent);
     // By due date: the one due today first.
     expect(lines).toEqual(['SP-2 · In progress · Urgent · Due today', 'SP-1 · Backlog · High', 'SP-3 · Todo']);
+    // The key is in the line's own face: monospace (for code) gives its hyphen a whole cell, "SP - 2".
+    expect(document.querySelector('.rows-tasks .mono')).toBeNull();
+    // No date field on a row: the due date is in its line, and moves on the issue's page.
+    expect(document.querySelector('.rows-tasks input')).toBeNull();
     expect(screen.queryByText('Book the cluster')).toBeNull();
     expect(screen.queryByText('Try HNSW on GPU')).toBeNull();
     expect(screen.getByText('1 done')).toBeTruthy();

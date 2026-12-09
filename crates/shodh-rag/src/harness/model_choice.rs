@@ -91,6 +91,8 @@ pub fn base_url_var(provider: ProviderId) -> Option<&'static str> {
         | ProviderId::ChatGptSub
         | ProviderId::CopilotSub
         | ProviderId::GeminiSub => None,
+        // An endpoint's address is its own setting (`ModelPrefs::endpoints`).
+        ProviderId::Sarvam | ProviderId::Custom => None,
     }
 }
 

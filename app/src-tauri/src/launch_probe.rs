@@ -1644,7 +1644,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 54, "9 views and 18 scenes, in 2 themes");
+        assert_eq!(count, 60, "9 views and 21 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

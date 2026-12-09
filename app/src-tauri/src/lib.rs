@@ -584,6 +584,9 @@ pub fn run() {
                 &app.state::<audit_commands::AuditState>(),
             ));
             inbox_commands::recover_on_launch(app.handle());
+            // Once: an OpenAI or OpenRouter base URL saved by an earlier version never
+            // reached the runtime; the Inbox says so and the setting is removed.
+            model_picker_commands::retire_base_urls_on_launch(app.handle());
             // The Slack connector: connects only when the user left it on (and
             // Local-only mode is off); otherwise nothing runs.
             app.manage(connectors::slack::SlackState::new(

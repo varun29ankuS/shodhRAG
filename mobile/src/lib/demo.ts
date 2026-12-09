@@ -10,6 +10,7 @@
  * CI checks a release build's JavaScript has none of it (its refusal text,
  * "The sample computer has no").
  */
+import type { Task } from './agenda';
 import type { LinkSource, LinkStatus } from './link';
 import { initialNav, type Nav } from './nav';
 import type { Device } from './device';
@@ -43,13 +44,13 @@ const ANSWER = [
 ].join('\n');
 
 const CONVERSATIONS = [
-  { id: 'demo-selfrag', title: 'How does Self-RAG decide when to retrieve?', updatedAt: minutesAgo(4), pinned: false, messageCount: 2, workspaceId: 'w1', mode: null, agentMode: null },
-  { id: 'demo-rerank', title: 'Make the reranker skip empty passages', updatedAt: minutesAgo(48), pinned: false, messageCount: 2, workspaceId: 'w1', mode: 'code', agentMode: 'ask' },
-  { id: 'demo-middle', title: 'Where should the best passages go in the prompt?', updatedAt: minutesAgo(130), pinned: false, messageCount: 4, workspaceId: 'w1', mode: 'research', agentMode: null },
+  { id: 'demo-selfrag', title: 'How does Self-RAG decide when to retrieve?', updatedAt: minutesAgo(4), pinned: false, messageCount: 2, mode: null, agentMode: null },
+  { id: 'demo-rerank', title: 'Make the reranker skip empty passages', updatedAt: minutesAgo(48), pinned: false, messageCount: 2, mode: 'code', agentMode: 'ask' },
+  { id: 'demo-middle', title: 'Where should the best passages go in the prompt?', updatedAt: minutesAgo(130), pinned: false, messageCount: 4, mode: 'research', agentMode: null },
   { id: 'demo-notes', title: 'What do my reading notes say about retrieval?', updatedAt: minutesAgo(60 * 26), pinned: true, messageCount: 2, workspaceId: null, mode: null, agentMode: null },
-  { id: 'demo-poster', title: 'A one-page poster of the chapter 2 results', updatedAt: minutesAgo(60 * 27), pinned: false, messageCount: 2, workspaceId: 'w2', mode: 'code', agentMode: 'creator' },
-  { id: 'demo-hnsw', title: 'Compare HNSW and IVF for my index size', updatedAt: minutesAgo(60 * 24 * 3), pinned: false, messageCount: 6, workspaceId: 'w1', mode: null, agentMode: null },
-  { id: 'demo-bench', title: 'Add a benchmark for the int8 index', updatedAt: minutesAgo(60 * 24 * 9), pinned: false, messageCount: 4, workspaceId: 'w2', mode: 'code', agentMode: 'acceptEdits' },
+  { id: 'demo-poster', title: 'A one-page poster of the chapter 2 results', updatedAt: minutesAgo(60 * 27), pinned: false, messageCount: 2, mode: 'code', agentMode: 'creator' },
+  { id: 'demo-hnsw', title: 'Compare HNSW and IVF for my index size', updatedAt: minutesAgo(60 * 24 * 3), pinned: false, messageCount: 6, mode: null, agentMode: null },
+  { id: 'demo-bench', title: 'Add a benchmark for the int8 index', updatedAt: minutesAgo(60 * 24 * 9), pinned: false, messageCount: 4, mode: 'code', agentMode: 'acceptEdits' },
 ].map(c => ({ ...c, createdAt: c.updatedAt }));
 
 const CODE_ANSWER = [
@@ -199,6 +200,65 @@ const FOLDERS: Record<string, { folders: Array<{ name: string; path: string }>; 
   [`${ROOT}/Indexing`]: { folders: [], files: [] },
 };
 
+const pad2 = (n: number) => String(n).padStart(2, '0');
+/** `YYYY-MM-DD`, `days` from today (local). */
+const day = (days: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+
+/** The issue a demo issue page opens: keys, every status, a checklist, a parent and links. */
+const DEMO_ISSUE = 'demo-sp-2';
+
+const TASKS: Task[] = [
+  {
+    id: 'demo-sp-1',
+    key: 'SP-1',
+    title: 'Baselines for chapter 2',
+    status: 'in_progress',
+    priority: 'high',
+    dueDate: day(6),
+    project: 'Baselines',
+   
+    source: 'user',
+    updatedAt: minutesAgo(80),
+  },
+  {
+    id: DEMO_ISSUE,
+    key: 'SP-2',
+    title: 'Run the IVF-PQ baseline on SIFT1M',
+    status: 'in_progress',
+    priority: 'urgent',
+    dueDate: day(0),
+    project: 'Baselines',
+   
+    parentId: 'demo-sp-1',
+    subtasks: [
+      { id: 'c1', title: 'Fix the train/test split', completed: true },
+      { id: 'c2', title: 'Sweep nprobe 8 to 128', completed: false },
+      { id: 'c3', title: 'Plot recall at 10', completed: false },
+    ],
+    source: 'user',
+    updatedAt: minutesAgo(20),
+  },
+  { id: 'demo-sp-3', key: 'SP-3', title: 'Clean the GloVe vectors', status: 'pending', priority: 'medium', dueDate: day(-1), project: 'Baselines', parentId: 'demo-sp-1', source: 'user', updatedAt: minutesAgo(300) },
+  { id: 'demo-sp-4', key: 'SP-4', title: 'Draft related work', status: 'pending', priority: 'none', dueDate: day(3), owner: { kind: 'shodh' }, source: 'user', updatedAt: minutesAgo(600) },
+  { id: 'demo-vdb-7', key: 'VDB-7', title: 'Read the DiskANN paper', status: 'backlog', priority: 'low', source: 'phone', updatedAt: minutesAgo(900) },
+  { id: 'demo-sp-5', key: 'SP-5', title: 'Book the cluster', status: 'completed', priority: 'medium', source: 'user', updatedAt: minutesAgo(1200) },
+  { id: 'demo-sp-6', key: 'SP-6', title: 'Try HNSW on GPU', status: 'canceled', priority: 'low', source: 'user', updatedAt: minutesAgo(1500) },
+];
+
+const LINKS = [
+  { from: 'demo-sp-3', kind: 'blocks', to: DEMO_ISSUE, fromKey: 'SP-3', fromTitle: 'Clean the GloVe vectors', toKey: 'SP-2', toTitle: 'Run the IVF-PQ baseline on SIFT1M' },
+  { from: DEMO_ISSUE, kind: 'relates', to: 'demo-vdb-7', fromKey: 'SP-2', fromTitle: 'Run the IVF-PQ baseline on SIFT1M', toKey: 'VDB-7', toTitle: 'Read the DiskANN paper' },
+];
+
+const EVENTS = [
+  { id: 'demo-e1', title: 'Reading group', description: '', startTime: `${day(0)}T17:00`, endTime: `${day(0)}T18:00`, allDay: false, source: 'user', createdAt: minutesAgo(5000) },
+  { id: 'demo-e2', title: 'Supervisor meeting', description: '', startTime: `${day(2)}T10:30`, endTime: `${day(2)}T11:00`, allDay: false, source: 'user', createdAt: minutesAgo(5000) },
+];
+
 const TITLES: Record<string, string> = {
   [SELF_RAG]: 'Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection',
   [MIDDLE]: 'Lost in the Middle: How Language Models Use Long Contexts',
@@ -269,6 +329,7 @@ export function demoLink(start: LinkStatus = { state: 'connected' }): LinkSource
     for (const handler of [...handlers]) handler(name, payload);
   };
   const status: LinkStatus = start;
+  let tasks: Task[] = TASKS;
 
   const call = async (command: string, args: Record<string, unknown>): Promise<unknown> => {
     switch (command) {
@@ -301,6 +362,24 @@ export function demoLink(start: LinkStatus = { state: 'connected' }): LinkSource
           { id: 'w2', name: 'Thesis, chapter 2', description: '', color: '', pinned: false, chatCount: 9, lastActiveAt: minutesAgo(60 * 30) },
           { id: 'w3', name: 'Grant proposal', description: '', color: '', pinned: false, chatCount: 2, lastActiveAt: null },
         ];
+      case 'load_tasks':
+        return tasks;
+      case 'load_events':
+        return EVENTS;
+      case 'task_links':
+        return LINKS.filter(l => l.from === args.taskId || l.to === args.taskId);
+      case 'update_task': {
+        const { id, clear, ...fields } = args as { id: string; clear?: string[] } & Record<string, unknown>;
+        tasks = tasks.map(t => (t.id === id ? { ...t, ...fields, ...(clear?.includes('due_date') ? { dueDate: undefined } : {}), updatedAt: new Date().toISOString() } : t));
+        return tasks.find(t => t.id === id);
+      }
+      case 'phone_subtask_set':
+        tasks = tasks.map(t =>
+          t.id === args.taskId
+            ? { ...t, subtasks: t.subtasks?.map(s => (s.id === args.subtaskId ? { ...s, completed: Boolean(args.completed) } : s)), updatedAt: new Date().toISOString() }
+            : t,
+        );
+        return tasks.find(t => t.id === args.taskId);
       case 'agent_start':
         return 'demo-session';
       case 'agent_send': {
@@ -382,6 +461,11 @@ export function demoNav(screen: string): Nav | null {
       return { ...initialNav('approvals'), sheet: { sessionId: 'demo-s1', stepId: 'note-1' } };
     case 'workspaces':
       return initialNav('workspaces');
+    // Tasks with ids and statuses, and an issue's page (status, priority, due, checklist; links read only).
+    case 'tasks':
+      return initialNav('tasks');
+    case 'issue':
+      return { ...initialNav('tasks'), issue: DEMO_ISSUE };
     case 'menu':
       return { ...initialNav('ask'), drawer: true };
     // The end of the long answer: its last line clear of the follow-up bar.

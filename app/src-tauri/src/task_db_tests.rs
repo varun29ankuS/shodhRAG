@@ -535,3 +535,58 @@ fn clearing_the_parent_keeps_the_notes() {
     assert_eq!(after.task(&child).unwrap().parent_id, None);
     assert_eq!(after.task(&child).unwrap().description, notes);
 }
+
+#[test]
+fn a_phone_edit_is_recorded_as_the_phone_and_a_tick_sent_twice_counts_once() {
+    let e = env_with_file();
+    let store = e.store();
+    let (id, item) = store
+        .update(|d| {
+            let task = d.insert_task(NewTask {
+                title: "Run baselines".into(),
+                workspace_id: Some("ws-thesis".into()),
+                ..NewTask::default()
+            })?;
+            let task = d.add_subtask(&task.id, "Fix the split")?;
+            Ok((task.id.clone(), task.subtasks[0].id.clone()))
+        })
+        .unwrap();
+    let phone = Actor::phone(Some("Pixel 8".into()));
+    // The same tick, sent again from the phone's outbox after its app was closed.
+    for _ in 0..2 {
+        store
+            .update_as(&phone, |d| d.set_subtask(&id, &item, true))
+            .unwrap();
+    }
+    store
+        .update_as(&phone, |d| {
+            d.patch_task(
+                &id,
+                &TaskPatch {
+                    status: Some("in_progress".into()),
+                    ..TaskPatch::default()
+                },
+            )
+        })
+        .unwrap();
+    let task = store.load().unwrap().task(&id).unwrap().clone();
+    assert!(task.subtasks[0].completed);
+    let history = e.db.history(&id).unwrap();
+    let by_phone: Vec<(Option<&str>, &str)> = history
+        .iter()
+        .filter(|c| c.actor == "phone")
+        .map(|c| (c.actor_ref.as_deref(), c.field.as_str()))
+        .collect();
+    assert_eq!(
+        by_phone,
+        [(Some("Pixel 8"), "subtasks"), (Some("Pixel 8"), "status")]
+    );
+    // Unticked, and an item that is not there is refused, not made.
+    store
+        .update_as(&phone, |d| d.set_subtask(&id, &item, false))
+        .unwrap();
+    assert!(!store.load().unwrap().task(&id).unwrap().subtasks[0].completed);
+    assert!(store
+        .update_as(&phone, |d| d.set_subtask(&id, "missing", true))
+        .is_err());
+}

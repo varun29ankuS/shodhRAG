@@ -67,6 +67,45 @@ const TASKS = [
   { id: 't2', title: 'Send the slides', status: 'completed', source: 'user', createdAt: ago(90), updatedAt: ago(30) },
 ];
 
+/** Tasks as the computer sends them since issues: keys, the five statuses, priorities, a checklist, a parent. */
+const ISSUES = [
+  { id: 'i1', key: 'SP-1', title: 'Baselines for chapter 2', status: 'backlog', priority: 'high', project: 'Baselines', source: 'user', createdAt: ago(300), updatedAt: ago(300) },
+  {
+    id: 'i2',
+    key: 'SP-2',
+    title: 'Run the IVF-PQ baseline',
+    status: 'in_progress',
+    priority: 'urgent',
+    dueDate: todayKey,
+    project: 'Baselines',
+    parentId: 'i1',
+    owner: { kind: 'shodh' },
+    subtasks: [
+      { id: 'c1', title: 'Fix the split', completed: true },
+      { id: 'c2', title: 'Sweep nprobe', completed: false },
+    ],
+    source: 'user',
+    createdAt: ago(200),
+    updatedAt: ago(200),
+  },
+  { id: 'i3', key: 'SP-3', title: 'Clean the vectors', status: 'pending', priority: 'none', parentId: 'i2', source: 'user', createdAt: ago(100), updatedAt: ago(100) },
+  { id: 'i4', key: 'SP-4', title: 'Book the cluster', status: 'completed', priority: 'low', source: 'user', createdAt: ago(90), updatedAt: ago(90) },
+  { id: 'i5', key: 'SP-5', title: 'Try HNSW on GPU', status: 'canceled', priority: 'low', source: 'user', createdAt: ago(80), updatedAt: ago(80) },
+];
+
+const ISSUE_LINKS = [
+  { from: 'i3', kind: 'blocks', to: 'i2', fromKey: 'SP-3', fromTitle: 'Clean the vectors', toKey: 'SP-2', toTitle: 'Run the IVF-PQ baseline' },
+  { from: 'i2', kind: 'relates', to: 'x9', fromKey: 'SP-2', fromTitle: 'Run the IVF-PQ baseline', toKey: 'VDB-7', toTitle: 'Read the DiskANN paper' },
+];
+
+const issueNav = (id: string): Nav => ({ ...initialNav('tasks'), issue: id });
+
+/** The computer's reply to a change: the task as saved. */
+const saved = (args: Record<string, unknown>) => {
+  const { clear: _clear, ...fields } = args;
+  return { ...[...TASKS, ...ISSUES].find(t => t.id === args.id), ...fields, updatedAt: new Date().toISOString() };
+};
+
 const EVENTS = [
   { id: 'e1', title: 'Reading group', startTime: `${todayKey}T23:00`, endTime: `${todayKey}T23:30`, allDay: false, source: 'user', createdAt: ago(100) },
 ];
@@ -90,7 +129,12 @@ function connectedComputer(overrides: Record<string, unknown> = {}): FakeLink {
     agent_approve: null,
     load_tasks: TASKS,
     load_events: EVENTS,
-    update_task: (args: Record<string, unknown>) => ({ ...TASKS[0], ...args }),
+    update_task: saved,
+    task_links: [],
+    phone_subtask_set: (args: Record<string, unknown>) => {
+      const task = ISSUES.find(t => t.id === args.taskId);
+      return { ...task, subtasks: task?.subtasks?.map(s => (s.id === args.subtaskId ? { ...s, completed: args.completed } : s)), updatedAt: new Date().toISOString() };
+    },
     ...overrides,
   });
 }
@@ -495,6 +539,93 @@ describe('Tasks', () => {
     expect(screen.getByText('1 done')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Tick off “Read the Self-RAG paper”' }));
     await waitFor(() => expect(link.calls.find(c => c.command === 'update_task')?.args).toEqual({ id: 't1', status: 'completed' }));
+  });
+
+  it('a task from before issues still shows: no id, its status, no priority', async () => {
+    show(connectedComputer(), CONNECTED, initialNav('tasks'));
+    const row = (await screen.findByRole('button', { name: 'Open “Read the Self-RAG paper”' })).closest('.row') as HTMLElement;
+    expect(row.querySelector('.row-sub')?.textContent).toBe('Todo · Due today');
+  });
+
+  it('shows each issue with its id, status and priority; done and canceled leave To do', async () => {
+    show(connectedComputer({ load_tasks: ISSUES }), CONNECTED, initialNav('tasks'));
+    await screen.findByRole('button', { name: 'Open “Run the IVF-PQ baseline”' });
+    const lines = [...document.querySelectorAll('.rows-tasks .row-open .row-sub')].map(e => e.textContent);
+    // By due date: the one due today first.
+    expect(lines).toEqual(['SP-2 · In progress · Urgent · Due today', 'SP-1 · Backlog · High', 'SP-3 · Todo']);
+    // The key is in the line's own face: monospace (for code) gives its hyphen a whole cell, "SP - 2".
+    expect(document.querySelector('.rows-tasks .mono')).toBeNull();
+    // No date field on a row: the due date is in its line, and moves on the issue's page.
+    expect(document.querySelector('.rows-tasks input')).toBeNull();
+    expect(screen.queryByText('Book the cluster')).toBeNull();
+    expect(screen.queryByText('Try HNSW on GPU')).toBeNull();
+    expect(screen.getByText('1 done')).toBeTruthy();
+  });
+
+  it("an issue's page changes status, priority, due date and the checklist, one request each", async () => {
+    const link = connectedComputer({ load_tasks: ISSUES, task_links: ISSUE_LINKS });
+    show(link, CONNECTED, initialNav('tasks'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open “Run the IVF-PQ baseline”' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Run the IVF-PQ baseline' })).toBeTruthy();
+
+    const sent = (command: string) => link.calls.filter(c => c.command === command).map(c => c.args);
+    fireEvent.change(screen.getByLabelText(/^Status/), { target: { value: 'completed' } });
+    await waitFor(() => expect(sent('update_task')).toEqual([{ id: 'i2', status: 'completed' }]));
+    await waitFor(() => expect((screen.getByLabelText(/^Status/) as HTMLSelectElement).value).toBe('completed'));
+    fireEvent.change(screen.getByLabelText(/^Priority/), { target: { value: 'low' } });
+    await waitFor(() => expect(sent('update_task')[1]).toEqual({ id: 'i2', priority: 'low' }));
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '' } });
+    await waitFor(() => expect(sent('update_task')[2]).toEqual({ id: 'i2', clear: ['due_date'] }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Sweep nprobe/ }));
+    await waitFor(() => expect(sent('phone_subtask_set')).toEqual([{ taskId: 'i2', subtaskId: 'c2', completed: true }]));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: /Sweep nprobe/ }).getAttribute('aria-checked')).toBe('true'));
+    expect(screen.getByText('2 of 2')).toBeTruthy();
+
+    // Read only: project, owner, parent, sub-issues and links, with nothing to change them.
+    expect(screen.getByText('Change on computer')).toBeTruthy();
+    expect(screen.getByText('Baselines')).toBeTruthy();
+    expect(screen.getByText('Shodh')).toBeTruthy();
+    expect(screen.getByText('SP-1 · Baselines for chapter 2')).toBeTruthy();
+    expect(await screen.findByText('Blocked by · SP-3')).toBeTruthy();
+    expect(screen.getByText('Related · VDB-7')).toBeTruthy();
+    expect(sent('task_links')[0]).toEqual({ taskId: 'i2' });
+    expect(link.calls.some(c => ['task_link', 'task_unlink', 'task_project_update', 'toggle_subtask'].includes(c.command))).toBe(false);
+
+    // A sub-issue opens its own page; Back returns to the list.
+    fireEvent.click(screen.getByText('SP-3 · Todo').closest('button') as HTMLElement);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Clean the vectors' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Tasks' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Tasks' })).toBeTruthy();
+  });
+
+  it('says a refused change, and shows the value the computer kept', async () => {
+    const link = connectedComputer({
+      load_tasks: ISSUES,
+      update_task: () => {
+        throw { code: 'invalid_request', message: 'Projects are changed on your computer.' };
+      },
+    });
+    show(link, CONNECTED, issueNav('i2'));
+    const status = (await screen.findByLabelText(/^Status/)) as HTMLSelectElement;
+    fireEvent.change(status, { target: { value: 'canceled' } });
+    expect(await screen.findByText('Projects are changed on your computer.')).toBeTruthy();
+    await waitFor(() => expect(status.value).toBe('in_progress'));
+  });
+
+  it('while the computer is away, an issue change waits on the phone and says so', async () => {
+    const phone = memoryDevice();
+    await phone.sealed.write('agenda', { tasks: ISSUES, events: EVENTS, savedAt: Date.now() - 60_000 });
+    show(silentComputer(), ASLEEP, issueNav('i2'), phone);
+    const status = (await screen.findByLabelText(/^Status/)) as HTMLSelectElement;
+    expect(screen.getByText('Shown when connected.')).toBeTruthy();
+    fireEvent.change(status, { target: { value: 'backlog' } });
+    await waitFor(() => expect(phone.outbox.items.length).toBe(1));
+    expect(phone.outbox.items[0].work).toMatchObject({ kind: 'edit', command: 'update_task', args: { id: 'i2', status: 'backlog' } });
+    expect(await screen.findByText('Sent when it wakes')).toBeTruthy();
+    expect(status.value).toBe('backlog');
+    fireEvent.click(screen.getByRole('checkbox', { name: /Sweep nprobe/ }));
+    await waitFor(() => expect(phone.outbox.items.length).toBe(2));
+    expect(phone.outbox.items[1].work).toMatchObject({ command: 'phone_subtask_set', args: { taskId: 'i2', subtaskId: 'c2', completed: true } });
   });
 
   it('while the computer is away shows the sealed copy and keeps a new task until it wakes', async () => {
@@ -983,6 +1114,7 @@ describe('every control', () => {
       ['settings', initialNav('settings'), CONNECTED],
       ['workspaces', initialNav('workspaces'), CONNECTED],
       ['tasks', initialNav('tasks'), CONNECTED],
+      ['issue', issueNav('i2'), CONNECTED],
       ['menu', { ...initialNav('ask'), drawer: true }, CONNECTED],
       ['reader', { ...folderNav, reader: { path: '/papers/notes.md', name: 'notes.md', page: null, passage: 'Cited.', back: 'Papers', origin: null } }, CONNECTED],
       ['home asleep', initialNav('ask'), ASLEEP],
@@ -995,7 +1127,7 @@ describe('every control', () => {
       ['ask about this', initialNav('ask'), CONNECTED, asking],
     ];
     for (const [name, nav, status, phone] of screens) {
-      show(connectedComputer(), status, nav, phone);
+      show(connectedComputer(name === 'issue' ? { load_tasks: ISSUES, task_links: ISSUE_LINKS } : {}), status, nav, phone);
       // Let the screen read its data.
       await act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -1039,5 +1171,20 @@ describe('every control', () => {
     checkTargets('brief');
     checkLayers('brief');
     hide();
+  });
+});
+
+describe("the screenshots' Tasks", () => {
+  it('show ids and statuses, and an issue page with its checklist and links', async () => {
+    const { demoLink, demoNav } = await import('../src/lib/demo');
+    const tasks = render(<App source={demoLink()} start={{ screen: 'demo-tasks', nav: demoNav('tasks') }} device={memoryDevice()} />);
+    expect(await screen.findByText('SP-2')).toBeTruthy();
+    expect(screen.getAllByText('In progress · Urgent').length).toBe(1);
+    expect(screen.getByText('Backlog · Low')).toBeTruthy();
+    tasks.unmount();
+    render(<App source={demoLink()} start={{ screen: 'demo-issue', nav: demoNav('issue') }} device={memoryDevice()} />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Run the IVF-PQ baseline on SIFT1M' })).toBeTruthy();
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    expect(await screen.findByText('Blocked by · SP-3')).toBeTruthy();
   });
 });

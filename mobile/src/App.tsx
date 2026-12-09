@@ -21,6 +21,7 @@ import { AskAbout } from './components/AskAbout';
 import { LockGate } from './components/LockGate';
 import { Background } from './components/Background';
 import { AgendaProvider } from './lib/agenda';
+import { Issue } from './screens/Issue';
 import { Tasks } from './screens/Tasks';
 import { askScreen, type Nav } from './lib/nav';
 import type { ThemeChoice } from './lib/theme';
@@ -161,7 +162,10 @@ function Main() {
   const waiting = approvals.data?.length ?? 0;
   const ask = askScreen(nav);
   const key =
-    nav.section === 'ask' ? `ask:${nav.ask.length}:${ask.kind}:${ask.kind === 'answer' ? ask.conversationId : ''}` : nav.section;
+    nav.section === 'ask' ? `ask:${nav.ask.length}:${ask.kind}:${ask.kind === 'answer' ? ask.conversationId : ''}`
+      : nav.section === 'tasks' && nav.issue
+        ? `tasks:${nav.issue}`
+        : nav.section;
 
   return (
     <>
@@ -198,7 +202,7 @@ function sectionView(nav: Nav, key: string) {
     case 'workspaces':
       return <Workspaces key={key} />;
     case 'tasks':
-      return <Tasks key={key} />;
+      return nav.issue ? <Issue key={key} id={nav.issue} /> : <Tasks key={key} />;
     default:
       return <ComingSoon key={key} section={nav.section} />;
   }

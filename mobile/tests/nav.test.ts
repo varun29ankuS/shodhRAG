@@ -48,6 +48,16 @@ describe('going back', () => {
     expect(navigate(asked, { type: 'go', section: 'ask' }).ask).toEqual([{ kind: 'home' }]);
   });
 
+  it("an issue's page opens in Tasks; Back returns to the list, and Tasks again goes to its top", () => {
+    const open = run([{ type: 'drawer', open: true }, { type: 'issue', id: 'i2' }]);
+    expect(open).toMatchObject({ section: 'tasks', issue: 'i2', drawer: false });
+    expect(navigate(open, { type: 'back' })).toMatchObject({ section: 'tasks', issue: null });
+    expect(navigate(navigate(open, { type: 'back' }), { type: 'back' }).section).toBe('ask');
+    expect(navigate(open, { type: 'go', section: 'tasks' }).issue).toBeNull();
+    // Another section keeps the page to come back to.
+    expect(navigate(navigate(open, { type: 'go', section: 'library' }), { type: 'go', section: 'tasks' }).issue).toBe('i2');
+  });
+
   it("opens a debug build's requested screen, and nothing it does not know", () => {
     expect(startNav('library')?.section).toBe('library');
     expect(startNav('menu')?.drawer).toBe(true);

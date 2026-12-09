@@ -1,6 +1,6 @@
 /**
  * Tasks on the phone: today's agenda and what is coming up, the task list
- * with a tick to finish one and a date to move it, and a quick add for a task
+ * with a tick to finish one (a tap opens its page, where its date moves), and a quick add for a task
  * or an event. Everything is the computer's (its own Tasks and calendar);
  * while it is away the phone shows its sealed copy and keeps the user's edits
  * to send when it wakes. Events of the phone calendars the user chose show
@@ -16,11 +16,13 @@ import { NotConnected } from '../components/Connection';
 import { QueuedRows } from '../components/Queued';
 import { useAgenda, type Task } from '../lib/agenda';
 import { desktopFields, phoneFields, type DesktopEvent, type Fields, type PhoneEvent } from '../lib/calsync';
-import { useLink, useNote } from '../lib/context';
+import { useLink, useNav, useNote } from '../lib/context';
 import { useOffers } from '../lib/incoming';
+import { closed, priorityWords, statusWords } from '../lib/issues';
 import { errorText } from '../lib/link';
 import { viewIn } from '../lib/motion';
 import { canQueue, useQueue } from '../lib/queue';
+import { useTaskEdit } from '../lib/taskEdit';
 
 /** One line of the agenda. */
 interface AgendaItem {
@@ -66,22 +68,30 @@ function done(task: Task): boolean {
   return task.status === 'completed';
 }
 
+/** A task's line under its title: its key, status and priority, then when it is due. */
+export function taskLine(task: Task, today: Date): { key: string | null; words: string; due: string | null } {
+  const words = [statusWords(task.status), priorityWords(task.priority)].filter(Boolean).join(' · ');
+  return { key: task.key ?? null, words, due: dueWords(task, today) };
+}
+
 /** "Due 14 Nov", "Due today", "Overdue". */
 export function dueWords(task: Task, today: Date): string | null {
   if (!task.dueDate) return null;
   const day = task.dueDate.slice(0, 10);
   const key = dayKey(today);
   if (day === key) return 'Due today';
-  if (day < key && !done(task)) return 'Overdue';
+  if (day < key && !closed(task)) return 'Overdue';
   const [y, m, d] = day.split('-').map(Number);
   return `Due ${new Date(y, m - 1, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
 }
 
 export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
-  const { connected, status, desktop } = useLink();
+  const { connected, status } = useLink();
   const agenda = useAgenda();
   const queue = useQueue();
   const { show } = useNote();
+  const { dispatch } = useNav();
+  const { edit } = useTaskEdit();
   const [newTask, setNewTask] = useState('');
   const [newDue, setNewDue] = useState('');
   const [eventTitle, setEventTitle] = useState('');
@@ -95,25 +105,6 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
   const openedEvent = offers.opened ? agenda.events?.find(e => e.id === offers.opened) : undefined;
   // Briefs read the calendar: only with "Let Shodh use my calendar", and from the computer.
   const onBrief = connected && briefsAllowed(agenda.choice) ? (eventId: string, title: string) => setBrief({ eventId, title }) : undefined;
-
-  /** The user's own edit: sent now, or kept until the computer wakes. */
-  const edit = async (command: string, args: Record<string, unknown>, label: string) => {
-    const id = crypto.randomUUID();
-    const withRef = command === 'create_task' || command === 'create_event' ? { ...args, sourceRef: `phone:${id}` } : args;
-    try {
-      if (connected) {
-        await desktop.invoke(command, withRef);
-        agenda.reload();
-      } else if (queueable) {
-        await queue.add({ kind: 'edit', command, args: withRef, label }, id);
-        show('Saved on your phone. It is sent when your computer wakes.');
-      } else {
-        show('Not connected', 'problem');
-      }
-    } catch (e) {
-      show(errorText(e), 'problem');
-    }
-  };
 
   const addTask = (event: FormEvent) => {
     event.preventDefault();
@@ -135,7 +126,7 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
   };
 
   const tasks = agenda.tasks ?? [];
-  const open = tasks.filter(t => !done(t)).sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+  const open = tasks.filter(t => !closed(t)).sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
   const finished = tasks.filter(done).length;
   const todayItems = agenda.events ? agendaItems(agenda.events, agenda.phoneEvents, today, 1) : [];
   const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
@@ -227,7 +218,7 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
             ) : (
               <div className="rows rows-tasks">
                 {open.map(task => {
-                  const due = dueWords(task, today);
+                  const line = taskLine(task, today);
                   return (
                     <div key={task.id} className="row task">
                       <button
@@ -241,26 +232,29 @@ export function Tasks({ now = () => new Date() }: { now?: () => Date }) {
                       >
                         <Circle aria-hidden="true" className="icon" />
                       </button>
-                      <span className="row-text">
+                      <button
+                        type="button"
+                        className="row-text row-open"
+                        aria-label={`Open “${task.title}”`}
+                        onClick={() => dispatch({ type: 'issue', id: task.id })}
+                      >
                         <span className="row-title">{task.title}</span>
-                        {due && <span className={due === 'Overdue' ? 'row-sub row-alert' : 'row-sub'}>{due}</span>}
-                      </span>
-                      <label className="date-field">
-                        <span className="visually-hidden">{`Due date for “${task.title}”`}</span>
-                        <input
-                          type="date"
-                          value={task.dueDate?.slice(0, 10) ?? ''}
-                          disabled={!canEdit}
-                          onChange={event => {
-                            const value = event.target.value;
-                            void edit(
-                              'update_task',
-                              value ? { id: task.id, dueDate: value } : { id: task.id, clear: ['due_date'] },
-                              `Move “${task.title}”`,
-                            );
-                          }}
-                        />
-                      </label>
+                        <span className="row-sub">
+                          {line.key && (
+                            <>
+                              <span>{line.key}</span>
+                              {' · '}
+                            </>
+                          )}
+                          <span>{line.words}</span>
+                          {line.due && (
+                            <>
+                              {' · '}
+                              <span className={line.due === 'Overdue' ? 'row-alert' : undefined}>{line.due}</span>
+                            </>
+                          )}
+                        </span>
+                      </button>
                     </div>
                   );
                 })}

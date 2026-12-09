@@ -180,6 +180,23 @@ describe('a citation chip', () => {
   });
 });
 
+describe("an issue's page", () => {
+  const rule = (selector: string) => new RegExp(`\\n${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
+  const value = (body: string, property: string) => new RegExp(`(?:^|[\\s;])${property}:\\s*([^;]+);`).exec(body)?.[1].trim() ?? null;
+
+  it('keeps its fields 24px under the title, as every screen keeps its first block', () => {
+    expect(value(rule('.search'), 'margin')?.split(/\s+/)[0]).toBe('24px');
+    expect(value(rule('.toolbar'), 'padding')?.split(/\s+/)[0]).toBe('24px');
+    expect(value(rule('.issue-fields'), 'margin-top')).toBe('24px');
+  });
+
+  it('shows a key as SP-1, not "SP - 1": its details are not set in tabular figures', () => {
+    // A row's value is in tabular figures (times, counts), which give the hyphen and the digits a figure's width.
+    expect(value(rule('.row-value'), 'font-variant-numeric')).toBe('tabular-nums');
+    expect(value(rule('.issue-field .row-value'), 'font-variant-numeric')).toBe('normal');
+  });
+});
+
 describe('the follow-up composer', () => {
   const rule = (selector: string) => new RegExp(`\\n${selector.replace('.', '\\.')}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
   const pixels = (value: string) => [...value.matchAll(/(\d+)px/g)].reduce((sum, m) => sum + Number(m[1]), 0);

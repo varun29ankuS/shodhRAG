@@ -243,3 +243,20 @@ shows): `issues-my`, `issues-board`, `issue-page`, `projects-list`, `project-pag
 a dozen issues across statuses, priorities and owners, a sub-issue and a blocking link, once, before the first
 view.
 
+
+## 7c: how it is built
+
+- **The list:** each open issue shows its key, status and priority (`SP-2 · In progress · Urgent · Due today`);
+  done and canceled leave To do. A task from before issues shows as before (no key, its status).
+- **The issue page** (`mobile/src/screens/Issue.tsx`, `nav.issue`, Back returns to the list): status and priority
+  (native pickers, the desktop's words from `features/tasks/types.ts`), due date, and checklist ticks. Project,
+  owner, parent, sub-issues and links are read only ("Change on computer"). Each change shows "Saving…" or
+  "Sent when it wakes"; a refusal is said in the note and the value the computer kept comes back.
+- **The link** (`phone_link.rs`): a phone's `update_task` takes title, status, priority and due date and may
+  clear only the due date; project, workspace, parent, owner, notes, labels and reminders are refused. Its
+  `create_task` refuses a project name. Checklist ticks are `phone_subtask_set` (bridge only, the state wanted,
+  so an outbox resend changes nothing); links are read with `task_links`. Every phone change is recorded as
+  actor `phone` with the phone's paired name.
+- **Checklist on the phone is tick and untick only:** adding, renaming and deleting items stays on the computer.
+- **Shots:** `connected-tasks` and `connected-issue`, in both themes, in the phone tours (`android-screens`,
+  `ios-screens`).

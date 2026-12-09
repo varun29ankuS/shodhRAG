@@ -48,6 +48,7 @@ pub fn provider_id(provider: &ApiProvider) -> &'static str {
         // The model id and endpoint can carry credentials in URLs; only the
         // kind is recorded.
         ApiProvider::HuggingFace { .. } => "huggingface",
+        ApiProvider::Sarvam => "sarvam",
         ApiProvider::Custom { .. } => "custom",
     }
 }
@@ -422,6 +423,10 @@ mod tests {
         assert!(is_cloud("anthropic/claude-x"));
         assert!(is_cloud("openai"));
         assert!(!is_cloud("ollama/qwen3:4b"));
+        // Endpoints are cloud by their runtime id; a loopback server of the person's
+        // own is told apart by the session (`OmpModel::is_local`), never by this name.
+        assert!(is_cloud("shodh-custom/qwen3-8b"));
+        assert!(is_cloud("shodh-sarvam/sarvam-105b"));
         assert!(!is_cloud(""));
     }
 

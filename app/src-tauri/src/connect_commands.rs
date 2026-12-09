@@ -10,21 +10,30 @@
 //!   (or chosen when ambiguous), the key is checked with one cheap request to
 //!   that provider and saved in the OS credential store.
 //! - **Run locally**: LM Studio and Ollama are detected on this computer.
+//! - **Your own API**: an OpenAI-compatible endpoint, Sarvam (fixed address) or a
+//!   server of the person's own, checked with one `GET {base}/models` and kept as
+//!   an address and model list in the settings, its key in the OS credential store
+//!   (`harness::endpoint`).
 //!
 //! No key, token or account identity is ever logged or audited.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
 use serde::Serialize;
 use shodh_rag::audit::{payload as audit_payload, AuditEventType, AuditRecord};
 use shodh_rag::harness::catalog_fetch::{fetch_ollama, verify_key, KeyCheckError};
-use shodh_rag::harness::lmstudio::{self, LmStudioState};
-use shodh_rag::harness::model_catalog::{
-    detect_key_provider, is_plausible_key, KeyDetection, ProviderId,
+use shodh_rag::harness::endpoint::{
+    check_endpoint, check_endpoint_url, endpoint_name, models_config, Endpoint, EndpointCheck,
 };
+use shodh_rag::harness::lmstudio::{self, LmStudioState};
+use shodh_rag::harness::model::is_valid_model_id;
+use shodh_rag::harness::model_catalog::{
+    detect_key_provider, is_plausible_key, KeyDetection, ProviderId, ProviderKind,
+};
+use shodh_rag::harness::model_choice::{BaseUrlError, ModelPrefs};
 use shodh_rag::harness::omp_auth::{self, LineSplitter, LoginParser, LoginStep, SignInState};
 use shodh_rag::harness::sidecar::{resolve_binary_path, verify_binary, OmpLayout};
 use shodh_rag::harness::HarnessError;
@@ -34,7 +43,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::api_key_store;
-use crate::app_settings::SettingsStore;
+use crate::app_settings::{broadcast, SettingsError, SettingsStore};
 use crate::audit_commands::AuditState;
 use crate::llm_commands::LLMState;
 
@@ -730,6 +739,454 @@ pub async fn connect_remove_key(
     Ok(())
 }
 
+// ── Your own API: OpenAI-compatible endpoints ──────────────────────
+
+/// One writer of the runtime's `models.yml` at a time (connecting, refreshing,
+/// removing, and every endpoint session's start).
+static MODELS_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Write the runtime's `models.yml` for the endpoints in `prefs` (removed when there
+/// are none).
+pub(crate) fn write_models_config(dir: &Path, prefs: &ModelPrefs) -> Result<(), String> {
+    let _one = lock(&MODELS_CONFIG_LOCK);
+    OmpLayout::new(dir)
+        .write_models_config(models_config(&prefs.endpoints).as_ref())
+        .map_err(|e| format!("The assistant's model settings could not be written: {e}"))
+}
+
+fn not_connected_message(provider: ProviderId) -> String {
+    format!(
+        "{} is not connected. Connect it in Settings → Model.",
+        provider.label()
+    )
+}
+
+/// The endpoint a session answering with `model` of `provider` uses. `model` is
+/// added to its list first when it is not there (the runtime takes only the models
+/// it is given), and the runtime's `models.yml` is written from the settings.
+pub(crate) fn endpoint_for_session(
+    app: &AppHandle,
+    provider: ProviderId,
+    model: &str,
+) -> Result<Endpoint, String> {
+    let dir = data_dir(app).map_err(|e| e.message)?;
+    let store = SettingsStore::in_dir(&dir);
+    let settings = store
+        .load()
+        .map_err(|e| format!("Settings could not be read: {e}"))?;
+    let mut prefs = settings.models.sanitized();
+    let listed = prefs
+        .endpoint(provider)
+        .ok_or_else(|| not_connected_message(provider))?
+        .has_model(model);
+    if !listed {
+        if !is_valid_model_id(model) {
+            return Err(format!("The model id {model:?} is not valid."));
+        }
+        let (saved, ()) = store
+            .update(|s| {
+                let mut next = std::mem::take(&mut s.models).sanitized();
+                if let Some(endpoint) = next.endpoints.iter_mut().find(|e| e.provider == provider) {
+                    endpoint
+                        .add_by_id(model)
+                        .map_err(|e| SettingsError::InvalidValue {
+                            key: "models.endpoints".to_string(),
+                            reason: e.to_string(),
+                        })?;
+                }
+                s.models = next;
+                Ok(())
+            })
+            .map_err(|e| format!("Settings could not be saved: {e}"))?;
+        broadcast(app, &saved);
+        prefs = saved.models.sanitized();
+    }
+    write_models_config(&dir, &prefs)?;
+    prefs
+        .endpoint(provider)
+        .cloned()
+        .ok_or_else(|| not_connected_message(provider))
+}
+
+/// A connected (or refreshed) endpoint, for the setup screen.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointConnected {
+    pub endpoint: Endpoint,
+    pub label: &'static str,
+    /// `listed` (its models are listed), `no_list` (the server has no model list:
+    /// models are added by id, and the key is not checked) or `limited` (the key is
+    /// right but out of credit or rate-limited).
+    pub state: &'static str,
+    /// The provider's own message, for `limited`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// `no_list` at an address without a version segment: `/v1` may be missing.
+    pub try_v1: bool,
+    /// Requests are encrypted (https); plain http is shown as "Not encrypted".
+    pub encrypted: bool,
+    /// The server is on this computer (Local-only mode allows it).
+    pub on_device: bool,
+}
+
+impl EndpointConnected {
+    fn new(endpoint: Endpoint, state: &'static str, message: Option<String>, try_v1: bool) -> Self {
+        Self {
+            label: endpoint.provider.label(),
+            encrypted: endpoint.is_encrypted(),
+            on_device: endpoint.is_on_device(),
+            endpoint,
+            state,
+            message,
+            try_v1,
+        }
+    }
+}
+
+/// A key the endpoint can be sent: one line of printable ASCII, no spaces.
+fn valid_endpoint_key(key: &str) -> bool {
+    (1..=4096).contains(&key.len()) && key.chars().all(|c| c.is_ascii_graphic())
+}
+
+fn endpoint_provider(provider: ProviderId) -> ConnectResult<ProviderId> {
+    if provider.kind() == ProviderKind::Endpoint {
+        Ok(provider)
+    } else {
+        Err(ConnectError::new(
+            "invalid",
+            format!("{} is not an OpenAI-compatible endpoint.", provider.label()),
+        ))
+    }
+}
+
+fn local_only_refusal(provider: ProviderId) -> ConnectError {
+    ConnectError::new(
+        "local_only",
+        format!(
+            "{} sends prompts off this computer, and Local-only mode is on. Use a server on \
+             this computer, or turn off Local-only mode in Settings → Privacy.",
+            provider.label()
+        ),
+    )
+}
+
+/// What a check that did not connect means for the person, as a typed error.
+fn check_refusal(provider: ProviderId, check: EndpointCheck, key_given: bool) -> ConnectError {
+    let label = provider.label();
+    match check {
+        EndpointCheck::Rejected { .. } if !key_given => ConnectError::new(
+            "needs_key",
+            "This server needs a key. Paste it and connect again.",
+        ),
+        EndpointCheck::Rejected { message, .. } => ConnectError::new(
+            "rejected",
+            match message {
+                Some(message) => format!("{label} did not accept this key: {message}"),
+                None => format!("{label} did not accept this key."),
+            },
+        ),
+        EndpointCheck::NotOpenAi => ConnectError::new(
+            "not_openai",
+            "That address is not an OpenAI-compatible API. Check the address.",
+        ),
+        EndpointCheck::Redirect => ConnectError::new(
+            "redirect",
+            "The server redirected. Enter the final address.",
+        ),
+        EndpointCheck::Unreachable { message } => ConnectError::new(
+            "unreachable",
+            format!("{label} could not be reached: {message}"),
+        ),
+        EndpointCheck::Listed(_) | EndpointCheck::NoList { .. } | EndpointCheck::Limited { .. } => {
+            ConnectError::new("failed", format!("{label} could not be connected."))
+        }
+    }
+}
+
+fn settings_failed(e: impl std::fmt::Display) -> ConnectError {
+    ConnectError::new("failed", format!("Settings could not be saved: {e}"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Connect an OpenAI-compatible endpoint: Sarvam (its address is fixed; a key is
+/// required) or the person's own server at `url` (a key only when it needs one).
+/// The address is checked against the address rule, then one `GET {base}/models`
+/// checks the key and lists the models. Only a connection that works (or a server
+/// without a model list, or a right key that is limited) is saved: the key in the
+/// OS credential store, the address and models in the settings.
+#[tauri::command]
+pub async fn connect_endpoint(
+    app: AppHandle,
+    provider: ProviderId,
+    url: Option<String>,
+    key: Option<String>,
+    name: Option<String>,
+    llm: State<'_, LLMState>,
+    audit: State<'_, AuditState>,
+) -> ConnectResult<EndpointConnected> {
+    let provider = endpoint_provider(provider)?;
+    let dir = data_dir(&app)?;
+    let store = SettingsStore::in_dir(&dir);
+    let settings = store.load().map_err(settings_failed)?;
+    let base = check_endpoint_url(provider, url.as_deref().unwrap_or_default()).map_err(|e| {
+        let code = match e {
+            BaseUrlError::Insecure | BaseUrlError::HttpNeedsIp => "insecure",
+            BaseUrlError::Invalid | BaseUrlError::NotSupported(_) => "invalid",
+        };
+        ConnectError::new(code, e.to_string())
+    })?;
+    let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let mut endpoint = Endpoint::new(
+        provider,
+        base.clone(),
+        endpoint_name(name.as_deref()),
+        key.is_some() || provider == ProviderId::Sarvam,
+    );
+    if settings.policy.local_only && !endpoint.is_on_device() {
+        return Err(local_only_refusal(provider));
+    }
+    if let Some(key) = &key {
+        if !valid_endpoint_key(key) {
+            return Err(ConnectError::new(
+                "invalid",
+                "That does not look like a key. Paste the whole key, on one line.",
+            ));
+        }
+    } else if provider == ProviderId::Sarvam {
+        return Err(ConnectError::new("invalid", "Paste your Sarvam API key."));
+    }
+    let check = check_endpoint(&base, key.as_deref()).await;
+    if !check.connects() {
+        return Err(check_refusal(provider, check, key.is_some()));
+    }
+    // The same address keeps the models added by id (and its last list when this
+    // check could not list).
+    let previous = settings
+        .models
+        .clone()
+        .sanitized()
+        .endpoint(provider)
+        .filter(|e| e.url == base)
+        .cloned();
+    if let Some(previous) = &previous {
+        endpoint.by_id = previous.by_id.clone();
+    }
+    let (state, message, try_v1) = match check {
+        EndpointCheck::Listed(models) => {
+            endpoint.models = models;
+            endpoint.listed_at_ms = Some(now_ms());
+            ("listed", None, false)
+        }
+        EndpointCheck::NoList { try_v1 } => ("no_list", None, try_v1),
+        EndpointCheck::Limited { message, .. } => {
+            if let Some(previous) = previous {
+                endpoint.models = previous.models;
+                endpoint.listed_at_ms = previous.listed_at_ms;
+            }
+            ("limited", message, false)
+        }
+        other => return Err(check_refusal(provider, other, key.is_some())),
+    };
+
+    let id = provider.as_str();
+    let stored = key.clone();
+    tokio::task::spawn_blocking(move || match stored {
+        Some(key) => api_key_store::store(id, &key),
+        None => api_key_store::remove(id),
+    })
+    .await
+    .map_err(|e| ConnectError::new("failed", format!("Credential store task failed: {e}")))?
+    .map_err(|e| ConnectError::new("failed", e))?;
+    let had_key = lock(&llm.api_keys).get(id).is_some();
+    lock(&llm.api_keys).set(id, key.clone());
+    match &key {
+        Some(key) => crate::llm_commands::use_provider_key(&llm, provider, key).await,
+        // A key saved before (the server needed one then) is dropped everywhere.
+        None if had_key => crate::llm_commands::forget_provider_key(&llm, provider, None).await,
+        None => {}
+    }
+
+    let (saved, ()) = store
+        .update(|s| {
+            let mut prefs = std::mem::take(&mut s.models).sanitized();
+            prefs.set_endpoint(endpoint.clone());
+            s.models = prefs.sanitized();
+            Ok(())
+        })
+        .map_err(settings_failed)?;
+    broadcast(&app, &saved);
+    let prefs = saved.models.sanitized();
+    write_models_config(&dir, &prefs).map_err(|e| ConnectError::new("failed", e))?;
+    let endpoint = prefs
+        .endpoint(provider)
+        .cloned()
+        .ok_or_else(|| ConnectError::new("failed", not_connected_message(provider)))?;
+    crate::agent_session_commands::stop_provider_sessions(&app, provider).await;
+    crate::connection_health::notify(&app);
+    audit.record(AuditRecord::new(
+        AuditEventType::SettingsChange,
+        serde_json::json!({
+            "action": "endpoint_connect",
+            "provider": id,
+            "encrypted": endpoint.is_encrypted(),
+            "models": endpoint.catalog_models().len(),
+        }),
+    ));
+    Ok(EndpointConnected::new(endpoint, state, message, try_v1))
+}
+
+/// List a connected endpoint's models again (Refresh models), with its saved key.
+/// A refusal leaves the saved connection as it was.
+#[tauri::command]
+pub async fn connect_endpoint_refresh(
+    app: AppHandle,
+    provider: ProviderId,
+    llm: State<'_, LLMState>,
+) -> ConnectResult<EndpointConnected> {
+    let provider = endpoint_provider(provider)?;
+    let dir = data_dir(&app)?;
+    let store = SettingsStore::in_dir(&dir);
+    let settings = store.load().map_err(settings_failed)?;
+    let prefs = settings.models.clone().sanitized();
+    let endpoint = prefs
+        .endpoint(provider)
+        .cloned()
+        .ok_or_else(|| ConnectError::new("not_connected", not_connected_message(provider)))?;
+    if settings.policy.local_only && !endpoint.is_on_device() {
+        return Err(local_only_refusal(provider));
+    }
+    let key = crate::model_picker_commands::endpoint_key(&llm, &endpoint)
+        .map_err(|e| ConnectError::new("missing_key", e.message))?;
+    let check = check_endpoint(&endpoint.url, key.as_deref()).await;
+    let (models, listed_at_ms, state, message, try_v1) = match check {
+        EndpointCheck::Listed(models) => (Some(models), Some(now_ms()), "listed", None, false),
+        EndpointCheck::NoList { try_v1 } => (None, None, "no_list", None, try_v1),
+        EndpointCheck::Limited { message, .. } => {
+            (None, endpoint.listed_at_ms, "limited", message, false)
+        }
+        other => return Err(check_refusal(provider, other, key.is_some())),
+    };
+    let (saved, ()) = store
+        .update(|s| {
+            let mut next = std::mem::take(&mut s.models).sanitized();
+            if let Some(e) = next.endpoints.iter_mut().find(|e| e.provider == provider) {
+                if let Some(models) = models.clone() {
+                    e.models = models;
+                }
+                e.listed_at_ms = listed_at_ms;
+            }
+            s.models = next.sanitized();
+            Ok(())
+        })
+        .map_err(settings_failed)?;
+    broadcast(&app, &saved);
+    let prefs = saved.models.sanitized();
+    write_models_config(&dir, &prefs).map_err(|e| ConnectError::new("failed", e))?;
+    let endpoint = prefs
+        .endpoint(provider)
+        .cloned()
+        .ok_or_else(|| ConnectError::new("not_connected", not_connected_message(provider)))?;
+    crate::connection_health::notify(&app);
+    Ok(EndpointConnected::new(endpoint, state, message, try_v1))
+}
+
+/// Add a model by id to a connected endpoint (a server without a model list, or
+/// a model it does not list).
+#[tauri::command]
+pub async fn connect_endpoint_add_model(
+    app: AppHandle,
+    provider: ProviderId,
+    model: String,
+) -> ConnectResult<Endpoint> {
+    let provider = endpoint_provider(provider)?;
+    let model = model.trim().to_string();
+    if !is_valid_model_id(&model) {
+        return Err(ConnectError::new(
+            "invalid",
+            format!("The model id {model:?} is not valid."),
+        ));
+    }
+    let dir = data_dir(&app)?;
+    let store = SettingsStore::in_dir(&dir);
+    let (saved, found) = store
+        .update(|s| {
+            let mut next = std::mem::take(&mut s.models).sanitized();
+            let found = match next.endpoints.iter_mut().find(|e| e.provider == provider) {
+                Some(endpoint) => {
+                    endpoint
+                        .add_by_id(&model)
+                        .map_err(|e| SettingsError::InvalidValue {
+                            key: "models.endpoints".to_string(),
+                            reason: e.to_string(),
+                        })?;
+                    true
+                }
+                None => false,
+            };
+            s.models = next;
+            Ok(found)
+        })
+        .map_err(settings_failed)?;
+    if !found {
+        return Err(ConnectError::new(
+            "not_connected",
+            not_connected_message(provider),
+        ));
+    }
+    broadcast(&app, &saved);
+    let prefs = saved.models.sanitized();
+    write_models_config(&dir, &prefs).map_err(|e| ConnectError::new("failed", e))?;
+    prefs
+        .endpoint(provider)
+        .cloned()
+        .ok_or_else(|| ConnectError::new("not_connected", not_connected_message(provider)))
+}
+
+/// Disconnect an endpoint: its key leaves the OS credential store and the app, its
+/// address and models leave the settings and the runtime's config, and the
+/// sessions using it stop. A model chosen from it then says it is not connected.
+#[tauri::command]
+pub async fn connect_endpoint_remove(
+    app: AppHandle,
+    provider: ProviderId,
+    llm: State<'_, LLMState>,
+    audit: State<'_, AuditState>,
+) -> ConnectResult<()> {
+    let provider = endpoint_provider(provider)?;
+    let id = provider.as_str();
+    tokio::task::spawn_blocking(move || api_key_store::remove(id))
+        .await
+        .map_err(|e| ConnectError::new("failed", format!("Credential store task failed: {e}")))?
+        .map_err(|e| ConnectError::new("failed", e))?;
+    lock(&llm.api_keys).set(id, None);
+    crate::llm_commands::forget_provider_key(&llm, provider, None).await;
+    let dir = data_dir(&app)?;
+    let (saved, ()) = SettingsStore::in_dir(&dir)
+        .update(|s| {
+            let mut next = std::mem::take(&mut s.models).sanitized();
+            next.remove_endpoint(provider);
+            s.models = next;
+            Ok(())
+        })
+        .map_err(settings_failed)?;
+    broadcast(&app, &saved);
+    write_models_config(&dir, &saved.models.sanitized())
+        .map_err(|e| ConnectError::new("failed", e))?;
+    crate::agent_session_commands::stop_provider_sessions(&app, provider).await;
+    crate::connection_health::notify(&app);
+    audit.record(AuditRecord::new(
+        AuditEventType::SettingsChange,
+        serde_json::json!({"action": "endpoint_remove", "provider": id}),
+    ));
+    Ok(())
+}
+
 /// At startup, once: copy provider keys from the environment into the OS
 /// credential store, then record that this ran.
 pub fn migrate_env_keys_once(app: &AppHandle) {
@@ -850,6 +1307,73 @@ mod tests {
             vec!["a@b".into()],
         );
         assert_eq!(state.signed_in(), vec![ProviderId::CopilotSub]);
+    }
+
+    #[test]
+    fn endpoint_keys_are_one_line_of_printable_text() {
+        assert!(valid_endpoint_key("sk_live_0123"));
+        assert!(valid_endpoint_key("x"));
+        assert!(!valid_endpoint_key("two words"));
+        assert!(!valid_endpoint_key("line\nbreak"));
+        assert!(!valid_endpoint_key(""));
+        assert!(!valid_endpoint_key(&"k".repeat(4097)));
+    }
+
+    /// Every check that does not connect is a typed error with one plain sentence;
+    /// a server that refuses a missing key is told apart from one refusing a key.
+    #[test]
+    fn endpoint_checks_that_do_not_connect_say_what_to_do() {
+        let code = |check, key_given| check_refusal(ProviderId::Custom, check, key_given).code;
+        let rejected = || EndpointCheck::Rejected {
+            status: Some(401),
+            message: Some("Invalid key".into()),
+        };
+        assert_eq!(code(rejected(), false), "needs_key");
+        assert_eq!(code(rejected(), true), "rejected");
+        assert!(check_refusal(ProviderId::Sarvam, rejected(), true)
+            .message
+            .starts_with("Sarvam did not accept this key: Invalid key"));
+        assert_eq!(code(EndpointCheck::NotOpenAi, false), "not_openai");
+        assert_eq!(code(EndpointCheck::Redirect, true), "redirect");
+        assert_eq!(
+            code(
+                EndpointCheck::Unreachable {
+                    message: "connection refused".into()
+                },
+                false
+            ),
+            "unreachable"
+        );
+        assert_eq!(
+            endpoint_provider(ProviderId::OpenAI).unwrap_err().code,
+            "invalid"
+        );
+        assert_eq!(
+            endpoint_provider(ProviderId::Sarvam).unwrap(),
+            ProviderId::Sarvam
+        );
+        assert_eq!(local_only_refusal(ProviderId::Sarvam).code, "local_only");
+    }
+
+    #[test]
+    fn the_runtime_config_follows_the_saved_endpoints() {
+        use shodh_rag::harness::endpoint::SARVAM_BASE_URL;
+        let data = tempfile::tempdir().unwrap();
+        let mut prefs = ModelPrefs::default();
+        prefs.set_endpoint(Endpoint::new(
+            ProviderId::Sarvam,
+            SARVAM_BASE_URL.into(),
+            None,
+            true,
+        ));
+        write_models_config(data.path(), &prefs).unwrap();
+        let path = OmpLayout::new(data.path()).models_config();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"shodh-sarvam\""), "{text}");
+        assert!(text.contains("SHODH_SARVAM_API_KEY"), "{text}");
+        prefs.remove_endpoint(ProviderId::Sarvam);
+        write_models_config(data.path(), &prefs).unwrap();
+        assert!(!path.exists(), "no endpoint, no config");
     }
 
     #[test]

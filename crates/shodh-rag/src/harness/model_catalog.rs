@@ -44,6 +44,12 @@ pub enum ProviderId {
     /// LM Studio on this computer.
     #[serde(rename = "lmstudio")]
     LmStudio,
+    /// Sarvam's Token Factory: an OpenAI-compatible endpoint at a fixed address.
+    #[serde(rename = "sarvam")]
+    Sarvam,
+    /// The person's own OpenAI-compatible server (vLLM, a gateway).
+    #[serde(rename = "custom")]
+    Custom,
 }
 
 /// How a provider is connected.
@@ -53,10 +59,13 @@ pub enum ProviderKind {
     ApiKey,
     Subscription,
     Local,
+    /// An OpenAI-compatible endpoint the person connected (an address, and a key
+    /// unless the server needs none): see `harness::endpoint`.
+    Endpoint,
 }
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 11] = [
+    pub const ALL: [ProviderId; 13] = [
         ProviderId::OpenRouter,
         ProviderId::Anthropic,
         ProviderId::OpenAI,
@@ -68,7 +77,13 @@ impl ProviderId {
         ProviderId::CopilotSub,
         ProviderId::GeminiSub,
         ProviderId::LmStudio,
+        ProviderId::Sarvam,
+        ProviderId::Custom,
     ];
+
+    /// OpenAI-compatible endpoints the person connects with an address (fixed for
+    /// Sarvam) and a key. Never guessed from a pasted key's prefix.
+    pub const ENDPOINTS: [ProviderId; 2] = [ProviderId::Sarvam, ProviderId::Custom];
 
     /// Providers connected with an API key.
     pub const KEYED: [ProviderId; 5] = [
@@ -93,6 +108,8 @@ impl ProviderId {
             ProviderId::CopilotSub => "copilot-sub",
             ProviderId::GeminiSub => "gemini-sub",
             ProviderId::LmStudio => "lmstudio",
+            ProviderId::Sarvam => "sarvam",
+            ProviderId::Custom => "custom",
         }
     }
 
@@ -115,10 +132,12 @@ impl ProviderId {
             ProviderId::Grok => "xAI",
             ProviderId::Ollama => "Ollama",
             ProviderId::LmStudio => "LM Studio",
-            sub => sub
-                .subscription()
-                .map(SubscriptionService::label)
-                .unwrap_or("Subscription"),
+            ProviderId::ClaudeSub => SubscriptionService::Claude.label(),
+            ProviderId::ChatGptSub => SubscriptionService::ChatGpt.label(),
+            ProviderId::CopilotSub => SubscriptionService::Copilot.label(),
+            ProviderId::GeminiSub => SubscriptionService::Gemini.label(),
+            ProviderId::Sarvam => "Sarvam",
+            ProviderId::Custom => "OpenAI-compatible",
         }
     }
 
@@ -129,7 +148,12 @@ impl ProviderId {
             | ProviderId::ChatGptSub
             | ProviderId::CopilotSub
             | ProviderId::GeminiSub => ProviderKind::Subscription,
-            _ => ProviderKind::ApiKey,
+            ProviderId::OpenRouter
+            | ProviderId::Anthropic
+            | ProviderId::OpenAI
+            | ProviderId::Google
+            | ProviderId::Grok => ProviderKind::ApiKey,
+            ProviderId::Sarvam | ProviderId::Custom => ProviderKind::Endpoint,
         }
     }
 
@@ -140,7 +164,15 @@ impl ProviderId {
             ProviderId::ChatGptSub => Some(SubscriptionService::ChatGpt),
             ProviderId::CopilotSub => Some(SubscriptionService::Copilot),
             ProviderId::GeminiSub => Some(SubscriptionService::Gemini),
-            _ => None,
+            ProviderId::OpenRouter
+            | ProviderId::Anthropic
+            | ProviderId::OpenAI
+            | ProviderId::Google
+            | ProviderId::Grok
+            | ProviderId::Ollama
+            | ProviderId::LmStudio
+            | ProviderId::Sarvam
+            | ProviderId::Custom => None,
         }
     }
 
@@ -153,8 +185,10 @@ impl ProviderId {
         }
     }
 
-    pub fn api_provider(self) -> ApiProvider {
-        match self {
+    /// The in-process client's provider. `None` for an endpoint: its address is
+    /// in the settings, so `harness::endpoint::Endpoint::api_provider` builds it.
+    pub fn api_provider(self) -> Option<ApiProvider> {
+        Some(match self {
             ProviderId::OpenRouter => ApiProvider::OpenRouter,
             ProviderId::Anthropic => ApiProvider::Anthropic,
             ProviderId::OpenAI => ApiProvider::OpenAI,
@@ -162,10 +196,12 @@ impl ProviderId {
             ProviderId::Grok => ApiProvider::Grok,
             ProviderId::Ollama => ApiProvider::Ollama,
             ProviderId::LmStudio => ApiProvider::LmStudio,
-            sub => {
-                ApiProvider::Subscription(sub.subscription().unwrap_or(SubscriptionService::Claude))
-            }
-        }
+            ProviderId::ClaudeSub => ApiProvider::Subscription(SubscriptionService::Claude),
+            ProviderId::ChatGptSub => ApiProvider::Subscription(SubscriptionService::ChatGpt),
+            ProviderId::CopilotSub => ApiProvider::Subscription(SubscriptionService::Copilot),
+            ProviderId::GeminiSub => ApiProvider::Subscription(SubscriptionService::Gemini),
+            ProviderId::Sarvam | ProviderId::Custom => return None,
+        })
     }
 
     pub fn from_api(provider: &ApiProvider) -> Option<Self> {
@@ -178,7 +214,13 @@ impl ProviderId {
             ApiProvider::Ollama => Some(ProviderId::Ollama),
             ApiProvider::LmStudio => Some(ProviderId::LmStudio),
             ApiProvider::Subscription(service) => Some(Self::from_subscription(*service)),
-            _ => None,
+            ApiProvider::Sarvam => Some(ProviderId::Sarvam),
+            ApiProvider::Custom { .. } => Some(ProviderId::Custom),
+            ApiProvider::Together
+            | ApiProvider::Perplexity
+            | ApiProvider::Replicate
+            | ApiProvider::Baseten
+            | ApiProvider::HuggingFace { .. } => None,
         }
     }
 
@@ -193,10 +235,12 @@ impl ProviderId {
             ProviderId::Grok => "xai",
             ProviderId::Ollama => "ollama",
             ProviderId::LmStudio => "lm-studio",
-            sub => sub
-                .subscription()
-                .map(SubscriptionService::omp_provider)
-                .unwrap_or("anthropic"),
+            ProviderId::ClaudeSub => SubscriptionService::Claude.omp_provider(),
+            ProviderId::ChatGptSub => SubscriptionService::ChatGpt.omp_provider(),
+            ProviderId::CopilotSub => SubscriptionService::Copilot.omp_provider(),
+            ProviderId::GeminiSub => SubscriptionService::Gemini.omp_provider(),
+            ProviderId::Sarvam => super::endpoint::SARVAM_OMP_PROVIDER,
+            ProviderId::Custom => super::endpoint::CUSTOM_OMP_PROVIDER,
         }
     }
 
@@ -205,9 +249,17 @@ impl ProviderId {
         self.kind() == ProviderKind::Local
     }
 
-    /// Needs an API key.
+    /// Connected by pasting an API key (an endpoint's key is given with its address,
+    /// see `harness::endpoint::Endpoint::key_required`).
     pub fn needs_key(self) -> bool {
         self.kind() == ProviderKind::ApiKey
+    }
+
+    /// Calls may cost money per token: an API key or an endpoint (Sarvam bills per
+    /// token; a server of the person's own is counted the same, to be safe). A free
+    /// model never falls back to one unless paid backups are allowed.
+    pub fn bills_per_token(self) -> bool {
+        matches!(self.kind(), ProviderKind::ApiKey | ProviderKind::Endpoint)
     }
 
     /// Can answer through the agent. Ollama models do not work through
@@ -511,6 +563,8 @@ pub struct CatalogInputs<'a> {
     pub connected: &'a [ProviderId],
     /// Models loaded in LM Studio, when it answered.
     pub lmstudio: &'a [String],
+    /// The connected endpoints (Sarvam, the person's own server), from the settings.
+    pub endpoints: &'a [super::endpoint::Endpoint],
     /// Local-only mode: only models on this device.
     pub local_only: bool,
 }
@@ -538,6 +592,31 @@ pub fn build_catalog(inputs: &CatalogInputs<'_>) -> Vec<CatalogModel> {
                 tools: ToolSupport::Unknown,
                 tier: ModelTier::Local,
                 privacy: PrivacyNote::OnDevice,
+                stealth: false,
+                image_input: None,
+            });
+        }
+    }
+    for endpoint in inputs.endpoints {
+        let on_device = endpoint.is_on_device();
+        if !inputs.connected.contains(&endpoint.provider) || (inputs.local_only && !on_device) {
+            continue;
+        }
+        for model in endpoint.catalog_models() {
+            out.push(CatalogModel {
+                provider: endpoint.provider,
+                id: model.id.clone(),
+                name: model.id.clone(),
+                context_length: model.context,
+                prompt_per_million: None,
+                completion_per_million: None,
+                tools: ToolSupport::Unknown,
+                tier: ModelTier::Paid,
+                privacy: if on_device {
+                    PrivacyNote::OnDevice
+                } else {
+                    PrivacyNote::ProviderTerms
+                },
                 stealth: false,
                 image_input: None,
             });
@@ -614,7 +693,7 @@ impl FallbackContext<'_> {
         candidate != self.current
             && candidate.provider.works_with_agent()
             && self.connected.contains(&candidate.provider)
-            && (!self.local_only || candidate.provider.is_local())
+            && (!self.local_only || self.on_device(candidate))
             && (self.allow_stealth || !candidate.is_stealth())
             && is_valid_model_id(&candidate.model)
     }
@@ -623,6 +702,15 @@ impl FallbackContext<'_> {
         self.catalog
             .iter()
             .find(|m| m.provider == candidate.provider && m.id == candidate.model)
+    }
+
+    /// Prompts to `candidate` stay on this computer: a local provider, or a model the
+    /// catalog lists as on-device (the person's own server at a loopback address).
+    fn on_device(&self, candidate: &ModelRef) -> bool {
+        candidate.provider.is_local()
+            || self
+                .in_catalog(candidate)
+                .is_some_and(|m| m.privacy == PrivacyNote::OnDevice)
     }
 }
 
@@ -792,6 +880,7 @@ mod tests {
             openrouter: Some(&list),
             connected: &connected,
             lmstudio: &["qwen3-8b".to_string()],
+            endpoints: &[],
             local_only: false,
         });
         assert!(catalog
@@ -838,6 +927,7 @@ mod tests {
             openrouter: None,
             connected: &[ProviderId::LmStudio, ProviderId::Anthropic],
             lmstudio: &["qwen3-8b".to_string(), "--bad".to_string()],
+            endpoints: &[],
             local_only: false,
         });
         let local: Vec<&CatalogModel> = with_lm
@@ -854,6 +944,7 @@ mod tests {
             openrouter: Some(&list),
             connected: &[ProviderId::LmStudio, ProviderId::OpenRouter],
             lmstudio: &["qwen3-8b".to_string()],
+            endpoints: &[],
             local_only: true,
         });
         assert_eq!(local_only.len(), 1);
@@ -866,6 +957,7 @@ mod tests {
             openrouter: Some(&list),
             connected,
             lmstudio: &[],
+            endpoints: &[],
             local_only: false,
         })
     }
@@ -1008,6 +1100,7 @@ mod tests {
             openrouter: None,
             connected: &connected,
             lmstudio: &models,
+            endpoints: &[],
             local_only: true,
         });
         let cloud = ModelRef::new(ProviderId::OpenAI, "gpt-5-mini");
@@ -1106,11 +1199,63 @@ two-lines"
             let json = serde_json::to_value(p).unwrap();
             assert_eq!(json, serde_json::json!(p.as_str()));
             assert_eq!(ProviderId::parse(p.as_str()), Some(p));
-            assert_eq!(ProviderId::from_api(&p.api_provider()), Some(p));
+            if let Some(api) = p.api_provider() {
+                assert_eq!(ProviderId::from_api(&api), Some(p));
+            }
         }
         assert!(ProviderId::ClaudeSub.subscription().is_some());
         assert!(!ProviderId::ClaudeSub.needs_key());
         assert!(ProviderId::LmStudio.is_local());
         assert!(!ProviderId::Ollama.works_with_agent());
+    }
+
+    /// Every provider maps to the in-process client and back, and to the same runtime
+    /// id its agent session uses: no provider falls into a catch-all arm (a new one
+    /// once answered as a Claude sign-in).
+    #[test]
+    fn every_provider_maps_to_itself_and_its_runtime_id() {
+        use crate::llm::LLMMode;
+        for p in ProviderId::ALL {
+            let api = match p.api_provider() {
+                Some(api) => api,
+                None => {
+                    assert_eq!(p.kind(), ProviderKind::Endpoint, "{p:?}");
+                    match p {
+                        ProviderId::Sarvam => ApiProvider::Sarvam,
+                        _ => ApiProvider::Custom {
+                            endpoint: "https://llm.example.com/v1/chat/completions".into(),
+                        },
+                    }
+                }
+            };
+            assert_eq!(ProviderId::from_api(&api), Some(p), "{p:?}");
+            let mode = LLMMode::External {
+                provider: api,
+                api_key: "test-key".into(),
+                model: "some-model".into(),
+            };
+            let selected = super::super::model::select_model(&mode, |_| None)
+                .unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            assert_eq!(
+                selected.model_arg,
+                format!("{}/some-model", p.api_provider_omp_id()),
+                "{p:?}"
+            );
+            assert_ne!(p.label(), "Subscription", "{p:?}");
+        }
+        for p in ProviderId::ENDPOINTS {
+            assert!(
+                !p.needs_key() && !p.is_local() && p.bills_per_token(),
+                "{p:?}"
+            );
+            assert!(
+                !ProviderId::KEYED.contains(&p),
+                "never guessed from a key prefix"
+            );
+        }
+        assert_eq!(ProviderId::Sarvam.api_provider_omp_id(), "shodh-sarvam");
+        assert_eq!(ProviderId::Custom.api_provider_omp_id(), "shodh-custom");
+        assert_eq!(ProviderId::parse("sarvam"), Some(ProviderId::Sarvam));
+        assert_eq!(ProviderId::parse("custom"), Some(ProviderId::Custom));
     }
 }

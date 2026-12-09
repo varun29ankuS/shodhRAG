@@ -14,6 +14,7 @@ pub mod code_mode;
 pub mod code_skills;
 pub mod command_output;
 pub mod compress;
+pub mod endpoint;
 pub mod error;
 pub mod events;
 pub mod grounding;

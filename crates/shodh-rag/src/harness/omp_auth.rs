@@ -321,6 +321,7 @@ pub fn accounts_env(
         env: Vec::new(),
         warning: None,
         uses_accounts: true,
+        config_digest: None,
     };
     child_env(layout, &accounts, parent)
 }

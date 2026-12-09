@@ -322,6 +322,13 @@ impl AppModel {
                 };
                 let key = match provider {
                     ApiProvider::Ollama => "ollama".to_string(),
+                    // The person's own server may need no key: the call then carries
+                    // none, and a server that does need one refuses it plainly.
+                    ApiProvider::Custom { .. } => {
+                        crate::agent_session_commands::resolve_key(&llm, &mode)
+                            .await
+                            .unwrap_or_default()
+                    }
                     _ => crate::agent_session_commands::resolve_key(&llm, &mode)
                         .await
                         .ok_or_else(|| {

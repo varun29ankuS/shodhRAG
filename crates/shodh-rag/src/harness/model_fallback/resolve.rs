@@ -221,7 +221,7 @@ impl ResolveInputs<'_> {
             context_length: listed.and_then(|m| m.context_length),
             privacy: self.privacy_of(model),
             free,
-            paid: model.provider.needs_key() && !free,
+            paid: model.provider.bills_per_token() && !free,
             health: health.health(model, now_ms),
             availability: (model.provider == ProviderId::OpenRouter)
                 .then(|| availability.get(&model.model, now_ms))
@@ -261,7 +261,7 @@ impl ResolveInputs<'_> {
         caller_ok
             && is_valid_model_id(&model.model)
             && self.connected.contains(&model.provider)
-            && (!self.local_only || model.provider.is_local())
+            && (!self.local_only || self.privacy_of(model) == PrivacyNote::OnDevice)
             && self.stealth_ok(model)
     }
 

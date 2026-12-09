@@ -172,6 +172,8 @@ test('the model a run used, from the runtime name', () => {
   assert.deepEqual(modelRefFromRun('openrouter/anthropic/claude-haiku-4.5'), { provider: 'openrouter', model: 'anthropic/claude-haiku-4.5' });
   assert.deepEqual(modelRefFromRun('xai/grok-4'), { provider: 'grok', model: 'grok-4' });
   assert.deepEqual(modelRefFromRun('ollama/qwen3:4b'), { provider: 'ollama', model: 'qwen3:4b' });
+  assert.deepEqual(modelRefFromRun('shodh-sarvam/sarvam-105b'), { provider: 'sarvam', model: 'sarvam-105b' });
+  assert.deepEqual(modelRefFromRun('shodh-custom/Qwen/Qwen3-8B'), { provider: 'custom', model: 'Qwen/Qwen3-8B' });
   assert.equal(modelRefFromRun('acme/x'), null);
   assert.equal(modelRefFromRun('openrouter/'), null);
   assert.equal(modelRefFromRun(null), null);

@@ -367,6 +367,18 @@ mod tests {
                 assert!(!table.providers.contains_key(&p), "Ollama is not offered");
                 continue;
             }
+            // An endpoint's models are the ones its server lists: never curated picks.
+            if ProviderId::ENDPOINTS.contains(&p) {
+                assert!(
+                    !table.providers.contains_key(&p),
+                    "{p:?} has no curated row"
+                );
+                assert!(
+                    !table.order.contains(&p),
+                    "{p:?} is never an automatic pick"
+                );
+                continue;
+            }
             assert!(table.order.contains(&p), "{p:?} has a fallback position");
             assert!(table.providers.contains_key(&p), "{p:?} has a row");
             if !p.is_local() {

@@ -430,6 +430,14 @@ jobs:
       - name: Long system prompt against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_system_prompt_longer_than_a_command_line_reaches_omp_whole
 
+      # Against the real agent runtime: an OpenAI-compatible endpoint (Sarvam, a
+      # server of the person's own) written to omp's models.yml as the app writes
+      # it answers through chat completions with the key from the environment and
+      # the output cap in max_tokens. omp ignores a models.yml it rejects without
+      # an error, so only this run catches a config it does not take.
+      - name: OpenAI-compatible endpoint against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

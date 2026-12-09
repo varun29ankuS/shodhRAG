@@ -111,6 +111,10 @@ impl SimpleExternalProvider {
             ApiProvider::HuggingFace { model_id } => {
                 format!("https://api-inference.huggingface.co/models/{}", model_id)
             }
+            ApiProvider::Sarvam => format!(
+                "{}/chat/completions",
+                crate::harness::endpoint::SARVAM_BASE_URL
+            ),
             ApiProvider::Custom { endpoint } => endpoint.clone(),
         }
     }
@@ -130,7 +134,8 @@ impl SimpleExternalProvider {
             ApiProvider::LmStudio => "LM Studio",
             ApiProvider::Subscription(service) => service.label(),
             ApiProvider::HuggingFace { .. } => "HuggingFace",
-            ApiProvider::Custom { .. } => "Custom",
+            ApiProvider::Sarvam => "Sarvam",
+            ApiProvider::Custom { .. } => "OpenAI-compatible",
         }
     }
 
@@ -160,6 +165,21 @@ impl SimpleExternalProvider {
             request["reasoning"] = reasoning;
         }
         request
+    }
+
+    /// `Authorization: Bearer <key>`, or no header when there is no key (a server of
+    /// the person's own that needs none: an empty bearer would be refused).
+    fn auth_headers(&self) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        let key = self.api_key.trim();
+        if !key.is_empty() {
+            if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            {
+                value.set_sensitive(true);
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+            }
+        }
+        headers
     }
 
     /// Who this call goes to, for its failures (which never carry the key).
@@ -249,6 +269,7 @@ impl SimpleExternalProvider {
             | ApiProvider::Baseten
             | ApiProvider::Ollama
             | ApiProvider::LmStudio
+            | ApiProvider::Sarvam
             | ApiProvider::Custom { .. } => self.openai_compatible_complete(prompt, config).await,
             ApiProvider::Anthropic => self.anthropic_complete(prompt, config).await,
             ApiProvider::Google => self.google_complete(prompt, config).await,
@@ -343,7 +364,8 @@ impl LLMProvider for SimpleExternalProvider {
             | ApiProvider::Perplexity
             | ApiProvider::Baseten
             | ApiProvider::Ollama
-            | ApiProvider::LmStudio => self.openai_compatible_generate(prompt, config).await,
+            | ApiProvider::LmStudio
+            | ApiProvider::Sarvam => self.openai_compatible_generate(prompt, config).await,
             ApiProvider::Subscription(service) => Err(subscription_only(*service)),
             ApiProvider::Anthropic => self.anthropic_generate(prompt, config).await,
             ApiProvider::Google => self.google_generate(prompt, config).await,
@@ -371,6 +393,7 @@ impl LLMProvider for SimpleExternalProvider {
             | ApiProvider::Baseten
             | ApiProvider::Ollama
             | ApiProvider::LmStudio
+            | ApiProvider::Sarvam
             | ApiProvider::Custom { .. } => self.openai_stream(prompt, config).await,
             ApiProvider::Subscription(service) => Err(subscription_only(*service)),
             _ => {
@@ -421,7 +444,10 @@ impl LLMProvider for SimpleExternalProvider {
                 ApiProvider::Ollama | ApiProvider::LmStudio => 32768,
                 ApiProvider::Subscription(_) => 200000,
                 ApiProvider::HuggingFace { .. } => 4096,
-                ApiProvider::Custom { .. } => 4096,
+                // Sarvam's chat models have a 128K window; a server of the person's own
+                // is not known here, so the smaller common window is assumed.
+                ApiProvider::Sarvam => 131072,
+                ApiProvider::Custom { .. } => 32768,
             },
             supports_streaming: true,
             supports_functions: matches!(
@@ -435,6 +461,7 @@ impl LLMProvider for SimpleExternalProvider {
                     | ApiProvider::Perplexity
                     | ApiProvider::Ollama
                     | ApiProvider::LmStudio
+                    | ApiProvider::Sarvam
                     | ApiProvider::Custom { .. }
             ),
             is_local: matches!(self.provider, ApiProvider::Ollama | ApiProvider::LmStudio),
@@ -498,7 +525,7 @@ impl SimpleExternalProvider {
             .send_stream(
                 self.client
                     .post(self.get_endpoint())
-                    .header("Authorization", format!("Bearer {}", self.api_key))
+                    .headers(self.auth_headers())
                     .json(&request),
             )
             .await?;
@@ -548,7 +575,7 @@ impl SimpleExternalProvider {
             .send_checked(
                 self.client
                     .post(&endpoint)
-                    .header("Authorization", format!("Bearer {}", self.api_key))
+                    .headers(self.auth_headers())
                     .json(&request),
             )
             .await?;
@@ -665,7 +692,7 @@ impl SimpleExternalProvider {
             .send_checked(
                 self.client
                     .post(self.get_endpoint())
-                    .header("Authorization", format!("Bearer {}", self.api_key))
+                    .headers(self.auth_headers())
                     .json(&request),
             )
             .await?;
@@ -763,7 +790,7 @@ impl SimpleExternalProvider {
             .send_checked(
                 self.client
                     .post(&endpoint)
-                    .header("Authorization", format!("Bearer {}", self.api_key))
+                    .headers(self.auth_headers())
                     .json(&request),
             )
             .await?;
@@ -822,7 +849,7 @@ impl SimpleExternalProvider {
             .send_stream(
                 self.client
                     .post(self.get_endpoint())
-                    .header("Authorization", format!("Bearer {}", self.api_key))
+                    .headers(self.auth_headers())
                     .json(&request),
             )
             .await?;
@@ -1311,5 +1338,95 @@ mod tests {
         }))
         .unwrap();
         assert!(!google_completion(&gemini).unwrap().truncated);
+    }
+
+    #[test]
+    fn sarvam_answers_at_its_chat_completions_address() {
+        let sarvam =
+            SimpleExternalProvider::new(ApiProvider::Sarvam, "k".to_string(), "m".to_string())
+                .unwrap();
+        assert_eq!(
+            sarvam.get_endpoint(),
+            "https://api.sarvam.ai/v2/chat/completions"
+        );
+        assert_eq!(sarvam.provider_name(), "Sarvam");
+        assert!(!sarvam.info().is_local);
+    }
+
+    /// A server of the person's own may need no key: it then gets no `Authorization`
+    /// header at all (an empty bearer is refused by some servers), and with a key it
+    /// gets the bearer. Both requests carry the output cap.
+    #[tokio::test]
+    async fn a_server_without_a_key_gets_no_authorization_header() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut read = 0;
+                loop {
+                    let n = socket.read(&mut buf[read..]).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    read += n;
+                    let text = String::from_utf8_lossy(&buf[..read]).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if read >= end + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                requests.push(String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase());
+                let body = r#"{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+            requests
+        });
+        let endpoint = format!("http://{addr}/v1/chat/completions");
+        let config = GenerationConfig::from(&crate::llm::LLMConfig::default());
+        for key in ["", "sk-own-server"] {
+            let client = SimpleExternalProvider::new(
+                ApiProvider::Custom {
+                    endpoint: endpoint.clone(),
+                },
+                key.to_string(),
+                "m".to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                client.generate_bounded("p", &config).await.unwrap().text,
+                "hi"
+            );
+        }
+        let requests = seen.await.unwrap();
+        assert!(
+            requests[0].starts_with("post /v1/chat/completions"),
+            "{}",
+            requests[0]
+        );
+        assert!(!requests[0].contains("authorization:"), "{}", requests[0]);
+        assert!(
+            requests[1].contains("authorization: bearer sk-own-server"),
+            "{}",
+            requests[1]
+        );
+        assert!(requests.iter().all(|r| r.contains("\"max_tokens\"")));
     }
 }

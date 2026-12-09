@@ -65,6 +65,10 @@ pub struct OmpModel {
     /// Signed-in subscription: the session reads the account token from the
     /// runtime's accounts directory (never from the environment).
     pub uses_accounts: bool,
+    /// An endpoint's runtime config (its block of `models.yml`) as a digest: a
+    /// session started with another address or model list is not reused. `None`
+    /// for every other provider.
+    pub config_digest: Option<u64>,
 }
 
 /// Opt-in for OpenRouter stealth models (`1` allows them).
@@ -96,6 +100,10 @@ enum ProviderAuth {
     LmStudioUrl,
     /// A signed-in subscription: the runtime holds the token.
     Account,
+    /// An OpenAI-compatible endpoint: its key in this environment variable, which
+    /// the runtime's `models.yml` names (`optional`: a server of the person's own
+    /// may need none, and is then written `auth: none`).
+    Endpoint { var: &'static str, optional: bool },
 }
 
 struct ProviderMapping {
@@ -146,7 +154,29 @@ fn mapping(provider: &ApiProvider) -> Result<ProviderMapping, HarnessError> {
             label: service.label(),
             auth: ProviderAuth::Account,
         },
-        other => return Err(HarnessError::UnsupportedProvider(provider_name(other))),
+        ApiProvider::Sarvam => ProviderMapping {
+            omp_provider: super::endpoint::SARVAM_OMP_PROVIDER,
+            label: "Sarvam",
+            auth: ProviderAuth::Endpoint {
+                var: super::endpoint::SARVAM_KEY_VAR,
+                optional: false,
+            },
+        },
+        ApiProvider::Custom { .. } => ProviderMapping {
+            omp_provider: super::endpoint::CUSTOM_OMP_PROVIDER,
+            label: "OpenAI-compatible",
+            auth: ProviderAuth::Endpoint {
+                var: super::endpoint::CUSTOM_KEY_VAR,
+                optional: true,
+            },
+        },
+        other @ (ApiProvider::Together
+        | ApiProvider::Perplexity
+        | ApiProvider::Replicate
+        | ApiProvider::Baseten
+        | ApiProvider::HuggingFace { .. }) => {
+            return Err(HarnessError::UnsupportedProvider(provider_name(other)))
+        }
     };
     Ok(m)
 }
@@ -166,7 +196,8 @@ fn provider_name(provider: &ApiProvider) -> String {
         ApiProvider::LmStudio => "LM Studio".into(),
         ApiProvider::Subscription(service) => service.label().into(),
         ApiProvider::HuggingFace { .. } => "Hugging Face".into(),
-        ApiProvider::Custom { .. } => "custom endpoint".into(),
+        ApiProvider::Sarvam => "Sarvam".into(),
+        ApiProvider::Custom { .. } => "OpenAI-compatible".into(),
     }
 }
 
@@ -291,6 +322,21 @@ pub fn select_model_with(
             }
             (false, true)
         }
+        ProviderAuth::Endpoint { var, optional } => {
+            let key = Some(api_key.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .or_else(|| fallback_key(provider).map(|k| k.trim().to_string()))
+                .filter(|k| !k.is_empty());
+            match key {
+                Some(key) => env.push((var.to_string(), EnvValue::Secret(Secret::new(key)))),
+                None if optional => {}
+                // omp sends an unset variable's own name as the key: never start without it.
+                None => return Err(HarnessError::MissingApiKey(mapping.label)),
+            }
+            // Whether the person's own server is on this computer depends on its
+            // address, which the app knows: it sets this for the session.
+            (false, false)
+        }
     };
 
     Ok(OmpModel {
@@ -300,6 +346,7 @@ pub fn select_model_with(
         env,
         warning,
         uses_accounts,
+        config_digest: None,
     })
 }
 
@@ -473,6 +520,42 @@ mod tests {
         )
         .unwrap();
         assert_eq!(normal.warning, None);
+    }
+
+    #[test]
+    fn endpoints_pass_their_key_in_their_own_variable() {
+        let sarvam = select_model(
+            &external(ApiProvider::Sarvam, "sk-sarvam", "sarvam-105b"),
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(sarvam.model_arg, "shodh-sarvam/sarvam-105b");
+        assert_eq!(sarvam.env.len(), 1);
+        assert_eq!(sarvam.env[0].0, "SHODH_SARVAM_API_KEY");
+        assert!(matches!(sarvam.env[0].1, EnvValue::Secret(_)));
+        assert!(!format!("{:?}", sarvam.env).contains("sk-sarvam"));
+        assert!(!sarvam.is_local && !sarvam.uses_accounts);
+        // Sarvam never starts without its key (omp would send the variable's name).
+        assert!(matches!(
+            select_model(&external(ApiProvider::Sarvam, " ", "sarvam-105b"), |_| None),
+            Err(HarnessError::MissingApiKey("Sarvam"))
+        ));
+        let custom = ApiProvider::Custom {
+            endpoint: "http://10.0.0.5:8000/v1/chat/completions".into(),
+        };
+        let keyless =
+            select_model(&external(custom.clone(), "", "Qwen/Qwen3-8B"), |_| None).unwrap();
+        assert_eq!(keyless.model_arg, "shodh-custom/Qwen/Qwen3-8B");
+        assert!(
+            keyless.env.is_empty(),
+            "a server without a key gets no variable"
+        );
+        let keyed = select_model(&external(custom, "", "Qwen/Qwen3-8B"), |_| {
+            Some("own-key".into())
+        })
+        .unwrap();
+        assert_eq!(keyed.env[0].0, "SHODH_CUSTOM_API_KEY");
+        assert_eq!(keyed.env[0].1.as_str(), "own-key");
     }
 
     #[test]

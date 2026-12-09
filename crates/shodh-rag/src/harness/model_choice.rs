@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::endpoint::Endpoint;
 use super::model_catalog::{CatalogError, ModelRef, ProviderId};
 use super::model_picks::Pick;
 
@@ -56,6 +57,9 @@ pub struct ModelPrefs {
     /// Provider keys found in the environment were copied into the OS
     /// credential store (once, at the first start that found them).
     pub env_keys_migrated: bool,
+    /// Connected OpenAI-compatible endpoints (Sarvam, the person's own server):
+    /// address, name and models only; their keys stay in the OS credential store.
+    pub endpoints: Vec<Endpoint>,
 }
 
 /// A provider's base URL override.
@@ -87,6 +91,8 @@ pub fn base_url_var(provider: ProviderId) -> Option<&'static str> {
         | ProviderId::ChatGptSub
         | ProviderId::CopilotSub
         | ProviderId::GeminiSub => None,
+        // An endpoint's address is its own setting (`ModelPrefs::endpoints`).
+        ProviderId::Sarvam | ProviderId::Custom => None,
     }
 }
 
@@ -104,19 +110,26 @@ pub enum BaseUrlError {
     NotSupported(&'static str),
     #[error("Enter a full address such as https://gateway.example.com/v1.")]
     Invalid,
-    #[error("Use https for an address that is not on this computer, so the API key is not sent unencrypted.")]
+    #[error("Use https for an address outside this computer and your private network, so the API key is not sent unencrypted.")]
     Insecure,
+    #[error("Plain http works only with an IP address. Use the IP address, or https.")]
+    HttpNeedsIp,
 }
 
-/// Check a base URL: http(s) without credentials, https unless it is on
-/// this computer. Returns it trimmed, without a trailing slash.
+/// Check a base URL (see [`check_url`]) for a provider whose address can be
+/// changed. Returns it trimmed, without a trailing slash.
 pub fn check_base_url(provider: ProviderId, url: &str) -> Result<String, BaseUrlError> {
     base_url_var(provider).ok_or(BaseUrlError::NotSupported(provider.label()))?;
     check_url(url)
 }
 
-/// The address rules of [`check_base_url`], whatever the provider.
-fn check_url(url: &str) -> Result<String, BaseUrlError> {
+/// The one address rule of every base URL and endpoint: http(s) without
+/// credentials, query or fragment, at most 300 characters; plain http only to
+/// `localhost` or a numeric address on this computer or a private network
+/// ([`plain_http_ip_allowed`]). A host name always needs https: what it resolves
+/// to is not known here, and may change. Returns the address trimmed, without a
+/// trailing slash.
+pub fn check_url(url: &str) -> Result<String, BaseUrlError> {
     let url = url.trim().trim_end_matches('/');
     let parsed = url::Url::parse(url).map_err(|_| BaseUrlError::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https")
@@ -129,10 +142,40 @@ fn check_url(url: &str) -> Result<String, BaseUrlError> {
     {
         return Err(BaseUrlError::Invalid);
     }
-    if parsed.scheme() == "http" && !super::catalog_fetch::is_loopback_url(url) {
-        return Err(BaseUrlError::Insecure);
+    if parsed.scheme() == "http" {
+        match parsed.host() {
+            Some(url::Host::Domain(name)) if name.eq_ignore_ascii_case("localhost") => {}
+            Some(url::Host::Domain(_)) => return Err(BaseUrlError::HttpNeedsIp),
+            Some(url::Host::Ipv4(ip)) if plain_http_ip_allowed(ip.into()) => {}
+            Some(url::Host::Ipv6(ip)) if plain_http_ip_allowed(ip.into()) => {}
+            _ => return Err(BaseUrlError::Insecure),
+        }
     }
     Ok(url.to_string())
+}
+
+/// Whether plain http may go to `ip`: this computer (127.0.0.0/8, ::1) or a
+/// private network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, IPv6 unique
+/// local fc00::/7, and those IPv4 ranges written as IPv4-mapped IPv6).
+/// Link-local and every public address need https.
+pub fn plain_http_ip_allowed(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let v4 = |ip: std::net::Ipv4Addr| ip.is_loopback() || ip.is_private();
+    match ip {
+        IpAddr::V4(ip) => v4(ip),
+        IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || ip.to_ipv4_mapped().is_some_and(v4)
+        }
+    }
+}
+
+/// Whether requests to `url` are encrypted (https). An address that passed
+/// [`check_url`] and is not is plain http on this computer or a private network,
+/// which the app shows as "Not encrypted".
+pub fn is_encrypted(url: &str) -> bool {
+    url::Url::parse(url.trim()).is_ok_and(|u| u.scheme() == "https")
 }
 
 /// Why a stored list entry is dropped while reading settings.
@@ -188,7 +231,43 @@ impl ModelPrefs {
             }
         }
         self.base_urls = urls;
+        let mut endpoints: Vec<Endpoint> = Vec::new();
+        for endpoint in self.endpoints {
+            if endpoints.iter().any(|e| e.provider == endpoint.provider) {
+                continue;
+            }
+            if let Some(endpoint) = endpoint.sanitized() {
+                endpoints.push(endpoint);
+            }
+        }
+        self.endpoints = endpoints;
         self
+    }
+
+    /// The connected endpoint of `provider` (Sarvam or the person's own server).
+    pub fn endpoint(&self, provider: ProviderId) -> Option<&Endpoint> {
+        self.endpoints.iter().find(|e| e.provider == provider)
+    }
+
+    /// Save `endpoint`, replacing the one of its provider.
+    pub fn set_endpoint(&mut self, endpoint: Endpoint) {
+        self.endpoints.retain(|e| e.provider != endpoint.provider);
+        self.endpoints.push(endpoint);
+    }
+
+    /// Forget the endpoint of `provider`. Returns whether there was one.
+    pub fn remove_endpoint(&mut self, provider: ProviderId) -> bool {
+        let before = self.endpoints.len();
+        self.endpoints.retain(|e| e.provider != provider);
+        self.endpoints.len() != before
+    }
+
+    /// Whether prompts to `provider` stay on this computer: a local provider
+    /// (LM Studio, Ollama) or the person's own server at a loopback address. The
+    /// one locality rule of Local-only mode, the catalog's privacy note and the
+    /// agent session.
+    pub fn is_on_device(&self, provider: ProviderId) -> bool {
+        provider.is_local() || self.endpoint(provider).is_some_and(Endpoint::is_on_device)
     }
 
     /// The base URL override of `provider`, if any (never one of a provider
@@ -376,7 +455,7 @@ pub fn check_selection(
     session_override: bool,
 ) -> Result<(ModelRef, Selection), SelectionError> {
     let model = model.validated()?;
-    if ctx.local_only && !model.provider.is_local() {
+    if ctx.local_only && !ctx.prefs.is_on_device(model.provider) {
         return Err(SelectionError::LocalOnly(model.describe()));
     }
     if !model.provider.works_with_agent() {
@@ -578,6 +657,90 @@ mod tests {
         .is_ok());
     }
 
+    /// Local-only mode allows the person's own server only on this computer: never
+    /// Sarvam, never a server on the private network.
+    #[test]
+    fn local_only_allows_an_own_server_on_this_computer_only() {
+        use crate::harness::endpoint::{Endpoint, SARVAM_BASE_URL};
+        let mut prefs = ModelPrefs::default();
+        prefs.set_endpoint(Endpoint::new(
+            ProviderId::Sarvam,
+            SARVAM_BASE_URL.into(),
+            None,
+            true,
+        ));
+        prefs.set_endpoint(Endpoint::new(
+            ProviderId::Custom,
+            "http://127.0.0.1:8000/v1".into(),
+            None,
+            false,
+        ));
+        let connected = [ProviderId::Sarvam, ProviderId::Custom];
+        let local = SelectionContext {
+            local_only: true,
+            ..ctx(&prefs, &connected)
+        };
+        assert!(prefs.is_on_device(ProviderId::Custom));
+        assert!(!prefs.is_on_device(ProviderId::Sarvam));
+        assert_eq!(
+            check_selection(
+                ModelRef::new(ProviderId::Custom, "Qwen/Qwen3-8B"),
+                &local,
+                false,
+                false
+            )
+            .unwrap()
+            .1,
+            Selection::Saved
+        );
+        assert!(matches!(
+            check_selection(
+                ModelRef::new(ProviderId::Sarvam, "sarvam-105b"),
+                &local,
+                false,
+                false
+            ),
+            Err(SelectionError::LocalOnly(_))
+        ));
+        let mut lan = prefs.clone();
+        lan.set_endpoint(Endpoint::new(
+            ProviderId::Custom,
+            "http://192.168.1.20:8000/v1".into(),
+            None,
+            false,
+        ));
+        assert!(!lan.is_on_device(ProviderId::Custom));
+        assert!(matches!(
+            check_selection(
+                ModelRef::new(ProviderId::Custom, "Qwen/Qwen3-8B"),
+                &SelectionContext {
+                    local_only: true,
+                    ..ctx(&lan, &connected)
+                },
+                false,
+                false
+            ),
+            Err(SelectionError::LocalOnly(_))
+        ));
+        // Not connected (no key for Sarvam): said, not guessed.
+        assert_eq!(
+            check_selection(
+                ModelRef::new(ProviderId::Sarvam, "sarvam-105b"),
+                &ctx(&prefs, &[]),
+                false,
+                false
+            ),
+            Err(SelectionError::NotConnected("Sarvam"))
+        );
+        // Stored endpoints survive a round trip, one per provider.
+        let json = serde_json::to_value(&prefs).unwrap();
+        let again: ModelPrefs = serde_json::from_value(json).unwrap();
+        assert_eq!(again.clone().sanitized(), prefs.clone().sanitized());
+        assert!(prefs.remove_endpoint(ProviderId::Sarvam));
+        assert!(!prefs.remove_endpoint(ProviderId::Sarvam));
+        assert!(prefs.endpoint(ProviderId::Sarvam).is_none());
+    }
+
     #[test]
     fn stealth_models_need_an_in_app_confirmation_once() {
         let mut prefs = ModelPrefs::default();
@@ -705,11 +868,15 @@ mod tests {
                     url: "https://gateway.example.com/v1".into()
                 },
                 BaseUrl {
+                    provider: ProviderId::Anthropic,
+                    url: "http://10.0.0.5:8080".into()
+                },
+                BaseUrl {
                     provider: ProviderId::LmStudio,
                     url: "http://127.0.0.1:4321/v1".into()
                 },
             ],
-            "duplicates, plain http off this computer and unsupported providers are dropped (a retired address is kept for its notice)"
+            "duplicates and unsupported providers are dropped (a retired address is kept for its notice)"
         );
         assert_eq!(
             prefs.base_url(ProviderId::OpenAI),
@@ -738,6 +905,10 @@ mod tests {
         );
         assert_eq!(
             prefs.set_base_url(ProviderId::Anthropic, Some("http://gw.example.com")),
+            Err(BaseUrlError::HttpNeedsIp)
+        );
+        assert_eq!(
+            prefs.set_base_url(ProviderId::Anthropic, Some("http://203.0.113.7:8080")),
             Err(BaseUrlError::Insecure)
         );
         assert_eq!(
@@ -763,6 +934,46 @@ mod tests {
         assert_eq!(prefs.base_url(ProviderId::Anthropic), None);
         assert_eq!(base_url_var(ProviderId::Grok), Some("XAI_BASE_URL"));
         assert_eq!(base_url_var(ProviderId::ClaudeSub), None);
+    }
+
+    /// Plain http goes only to `localhost` or a numeric address on this computer or
+    /// a private network; a host name always needs https, and the error says how.
+    #[test]
+    fn plain_http_needs_a_private_ip_address() {
+        for ok in [
+            "http://localhost:8000/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8000/v1",
+            "http://10.1.2.3:8000/v1",
+            "http://172.16.0.9/v1",
+            "http://172.31.255.1:8000",
+            "http://192.168.1.20:8000/v1",
+            "http://[fd12:3456:789a::1]:8000/v1",
+            "http://[fc00::5]/v1",
+            "https://vllm.internal.example/v1",
+            "https://8.8.8.8/v1",
+        ] {
+            assert_eq!(check_url(ok).as_deref(), Ok(ok), "{ok}");
+        }
+        for (refused, why) in [
+            ("http://vllm.internal.example/v1", BaseUrlError::HttpNeedsIp),
+            ("http://gpu-box:8000/v1", BaseUrlError::HttpNeedsIp),
+            ("http://8.8.8.8/v1", BaseUrlError::Insecure),
+            ("http://172.32.0.1/v1", BaseUrlError::Insecure),
+            ("http://169.254.10.1/v1", BaseUrlError::Insecure),
+            ("http://[fe80::1]/v1", BaseUrlError::Insecure),
+            ("http://[2001:db8::1]/v1", BaseUrlError::Insecure),
+            ("http://0.0.0.0:8000/v1", BaseUrlError::Insecure),
+        ] {
+            assert_eq!(check_url(refused), Err(why.clone()), "{refused}");
+        }
+        assert!(BaseUrlError::HttpNeedsIp
+            .to_string()
+            .contains("Use the IP address, or https"));
+        assert!(is_encrypted("https://api.sarvam.ai/v2"));
+        assert!(!is_encrypted("http://192.168.1.20:8000/v1"));
+        assert!(plain_http_ip_allowed("::ffff:192.168.1.2".parse().unwrap()));
+        assert!(!plain_http_ip_allowed("::ffff:8.8.8.8".parse().unwrap()));
     }
 
     /// omp 18.4.10 never used an OpenAI or OpenRouter base URL: neither can be

@@ -48,7 +48,7 @@ use crate::audit_commands::AuditState;
 use crate::connect_commands::ConnectState;
 use crate::llm_commands::LLMState;
 use crate::model_picker_commands::{
-    connected_providers, data_dir, pick_context, provider_key, ModelPickerState,
+    api_provider_for, connected_providers, data_dir, key_for, pick_context, ModelPickerState,
 };
 
 /// The models' health and OpenRouter's live availability, for this app session.
@@ -110,7 +110,7 @@ impl PlanSource {
         let local_only = settings.policy.local_only;
         let llm = app.state::<LLMState>();
         let connect = app.state::<ConnectState>();
-        let connected = connected_providers(&llm, &connect);
+        let connected = connected_providers(&llm, &connect, &prefs);
         let cached = app
             .state::<ModelPickerState>()
             .cached_openrouter(&app.state::<AuditState>());
@@ -119,6 +119,7 @@ impl PlanSource {
             openrouter: cached.as_ref().map(|c| c.models.as_slice()),
             connected: &connected,
             lmstudio: &lmstudio.models,
+            endpoints: &prefs.endpoints,
             local_only,
         });
         let table = table();
@@ -251,7 +252,7 @@ impl Planner for AppPlanner {
                     context_length: None,
                     privacy: shodh_rag::harness::model_catalog::PrivacyNote::ProviderTerms,
                     free: self.requested.model.ends_with(":free"),
-                    paid: self.requested.provider.needs_key()
+                    paid: self.requested.provider.bills_per_token()
                         && !self.requested.model.ends_with(":free"),
                     health: state.health.health(&self.requested, now_ms()),
                     availability: None,
@@ -296,13 +297,14 @@ impl CandidateModel for AppCandidates {
         max_tokens: usize,
     ) -> Result<ModelReply, ProviderFailure> {
         let provider = candidate.model.provider;
-        // Re-checked per call: Local-only mode may have been turned on since.
-        let local_only = data_dir(&self.app)
+        // Re-checked per call: Local-only mode may have been turned on (or an
+        // endpoint changed) since. Settings that cannot be read count as Local-only.
+        let settings = data_dir(&self.app)
             .ok()
-            .and_then(|dir| SettingsStore::in_dir(&dir).load().ok())
-            .map(|s| s.policy.local_only)
-            .unwrap_or(true);
-        if local_only && !provider.is_local() {
+            .and_then(|dir| SettingsStore::in_dir(&dir).load().ok());
+        let local_only = settings.as_ref().is_none_or(|s| s.policy.local_only);
+        let prefs = settings.map(|s| s.models.sanitized()).unwrap_or_default();
+        if local_only && !prefs.is_on_device(provider) {
             return Err(failure_of(
                 candidate,
                 ProviderErrorKind::InvalidRequest,
@@ -310,28 +312,28 @@ impl CandidateModel for AppCandidates {
             ));
         }
         let llm = self.app.state::<LLMState>();
-        let key = if provider.needs_key() {
-            provider_key(&llm, provider).ok_or_else(|| {
-                failure_of(
-                    candidate,
-                    ProviderErrorKind::Auth,
-                    &format!("{} has no API key", provider.label()),
-                )
-            })?
-        } else {
-            match provider {
+        let key = match key_for(&llm, &prefs, provider) {
+            Ok(Some(key)) => key,
+            Ok(None) => match provider {
                 ProviderId::Ollama => "ollama".to_string(),
                 ProviderId::LmStudio => "lm-studio".to_string(),
                 _ => String::new(),
+            },
+            Err(e) => {
+                let kind = if e.code == "missing_key" {
+                    ProviderErrorKind::Auth
+                } else {
+                    ProviderErrorKind::InvalidRequest
+                };
+                return Err(failure_of(candidate, kind, &e.message));
             }
         };
+        let api = api_provider_for(&prefs, provider)
+            .map_err(|e| failure_of(candidate, ProviderErrorKind::InvalidRequest, &e.message))?;
         let generation = plain_generation(&llm, max_tokens);
-        let client = SimpleExternalProvider::new(
-            provider.api_provider(),
-            key.clone(),
-            candidate.model.model.clone(),
-        )
-        .map_err(|e| failure_of(candidate, ProviderErrorKind::Other, &e.to_string()))?;
+        let client =
+            SimpleExternalProvider::new(api, key.clone(), candidate.model.model.clone())
+                .map_err(|e| failure_of(candidate, ProviderErrorKind::Other, &e.to_string()))?;
         match client.generate_bounded(prompt, &generation).await {
             Ok(completion) => Ok(ModelReply {
                 text: completion.text,
@@ -422,7 +424,7 @@ pub(crate) async fn complete_once(
         context_length: None,
         privacy: shodh_rag::harness::model_catalog::PrivacyNote::ProviderTerms,
         free,
-        paid: model.provider.needs_key() && !free,
+        paid: model.provider.bills_per_token() && !free,
         health,
         availability: None,
         reachable: true,

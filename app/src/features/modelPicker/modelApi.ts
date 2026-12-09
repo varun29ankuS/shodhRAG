@@ -8,7 +8,18 @@ import { listen } from '@tauri-apps/api/event';
 import { APP_SETTINGS_CHANGED } from '../../lib/appSettings';
 import { VIEW_CACHE_KEYS, dropViewCache } from '../../lib/viewCache';
 import { useCachedState } from '../../hooks/useCachedState';
-import type { FallbackOffer, FallbackQuery, ModelPrefs, ModelRef, PickId, PickerError, PickerView, ProviderId } from './modelTypes';
+import type {
+  Endpoint,
+  EndpointConnected,
+  FallbackOffer,
+  FallbackQuery,
+  ModelPrefs,
+  ModelRef,
+  PickId,
+  PickerError,
+  PickerView,
+  ProviderId,
+} from './modelTypes';
 import type { FallbackChain } from './fallbackChain';
 import { readFallbackChain } from './fallbackChain';
 import { isProviderId, readModelPrefs, toPickerError } from './modelTypes';
@@ -107,6 +118,19 @@ export const connectApi = {
   setLmStudioToken: (token: string) => connectCall<void>('connect_set_lmstudio_token', { token }),
   /** Download the agent runtime (needed before signing in). */
   installRuntime: () => connectCall<unknown>('agent_install_runtime'),
+  /**
+   * Connect an OpenAI-compatible endpoint: Sarvam (its address is fixed) or the person's own
+   * server at `url`. The key is checked with one model-list request before anything is saved.
+   */
+  connectEndpoint: (provider: ProviderId, url: string | null, key: string | null, name: string | null) =>
+    connectCall<EndpointConnected>('connect_endpoint', { provider, url, key, name }),
+  /** List a connected endpoint's models again. */
+  refreshEndpoint: (provider: ProviderId) => connectCall<EndpointConnected>('connect_endpoint_refresh', { provider }),
+  /** Add a model by id to a connected endpoint. */
+  addEndpointModel: (provider: ProviderId, model: string) =>
+    connectCall<Endpoint>('connect_endpoint_add_model', { provider, model }),
+  /** Disconnect an endpoint: its key, address and models are removed. */
+  removeEndpoint: (provider: ProviderId) => connectCall<void>('connect_endpoint_remove', { provider }),
 };
 
 export function announceModelChange() {

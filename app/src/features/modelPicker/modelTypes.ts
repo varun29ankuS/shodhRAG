@@ -16,7 +16,9 @@ export type ProviderId =
   | 'chatgpt-sub'
   | 'copilot-sub'
   | 'gemini-sub'
-  | 'lmstudio';
+  | 'lmstudio'
+  | 'sarvam'
+  | 'custom';
 
 export const PROVIDERS: readonly ProviderId[] = [
   'openrouter',
@@ -30,6 +32,8 @@ export const PROVIDERS: readonly ProviderId[] = [
   'copilot-sub',
   'gemini-sub',
   'lmstudio',
+  'sarvam',
+  'custom',
 ];
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
@@ -44,7 +48,47 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   'copilot-sub': 'GitHub Copilot',
   'gemini-sub': 'Google Gemini',
   lmstudio: 'LM Studio',
+  sarvam: 'Sarvam',
+  custom: 'OpenAI-compatible',
 };
+
+/** OpenAI-compatible endpoints connected with an address (fixed for Sarvam) and a key. */
+export const ENDPOINT_PROVIDERS: readonly ProviderId[] = ['sarvam', 'custom'];
+
+/** One model of an endpoint's list (`harness::endpoint::EndpointModel`). */
+export interface EndpointModel {
+  id: string;
+  context?: number;
+  maxOutput?: number;
+  /** The list's `access` value, shown as given. */
+  access?: string;
+}
+
+/** A connected endpoint as saved in the settings (never its key). */
+export interface Endpoint {
+  provider: ProviderId;
+  url: string;
+  name: string | null;
+  models: EndpointModel[];
+  byId: string[];
+  /** When the server last listed its models; null when it has no list. */
+  listedAtMs: number | null;
+  keyRequired: boolean;
+}
+
+/** What connecting (or refreshing) an endpoint found. */
+export interface EndpointConnected {
+  endpoint: Endpoint;
+  label: string;
+  /** `listed`, `no_list` (models are added by id) or `limited` (right key, out of credit or rate-limited). */
+  state: 'listed' | 'no_list' | 'limited';
+  message?: string;
+  /** No model list at an address without a version segment: `/v1` may be missing. */
+  tryV1: boolean;
+  /** https; plain http (to this computer or a private network) is shown as "Not encrypted". */
+  encrypted: boolean;
+  onDevice: boolean;
+}
 
 /** Providers connected with an API key. */
 export const KEY_PROVIDERS: readonly ProviderId[] = ['openrouter', 'anthropic', 'openai', 'google', 'grok'];
@@ -355,6 +399,8 @@ const RUNTIME_PROVIDERS: Record<string, ProviderId> = {
   'github-copilot': 'copilot-sub',
   'google-gemini-cli': 'gemini-sub',
   'lm-studio': 'lmstudio',
+  'shodh-sarvam': 'sarvam',
+  'shodh-custom': 'custom',
 };
 
 /** The model a run used, from its `run_started` model (`provider/model-id`). */

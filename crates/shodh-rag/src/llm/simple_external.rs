@@ -1374,11 +1374,7 @@ mod tests {
                     }
                     read += n;
                     let text = String::from_utf8_lossy(&buf[..read]).to_string();
-                    if let Some(end) = text.find(
-                        "
-
-",
-                    ) {
+                    if let Some(end) = text.find("\r\n\r\n") {
                         let length = text[..end]
                             .lines()
                             .find_map(|l| {
@@ -1395,12 +1391,7 @@ mod tests {
                 requests.push(String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase());
                 let body = r#"{"choices":[{"message":{"content":"hi"},"finish_reason":"stop"}]}"#;
                 let reply = format!(
-                    "HTTP/1.1 200 OK
-content-type: application/json
-content-length: {}
-connection: close
-
-{body}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(reply.as_bytes()).await.unwrap();

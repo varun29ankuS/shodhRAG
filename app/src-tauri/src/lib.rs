@@ -763,7 +763,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // RAG commands
             rag_commands::initialize_rag,
-            rag_commands::search_documents,
             rag_commands::get_statistics,
             rag_commands::delete_folder_source,
             rag_commands::get_source_files,

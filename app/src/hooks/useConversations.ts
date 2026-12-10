@@ -608,12 +608,28 @@ export function useConversations() {
     return id;
   }, [saves, setList]);
 
-  const updateConversationMeta = useCallback((id: string, meta: Partial<Pick<Conversation, 'workspaceId' | 'systemPrompt' | 'mode' | 'agentMode' | 'seed' | 'aboutFile'>>) => {
+  /**
+   * Change a conversation's settings (its file, workspace, instructions, mode). Returns
+   * whether the change will be saved. While saving is paused it applies to this window
+   * only and, as a rename or a pin does, says so: `change` names it for that notice
+   * ("Removing the file"). The app's own changes (the mode stamped on a first answer)
+   * pass none.
+   */
+  const updateConversationMeta = useCallback((
+    id: string,
+    meta: Partial<Pick<Conversation, 'workspaceId' | 'systemPrompt' | 'mode' | 'agentMode' | 'seed' | 'aboutFile'>>,
+    change?: string,
+  ): boolean => {
     const { list, updated } = updateRecord(listRef.current, id, c => ({ ...c, ...meta, updatedAt: new Date().toISOString() }));
-    if (!updated) return;
+    if (!updated) return false;
     setList(list);
+    if (saves.paused) {
+      if (change) notifyNotSaved(change);
+      return false;
+    }
     scheduleSave(updated);
-  }, [scheduleSave, setList]);
+    return true;
+  }, [saves, scheduleSave, setList]);
 
   /**
    * Change a conversation's side threads that have no parent message. With

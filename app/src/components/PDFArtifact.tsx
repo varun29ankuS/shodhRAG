@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { readSourceBytes } from '../features/ask/viewer/sourceAccess';
-import { FileText, AlertCircle } from 'lucide-react';
+import { readSourceBytes, toSourceError } from '../features/ask/viewer/sourceAccess';
+import { pdfArtifactUnavailable } from '../features/ask/viewer/unavailable';
+import type { PdfUnavailable } from '../features/ask/viewer/unavailable';
+import { openInDefaultApp } from '../features/library/fileActions';
+import { BUTTON } from '../features/research/ui';
+import { FileText, AlertCircle, ExternalLink } from 'lucide-react';
 
 interface PDFArtifactProps {
   artifact: {
@@ -19,20 +23,20 @@ interface PDFArtifactProps {
 
 export const PDFArtifact: React.FC<PDFArtifactProps> = ({ artifact }) => {
   const [pdfUrl, setPdfUrl] = useState<string>('');
-  const [error, setError] = useState<string>('');
+  const [unavailable, setUnavailable] = useState<PdfUnavailable | null>(null);
+  const filePath = artifact.metadata?.filePath || artifact.content;
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const loadPdf = async () => {
       try {
         setLoading(true);
-        setError('');
-
-        // Get file path from metadata or content
-        const filePath = artifact.metadata?.filePath || artifact.content;
+        setUnavailable(null);
 
         if (!filePath) {
-          throw new Error('No file path provided');
+          setUnavailable({ message: 'This PDF has no file to show.', canOpen: false });
+          setLoading(false);
+          return;
         }
 
         console.log('Loading PDF from path:', filePath);
@@ -64,8 +68,9 @@ export const PDFArtifact: React.FC<PDFArtifactProps> = ({ artifact }) => {
         setPdfUrl(blobUrl);
         setLoading(false);
       } catch (err) {
-        console.error('Failed to load PDF:', err);
-        setError(`Failed to load PDF: ${err}`);
+        // Indexed files only (the viewer's boundary): say why, and offer the PDF's
+        // default app where it can open it.
+        setUnavailable(pdfArtifactUnavailable(toSourceError(err), filePath));
         setLoading(false);
       }
     };
@@ -91,13 +96,18 @@ export const PDFArtifact: React.FC<PDFArtifactProps> = ({ artifact }) => {
     );
   }
 
-  if (error) {
+  if (unavailable) {
     return (
       <div className="flex items-center justify-center h-full">
-        <div className="text-center max-w-md">
-          <AlertCircle className="w-16 h-16 mx-auto mb-4 text-shodh-error" />
-          <p className="text-shodh-error mb-2">Failed to load PDF</p>
-          <p className="text-body text-shodh-text-muted">{error}</p>
+        <div className="text-center max-w-md" data-testid="pdf-artifact-unavailable">
+          <AlertCircle className="w-16 h-16 mx-auto mb-4 text-shodh-text-faint" />
+          <p className="text-body text-shodh-text-muted mb-3">{unavailable.message}</p>
+          {unavailable.canOpen && (
+            <button type="button" onClick={() => void openInDefaultApp(filePath)} className={BUTTON}>
+              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+              Open in default app
+            </button>
+          )}
         </div>
       </div>
     );

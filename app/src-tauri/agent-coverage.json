@@ -22,7 +22,6 @@
     "skills_set_enabled": { "excluded": "Which skills are on decides the instructions the agent may load; only the user changes it." },
     "skills_remove": { "excluded": "Removing an installed skill changes what the agent may load; only the user changes it." },
     "tools_for_chat": { "excluded": "Shows the user what a chat can use (the composer chip); the agent already sees its own tools and needs no view of them." },
-    "search_documents": { "tool": "search_documents" },
     "get_source_file_info": { "tools": ["open_document", "show_document"] },
     "read_source_bytes": { "tools": ["open_document", "show_document"] },
     "read_source_text": { "tools": ["open_document", "show_document"] },

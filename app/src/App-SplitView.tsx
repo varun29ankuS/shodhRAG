@@ -617,7 +617,7 @@ function AppSplitView() {
   const saveInstructions = (lines: string[]) => {
     if (!activeConversationId) return;
     const joined = lines.filter(l => l.trim()).join('\n').trim();
-    updateConversationMeta(activeConversationId, { systemPrompt: joined || undefined });
+    updateConversationMeta(activeConversationId, { systemPrompt: joined || undefined }, 'The instructions');
   };
 
   const addInstruction = () => {
@@ -650,7 +650,7 @@ function AppSplitView() {
   const startChat = (workspaceId: string | null) => {
     if (activeConversation && isBlankConversation(activeConversation)) {
       if ((activeConversation.workspaceId ?? null) !== workspaceId) {
-        updateConversationMeta(activeConversation.id, { workspaceId: workspaceId ?? undefined });
+        updateConversationMeta(activeConversation.id, { workspaceId: workspaceId ?? undefined }, 'Moving the chat');
       }
       setActiveTab('ask');
       return;
@@ -1590,7 +1590,7 @@ function AppSplitView() {
         onOpenWorkspace={id => openWorkspace(id)}
         onNewChatInWorkspace={id => startChat(id)}
         onMoveToWorkspace={(conversationId, workspaceId) => {
-          updateConversationMeta(conversationId, { workspaceId: workspaceId ?? undefined });
+          if (!updateConversationMeta(conversationId, { workspaceId: workspaceId ?? undefined }, 'Moving the chat')) return;
           const name = workspaceId ? workspaceById(workspaceId)?.name : null;
           notify.success(name ? `Moved to “${name}”` : 'Moved out of its workspace', {
             description: name ? 'Its next answers search only this workspace’s sources.' : 'Its next answers search your whole library.',

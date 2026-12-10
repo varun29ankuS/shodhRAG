@@ -474,8 +474,9 @@ fn positive(value: Option<&Value>) -> Option<u32> {
 /// (`max_output_tokens`, `limits.max_output_tokens`, or Sarvam's
 /// `default_parameters.max_tokens`) and Sarvam's `access` when given. Left out:
 /// embedding models, unsafe ids and duplicates; an entry whose `endpoints` list
-/// has no chat-completions endpoint or whose `type` is not `chat` (Sarvam's
-/// decision and embedding models), and one the key may not use
+/// has no chat-completions endpoint or whose `type` never chats
+/// ([`NON_CHAT_TYPES`]: Sarvam's decision and embedding models), and one the key
+/// may not use
 /// (`whitelisted: false`, Sarvam's provisioned models not enabled for the
 /// account). A list without these fields (OpenAI, vLLM, LM Studio) keeps every
 /// entry. An answer without a `data` list is not a model list.
@@ -522,9 +523,26 @@ pub fn parse_endpoint_models(json: &str) -> Result<Vec<EndpointModel>, CatalogEr
     Ok(out)
 }
 
+/// `type` values of a `/models` entry that never answer a chat: Sarvam's
+/// decision and embedding models, and the embedding, reranking, image, audio and
+/// moderation models other OpenAI-compatible lists mark. Any other type is kept:
+/// lists name chat models differently (Mistral `base` and `fine-tuned`, Together
+/// `language` and `code`).
+const NON_CHAT_TYPES: &[&str] = &[
+    "decision",
+    "embedding",
+    "embeddings",
+    "rerank",
+    "image",
+    "audio",
+    "transcribe",
+    "moderation",
+];
+
 /// Whether a `/models` entry can answer through chat completions: its `endpoints`
-/// list (when given) names one, and its `type` (when given) is `chat`. An entry
-/// with neither field, as OpenAI and vLLM list them, can.
+/// list (when given) names one, and its `type` (when given) is not one of
+/// [`NON_CHAT_TYPES`]. An entry with neither field, as OpenAI and vLLM list them,
+/// can.
 fn chats(entry: &Value) -> bool {
     let endpoint_ok = match entry.get("endpoints").and_then(Value::as_array) {
         Some(endpoints) => endpoints
@@ -534,7 +552,9 @@ fn chats(entry: &Value) -> bool {
         None => true,
     };
     let type_ok = match entry.get("type").and_then(Value::as_str) {
-        Some(kind) => kind.eq_ignore_ascii_case("chat"),
+        Some(kind) => !NON_CHAT_TYPES
+            .iter()
+            .any(|t| kind.trim().eq_ignore_ascii_case(t)),
         None => true,
     };
     endpoint_ok && type_ok
@@ -983,11 +1003,28 @@ mod tests {
             {"id":"tool","type":"Chat","endpoints":["/v1/chat/completions/"]},
             {"id":"responses-only","endpoints":["/v1/responses"]},
             {"id":"rerank","type":"rerank"},
-            {"id":"allowed","whitelisted":true}
+            {"id":"allowed","whitelisted":true},
+            {"id":"mistral-large-latest","object":"model","type":"base"},
+            {"id":"ft:open-mistral-7b:abc","object":"model","type":"fine-tuned"},
+            {"id":"meta-llama/Llama-3.3-70B","type":"language"},
+            {"id":"BAAI/bge-large-en-v1.5","type":"Embedding"},
+            {"id":"black-forest-labs/FLUX.1","type":"image"},
+            {"id":"whisper-large-v3","type":"transcribe"},
+            {"id":"guard","type":"moderation"}
         ]}"#;
+        // Only a type that never chats is left out: other lists name their chat
+        // models `base`, `fine-tuned` (Mistral) or `language` (Together).
         assert_eq!(
             ids(&parse_endpoint_models(plain).unwrap()),
-            ["gpt-4o", "Qwen/Qwen3-8B", "tool", "allowed"]
+            [
+                "gpt-4o",
+                "Qwen/Qwen3-8B",
+                "tool",
+                "allowed",
+                "mistral-large-latest",
+                "ft:open-mistral-7b:abc",
+                "meta-llama/Llama-3.3-70B"
+            ]
         );
     }
 

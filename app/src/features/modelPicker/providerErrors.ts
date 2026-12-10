@@ -29,6 +29,9 @@ const CHOOSE_ANOTHER = 'choose another model in Settings → Model';
 /** OpenRouter's privacy settings leave no provider for the model (common for :free models). */
 const OPENROUTER_PRIVACY = /no endpoints available matching your guardrail restrictions and data policy/i;
 
+/** Sarvam's provisioned model that the account has not enabled. */
+const NOT_ENABLED_FOR_ACCOUNT = /runs on provisioned throughput/i;
+
 /** OpenRouter's daily limit of free-model requests (per account, across all free models). */
 const OPENROUTER_FREE_DAILY = /free-models-per-day/i;
 
@@ -73,6 +76,12 @@ export function providerErrorCopy(error: ProviderError, model: string, provider:
         return {
           title: `${model} is unavailable with your OpenRouter privacy settings`,
           hint: `OpenRouter's privacy settings leave no provider for this model. Change them at ${OPENROUTER_PRIVACY_SETTINGS}, or choose another model in Settings → Model.`,
+        };
+      }
+      if (message && NOT_ENABLED_FOR_ACCOUNT.test(message)) {
+        return {
+          title: `${model} is not enabled for your ${who} account`,
+          hint: `Use another model, or ask ${who} to enable it.`,
         };
       }
       return {

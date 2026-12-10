@@ -468,12 +468,18 @@ fn positive(value: Option<&Value>) -> Option<u32> {
         .filter(|n| *n > 0)
 }
 
-/// An OpenAI-compatible `GET /models` answer: its chat models in the server's
-/// order, with the context window (`context_length`, vLLM's `max_model_len`, or
-/// `limits.max_input_tokens`), the output cap (`max_output_tokens` or
-/// `limits.max_output_tokens`) and Sarvam's `access` when given. Embedding models,
-/// unsafe ids and duplicates are left out. An answer without a `data` list is not a
-/// model list.
+/// The models of an OpenAI-compatible `GET /models` answer that can chat, in the
+/// server's order, with the context window (`context_length`, vLLM's
+/// `max_model_len`, or `limits.max_input_tokens`), the output cap
+/// (`max_output_tokens`, `limits.max_output_tokens`, or Sarvam's
+/// `default_parameters.max_tokens`) and Sarvam's `access` when given. Left out:
+/// embedding models, unsafe ids and duplicates; an entry whose `endpoints` list
+/// has no chat-completions endpoint or whose `type` never chats
+/// ([`NON_CHAT_TYPES`]: Sarvam's decision and embedding models), and one the key
+/// may not use
+/// (`whitelisted: false`, Sarvam's provisioned models not enabled for the
+/// account). A list without these fields (OpenAI, vLLM, LM Studio) keeps every
+/// entry. An answer without a `data` list is not a model list.
 pub fn parse_endpoint_models(json: &str) -> Result<Vec<EndpointModel>, CatalogError> {
     let list: ModelList =
         serde_json::from_str(json).map_err(|e| CatalogError::Parse(e.to_string()))?;
@@ -482,6 +488,9 @@ pub fn parse_endpoint_models(json: &str) -> Result<Vec<EndpointModel>, CatalogEr
         let Some(id) = entry.get("id").and_then(Value::as_str) else {
             continue;
         };
+        if !chats(entry) || entry.get("whitelisted").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
         let limits = entry.get("limits");
         let model = EndpointModel {
             id: id.to_string(),
@@ -489,7 +498,14 @@ pub fn parse_endpoint_models(json: &str) -> Result<Vec<EndpointModel>, CatalogEr
                 .or_else(|| positive(entry.get("max_model_len")))
                 .or_else(|| positive(limits.and_then(|l| l.get("max_input_tokens")))),
             max_output: positive(entry.get("max_output_tokens"))
-                .or_else(|| positive(limits.and_then(|l| l.get("max_output_tokens")))),
+                .or_else(|| positive(limits.and_then(|l| l.get("max_output_tokens"))))
+                .or_else(|| {
+                    positive(
+                        entry
+                            .get("default_parameters")
+                            .and_then(|p| p.get("max_tokens")),
+                    )
+                }),
             access: entry
                 .get("access")
                 .and_then(Value::as_str)
@@ -505,6 +521,43 @@ pub fn parse_endpoint_models(json: &str) -> Result<Vec<EndpointModel>, CatalogEr
         }
     }
     Ok(out)
+}
+
+/// `type` values of a `/models` entry that never answer a chat: Sarvam's
+/// decision and embedding models, and the embedding, reranking, image, audio and
+/// moderation models other OpenAI-compatible lists mark. Any other type is kept:
+/// lists name chat models differently (Mistral `base` and `fine-tuned`, Together
+/// `language` and `code`).
+const NON_CHAT_TYPES: &[&str] = &[
+    "decision",
+    "embedding",
+    "embeddings",
+    "rerank",
+    "image",
+    "audio",
+    "transcribe",
+    "moderation",
+];
+
+/// Whether a `/models` entry can answer through chat completions: its `endpoints`
+/// list (when given) names one, and its `type` (when given) is not one of
+/// [`NON_CHAT_TYPES`]. An entry with neither field, as OpenAI and vLLM list them,
+/// can.
+fn chats(entry: &Value) -> bool {
+    let endpoint_ok = match entry.get("endpoints").and_then(Value::as_array) {
+        Some(endpoints) => endpoints
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|e| e.trim_end_matches('/').ends_with("/chat/completions")),
+        None => true,
+    };
+    let type_ok = match entry.get("type").and_then(Value::as_str) {
+        Some(kind) => !NON_CHAT_TYPES
+            .iter()
+            .any(|t| kind.trim().eq_ignore_ascii_case(t)),
+        None => true,
+    };
+    endpoint_ok && type_ok
 }
 
 /// Classify the answer of `GET {base}/models` from its status and body. `key` is
@@ -889,6 +942,119 @@ mod tests {
         assert!(has_version_segment("https://api.sarvam.ai/v2"));
         assert!(!has_version_segment("http://10.0.0.5:8000"));
         assert!(!has_version_segment("https://gw.example.com/vision"));
+    }
+
+    /// Sarvam's `GET /v2/models` as it answered on 2026-12-10 with a key (each entry
+    /// says `whitelisted`) and without one (the public list): 13 entries, three of
+    /// them not chat models (`clef`, `sarvam-prism` on `/v2/systemone`,
+    /// `embeddinggemma-2` on `/v2/embeddings`) and two provisioned models this account
+    /// may not use (`deepseekv4-pro`, `kimi-k3.1-pro`).
+    const SARVAM_WITH_KEY: &str = include_str!("fixtures/sarvam-models-with-key.json");
+    const SARVAM_WITHOUT_KEY: &str = include_str!("fixtures/sarvam-models-without-key.json");
+
+    const SARVAM_CHAT_MODELS: [&str; 8] = [
+        "glm5.3-flash",
+        "glm5.3",
+        "gemma4",
+        "sarvam-105b",
+        "sarvam-105b-conversations",
+        "deepseekv4.1-flash-1017",
+        "deepseekv4.1-flash-1017-interactive",
+        "qwen38-27b",
+    ];
+
+    fn ids(models: &[EndpointModel]) -> Vec<&str> {
+        models.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sarvams_list_offers_only_the_chat_models_the_key_may_use() {
+        let models = parse_endpoint_models(SARVAM_WITH_KEY).unwrap();
+        assert_eq!(ids(&models), SARVAM_CHAT_MODELS);
+        // The output cap is the model's own default (`default_parameters.max_tokens`):
+        // reasoning counts against it, so a low cap could leave an empty answer.
+        let cap = |id: &str| models.iter().find(|m| m.id == id).unwrap().max_output;
+        assert_eq!(cap("glm5.3"), Some(32_768));
+        assert_eq!(cap("sarvam-105b"), Some(16_384));
+        assert_eq!(cap("gemma4"), Some(8_192));
+        assert_eq!(cap("sarvam-105b-conversations"), Some(2_048));
+        assert_eq!(
+            cap("qwen38-27b"),
+            None,
+            "no default: the runtime's default cap"
+        );
+        let sarvam = models.iter().find(|m| m.id == "sarvam-105b").unwrap();
+        assert_eq!(sarvam.context, Some(128_000));
+        assert_eq!(sarvam.access.as_deref(), Some("standard"));
+
+        // Without a key nothing says which models the account may use: the
+        // provisioned ones stay listed; the non-chat models never are.
+        let public = parse_endpoint_models(SARVAM_WITHOUT_KEY).unwrap();
+        let mut expected = SARVAM_CHAT_MODELS.to_vec();
+        expected.extend(["deepseekv4-pro", "kimi-k3.1-pro"]);
+        assert_eq!(ids(&public), expected);
+    }
+
+    #[test]
+    fn lists_without_type_or_endpoints_keep_every_chat_model() {
+        let plain = r#"{"data":[
+            {"id":"gpt-4o","object":"model"},
+            {"id":"Qwen/Qwen3-8B","object":"model","max_model_len":32768},
+            {"id":"tool","type":"Chat","endpoints":["/v1/chat/completions/"]},
+            {"id":"responses-only","endpoints":["/v1/responses"]},
+            {"id":"rerank","type":"rerank"},
+            {"id":"allowed","whitelisted":true},
+            {"id":"mistral-large-latest","object":"model","type":"base"},
+            {"id":"ft:open-mistral-7b:abc","object":"model","type":"fine-tuned"},
+            {"id":"meta-llama/Llama-3.3-70B","type":"language"},
+            {"id":"BAAI/bge-large-en-v1.5","type":"Embedding"},
+            {"id":"black-forest-labs/FLUX.1","type":"image"},
+            {"id":"whisper-large-v3","type":"transcribe"},
+            {"id":"guard","type":"moderation"}
+        ]}"#;
+        // Only a type that never chats is left out: other lists name their chat
+        // models `base`, `fine-tuned` (Mistral) or `language` (Together).
+        assert_eq!(
+            ids(&parse_endpoint_models(plain).unwrap()),
+            [
+                "gpt-4o",
+                "Qwen/Qwen3-8B",
+                "tool",
+                "allowed",
+                "mistral-large-latest",
+                "ft:open-mistral-7b:abc",
+                "meta-llama/Llama-3.3-70B"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sarvam_models_own_output_cap_reaches_the_runtime_within_its_context() {
+        let models = parse_endpoint_models(SARVAM_WITH_KEY).unwrap();
+        let endpoint = Endpoint {
+            models,
+            listed_at_ms: Some(1),
+            ..Endpoint::new(ProviderId::Sarvam, SARVAM_BASE_URL.into(), None, true)
+        };
+        let config = endpoint.provider_config();
+        let max_tokens = |id: &str| {
+            config["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["id"] == id)
+                .map(|m| (m["maxTokens"].as_u64(), m["contextWindow"].as_u64()))
+                .unwrap()
+        };
+        assert_eq!(max_tokens("glm5.3"), (Some(32_768), Some(1_048_576)));
+        assert_eq!(
+            max_tokens("sarvam-105b-conversations"),
+            (Some(2_048), Some(32_000))
+        );
+        assert_eq!(
+            max_tokens("qwen38-27b"),
+            (Some(u64::from(DEFAULT_MAX_OUTPUT)), Some(262_144))
+        );
     }
 
     fn sarvam() -> Endpoint {

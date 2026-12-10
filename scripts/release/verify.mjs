@@ -54,7 +54,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { MAX_APK_BYTES } from './android.mjs';
-import { SignatureError, verifyTauriSignature } from './minisign.mjs';
+import { SignatureError, parseSignature, unwrapTauri, verifyTauriSignature } from './minisign.mjs';
 import { compareVersions } from './versions.mjs';
 
 export class ReleaseError extends Error {}
@@ -155,8 +155,15 @@ function listFiles(dir) {
   return out;
 }
 
+// Every signature must be prehashed ("ED"), as Tauri signs: the phone's one-tap
+// update verifies the Android app as a stream (crates/shodh-link/src/update.rs,
+// minisign-verify's verify_stream), which refuses a legacy ("Ed") signature, so
+// a legacy one would verify here and fail on every installed phone.
 async function checkSignature(file, signatureText, pubkey, label) {
   try {
+    if (parseSignature(unwrapTauri(signatureText, 'The signature')).algorithm !== 'ED') {
+      throw new SignatureError('The signature is legacy (not prehashed); installed phones refuse it');
+    }
     const comment = await verifyTauriSignature(file, signatureText, pubkey);
     console.log(`  signature ok: ${label} (${comment})`);
   } catch (e) {

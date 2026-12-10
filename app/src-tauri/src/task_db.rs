@@ -362,8 +362,10 @@ impl TaskDb {
     }
 
     /// Imports the tasks of the calendar file, keeping their ids and their order after the
-    /// tasks already stored. A task stored already keeps the newer of its two versions.
-    /// Returns how many were written.
+    /// tasks already stored. A task stored already keeps the newer of its two versions; a
+    /// task deleted from the database stays deleted unless the file's version is newer
+    /// than the deletion (an older copy, such as the calendar's backup read when the file
+    /// is damaged, never brings it back). Returns how many were written.
     pub fn import(&self, tasks: &[TodoItem]) -> Result<usize, String> {
         let at = now();
         let actor = Actor::import();
@@ -391,6 +393,16 @@ impl TaskDb {
                         }
                         Some((_, position)) => *position,
                         None => {
+                            // Deleted here since the file's version was saved.
+                            let deleted: bool = tx.query_row(
+                                "SELECT EXISTS (SELECT 1 FROM task_change WHERE task_id = ?1
+                                     AND field = 'deleted' AND at >= ?2)",
+                                params![task.id, task.updated_at],
+                                |r| r.get(0),
+                            )?;
+                            if deleted {
+                                continue;
+                            }
                             let p = next;
                             next += 1;
                             p

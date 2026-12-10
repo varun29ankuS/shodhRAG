@@ -129,6 +129,39 @@ fn a_task_edited_in_the_file_meanwhile_keeps_its_newer_version() {
 }
 
 #[test]
+fn a_task_deleted_since_the_move_stays_deleted_when_the_backup_is_read() {
+    let e = env_with_file();
+    let old: CalendarData = serde_json::from_str(BEFORE).unwrap();
+    let store = e.store();
+    store.load().unwrap();
+    // The move rewrote the file, so its backup is the file as the older version left
+    // it, tasks included, until an event changes.
+    let backup = crate::durable_file::backup_path(&e.file());
+    let kept: CalendarData =
+        serde_json::from_str(&std::fs::read_to_string(&backup).unwrap()).unwrap();
+    assert_eq!(kept.tasks, old.tasks);
+    let gone = old.tasks[1].id.clone();
+    store.update(|d| d.delete_task(&gone)).unwrap();
+
+    // The calendar file is damaged: the backup is read and its tasks imported again.
+    std::fs::write(e.file(), "{\"tasks\": [").unwrap();
+    let data = store.load().unwrap();
+    assert!(
+        data.tasks.iter().all(|t| t.id != gone),
+        "a deleted task never comes back from an older copy"
+    );
+    assert_eq!(data.tasks.len(), old.tasks.len() - 1, "the others stay");
+    assert_eq!(data.events, old.events);
+
+    // A version saved after the deletion is newer: that one is kept.
+    let mut later = old.clone();
+    later.tasks[1].updated_at = "2100-01-01T00:00:00+00:00".into();
+    std::fs::write(e.file(), serde_json::to_string(&later).unwrap()).unwrap();
+    let data = store.load().unwrap();
+    assert!(data.tasks.iter().any(|t| t.id == gone));
+}
+
+#[test]
 fn a_failed_import_leaves_the_file_as_it_was_and_the_tasks_in_it() {
     let e = env_with_file();
     let conn = rusqlite::Connection::open(e.dir.path().join("shodh.db")).unwrap();

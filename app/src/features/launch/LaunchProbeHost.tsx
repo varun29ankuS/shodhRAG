@@ -21,6 +21,11 @@
  * - the "Your own API" scenes (`OWN_API_SCENES`): Settings → Model with one endpoint card's
  *   setup opened by a click on the card; in `own-api-refused` an address is typed and sent
  *   as a person sends it.
+ * - the sign-in scenes (`SIGN_IN_SCENES`): Settings → Model's subscription sign-ins with
+ *   Google Antigravity's row, and its warning, shown by a click on its "Sign in" (never
+ *   continued: no sign-in opens).
+ * - `inbox-sign-in-removed`: the Inbox, opened as the palette opens it, on the notice the
+ *   launch posted after moving the profile's model off a removed sign-in.
  *
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
@@ -45,6 +50,8 @@ import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
+import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
+import { OPEN_INBOX_EVENT } from '../inbox/InboxButton';
 import { announceModelChange } from '../modelPicker/modelApi';
 import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
@@ -101,6 +108,15 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
   ['own-api-sarvam', 'sarvam'],
   ['own-api-refused', 'custom'],
 ]);
+
+/** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
+const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
+
+/** The scene of the Inbox notice for the removed sign-ins (`launch_probe::TOUR_SCENES`). */
+const INBOX_SCENE = 'inbox-sign-in-removed';
+
+/** The Inbox's bell while its panel is open (`features/inbox/InboxButton.tsx`). */
+const OPEN_INBOX_BELL = 'button[title="Inbox"][aria-expanded="true"]';
 
 /** What `own-api-refused` types: plain http to a host name, which the address rule refuses. */
 const REFUSED_ADDRESS = 'http://gpu-box:8000/v1';
@@ -288,12 +304,39 @@ export function LaunchProbeHost(): null {
   const showOwnApiSceneRef = useRef(showOwnApiScene);
   showOwnApiSceneRef.current = showOwnApiScene;
 
+  /**
+   * A sign-in scene: Settings at its Model section, the picker read again, and Google
+   * Antigravity's row brought into view; its warning closed (`sign-in-antigravity`) or shown by
+   * a click on its "Sign in" (`sign-in-antigravity-warning`), as a person clicks it.
+   */
+  const showSignInScene = async (view: string) => {
+    requestSettingsSection('models');
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+    announceModelChange();
+    await whenShown('[data-connect-target="antigravity-sub"]', row => row.scrollIntoView({ block: 'center' }));
+    const warning = document.querySelector<HTMLElement>(`[data-testid="${SIGN_IN_WARNING}"]`);
+    if (view === 'sign-in-antigravity') {
+      warning?.querySelector<HTMLButtonElement>('button:last-child')?.click();
+      return;
+    }
+    if (!warning) {
+      await whenShown('[data-sign-in-button="antigravity-sub"]:not([disabled])', button => button.click());
+    }
+    await whenShown(`[data-testid="${SIGN_IN_WARNING}"]`, block => block.scrollIntoView({ block: 'center' }));
+  };
+  const showSignInSceneRef = useRef(showSignInScene);
+  showSignInSceneRef.current = showSignInScene;
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
     listen<unknown>(LAUNCH_PROBE_EVENT, event => {
       const payload = event.payload;
       if (!isRecord(payload)) return;
+      // The Inbox scene's panel is closed again by the scene after it, as its bell closes it.
+      if (payload.kind === 'show' && payload.view !== INBOX_SCENE) {
+        document.querySelector<HTMLButtonElement>(OPEN_INBOX_BELL)?.click();
+      }
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -381,6 +424,23 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
+        // Settings → Model's sign-ins, or the Inbox on the removed sign-ins' notice.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        if (payload.view === INBOX_SCENE) {
+          if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else {
+          void showSignInSceneRef.current(payload.view);
+        }
       } else if (payload.kind === 'show' && typeof payload.view === 'string') {
         const tab = normalizeViewTab(payload.view);
         if (!tab) return;

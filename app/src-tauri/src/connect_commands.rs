@@ -1,11 +1,14 @@
 //! Settings → Model → Connect: the three ways to connect a model provider.
 //!
 //! - **Sign in with a subscription** (Claude Pro/Max, ChatGPT Plus/Pro,
-//!   GitHub Copilot, Google Gemini): the agent runtime's own sign-in
+//!   Google Antigravity): the agent runtime's own sign-in
 //!   (`omp auth-broker login`, see `harness::omp_auth`), in Shodh's isolated
 //!   accounts directory. The app opens the provider's page in the system
 //!   browser and reports progress as `connect-sign-in` events; the status
-//!   (connected, expired, signed out) comes from omp's `token` command.
+//!   (connected, expired, signed out) comes from omp's `token` command. A
+//!   browser that cannot reach the sign-in's callback on this computer can be
+//!   finished by pasting the address it was sent to ([`connect_sign_in_paste`]).
+//!   Local-only mode refuses every sign-in: each sends prompts to a cloud provider.
 //! - **Paste an API key**: the provider is detected from the key's prefix
 //!   (or chosen when ambiguous), the key is checked with one cheap request to
 //!   that provider and saved in the OS credential store.
@@ -40,7 +43,7 @@ use shodh_rag::harness::HarnessError;
 use shodh_rag::llm::{SubscriptionService, LM_STUDIO_DEFAULT_BASE_URL};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 
 use crate::api_key_store;
 use crate::app_settings::{broadcast, SettingsError, SettingsStore};
@@ -53,6 +56,29 @@ pub const SIGN_IN_EVENT: &str = "connect-sign-in";
 /// One line, next to the Claude button.
 pub const CLAUDE_TERMS_NOTE: &str =
     "Anthropic's terms limit this; your account may be restricted. Use an API key.";
+
+/// One line, shown when "Sign in" is pressed for Antigravity and before its sign-in
+/// opens (the person continues or cancels): the sign-in uses Antigravity's own client
+/// to reach Google's internal Cloud Code API, as the Gemini CLI sign-in did.
+pub const ANTIGRAVITY_TERMS_WARNING: &str =
+    "Uses Antigravity's own sign-in. Google may restrict your account.";
+
+/// The note always shown next to a subscription's button, if any.
+pub fn terms_note(service: SubscriptionService) -> Option<&'static str> {
+    match service {
+        SubscriptionService::Claude => Some(CLAUDE_TERMS_NOTE),
+        SubscriptionService::ChatGpt | SubscriptionService::Antigravity => None,
+    }
+}
+
+/// The warning shown before a subscription's sign-in opens, if any: the sign-in
+/// starts only once the person continues past it.
+pub fn sign_in_warning(service: SubscriptionService) -> Option<&'static str> {
+    match service {
+        SubscriptionService::Antigravity => Some(ANTIGRAVITY_TERMS_WARNING),
+        SubscriptionService::Claude | SubscriptionService::ChatGpt => None,
+    }
+}
 
 /// Why Ollama models are shown but cannot be chosen.
 pub const OLLAMA_NOTE: &str =
@@ -107,6 +133,9 @@ pub struct SubscriptionStatus {
     pub accounts: Vec<String>,
     /// A plain note shown next to the button (Claude's terms).
     pub note: Option<&'static str>,
+    /// A warning shown before the sign-in opens (Antigravity's terms): the sign-in
+    /// starts only once the person continues.
+    pub warning: Option<&'static str>,
 }
 
 /// A model server on this computer.
@@ -159,10 +188,18 @@ pub struct ConnectState {
     ollama: Mutex<LocalServer>,
     /// One status refresh at a time.
     refreshing: AsyncMutex<()>,
-    /// The running sign-in: its number, provider and cancel switch.
-    sign_in: AsyncMutex<Option<(u64, SubscriptionService, oneshot::Sender<()>)>>,
+    /// The running sign-in.
+    sign_in: AsyncMutex<Option<RunningSignIn>>,
     /// Numbers sign-ins, so a finished one never clears a newer one.
     sign_in_seq: std::sync::atomic::AtomicU64,
+}
+
+/// A sign-in in progress: its number, its cancel switch, and where a pasted code
+/// goes (the login's stdin).
+struct RunningSignIn {
+    seq: u64,
+    cancel: oneshot::Sender<()>,
+    paste: mpsc::Sender<String>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -194,7 +231,8 @@ impl ConnectState {
                     label: service.label(),
                     state,
                     accounts,
-                    note: (service == SubscriptionService::Claude).then_some(CLAUDE_TERMS_NOTE),
+                    note: terms_note(service),
+                    warning: sign_in_warning(service),
                 }
             })
             .collect()
@@ -322,6 +360,10 @@ pub struct SignInEvent {
     pub step: Option<LoginStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// A failed sign-in's page to open (Google's account verification), checked by
+    /// [`omp_auth::failure_link`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 fn emit(app: &AppHandle, event: SignInEvent) {
@@ -339,8 +381,20 @@ fn subscription_of(provider: ProviderId) -> ConnectResult<SubscriptionService> {
     })
 }
 
+/// Why a sign-in is refused in Local-only mode: every subscription answers from the cloud.
+fn local_only_sign_in_refusal(provider: ProviderId) -> ConnectError {
+    ConnectError::new(
+        "local_only",
+        format!(
+            "{} sends prompts off this computer, and Local-only mode is on. Turn off \
+             Local-only mode in Settings → Privacy to sign in.",
+            provider.label()
+        ),
+    )
+}
+
 /// Start signing in to a subscription. Returns at once; progress arrives as
-/// `connect-sign-in` events. One sign-in at a time.
+/// `connect-sign-in` events. One sign-in at a time; none in Local-only mode.
 #[tauri::command]
 pub async fn connect_sign_in(
     app: AppHandle,
@@ -348,6 +402,15 @@ pub async fn connect_sign_in(
     state: State<'_, ConnectState>,
 ) -> ConnectResult<()> {
     let service = subscription_of(provider)?;
+    let dir = data_dir(&app)?;
+    let local_only = SettingsStore::in_dir(&dir)
+        .load()
+        .map_err(|e| ConnectError::new("failed", format!("Settings could not be read: {e}")))?
+        .policy
+        .local_only;
+    if local_only {
+        return Err(local_only_sign_in_refusal(provider));
+    }
     let mut running = state.sign_in.lock().await;
     if running.is_some() {
         return Err(ConnectError::new(
@@ -355,11 +418,10 @@ pub async fn connect_sign_in(
             "Another sign-in is in progress. Finish or cancel it first.",
         ));
     }
-    let dir = data_dir(&app)?;
     let binary = resolve_binary_path(&dir);
     verify_binary(&binary).await?;
     let layout = OmpLayout::new(&dir);
-    let mut command = omp_auth::command(&binary, &layout, service, &omp_auth::login_args(service))?;
+    let mut command = omp_auth::command(&binary, &layout, &omp_auth::login_args(service))?;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -368,20 +430,25 @@ pub async fn connect_sign_in(
         .spawn()
         .map_err(|e| ConnectError::new("failed", format!("The sign-in could not start: {e}")))?;
     let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (paste_tx, paste_rx) = mpsc::channel(1);
     let seq = state
         .sign_in_seq
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    *running = Some((seq, service, cancel_tx));
+    *running = Some(RunningSignIn {
+        seq,
+        cancel: cancel_tx,
+        paste: paste_tx,
+    });
     drop(running);
 
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let outcome = drive_login(&handle, service, &mut child, cancel_rx).await;
+        let outcome = drive_login(&handle, service, &mut child, cancel_rx, paste_rx).await;
         let _ = child.kill().await;
         let state = handle.state::<ConnectState>();
         {
             let mut slot = state.sign_in.lock().await;
-            if slot.as_ref().is_some_and(|(n, _, _)| *n == seq) {
+            if slot.as_ref().is_some_and(|s| s.seq == seq) {
                 *slot = None;
             }
         }
@@ -389,6 +456,7 @@ pub async fn connect_sign_in(
             provider,
             phase,
             step: None,
+            link: message.as_deref().and_then(omp_auth::failure_link),
             message,
         };
         if matches!(outcome, LoginOutcome::Cancelled) {
@@ -446,10 +514,12 @@ async fn drive_login(
     service: SubscriptionService,
     child: &mut tokio::process::Child,
     mut cancel: oneshot::Receiver<()>,
+    mut paste: mpsc::Receiver<String>,
 ) -> LoginOutcome {
     let provider = ProviderId::from_subscription(service);
     // stdin stays open until the login ends: omp's code prompt races the
     // browser callback, and a closed stdin would end the race as a failure.
+    // A code pasted in the app is written to it ([`connect_sign_in_paste`]).
     let mut stdin = child.stdin.take();
     let Some(mut stdout) = child.stdout.take() else {
         return LoginOutcome::Failed("The sign-in could not start.".into());
@@ -471,15 +541,42 @@ async fn drive_login(
     let mut split = LineSplitter::default();
     let mut parser = LoginParser::default();
     let mut saved = false;
-    let mut answered = false;
+    let mut paste_offered = false;
     let mut buf = vec![0u8; 8192];
     let deadline = tokio::time::sleep(omp_auth::LOGIN_TIMEOUT);
     tokio::pin!(deadline);
+    let step_event = |step: LoginStep| SignInEvent {
+        provider,
+        phase: "step",
+        step: Some(step),
+        message: None,
+        link: None,
+    };
     loop {
         let read = tokio::select! {
             _ = &mut cancel => return LoginOutcome::Cancelled,
             _ = &mut deadline => {
                 return LoginOutcome::Failed(omp_auth::SIGN_IN_CANCELLED.into());
+            }
+            Some(line) = paste.recv() => {
+                // Written only once omp asked for it (a line sent earlier would be
+                // read before the question and lost); never logged.
+                let written = match stdin.as_mut() {
+                    Some(input) if paste_offered => {
+                        input.write_all(line.as_bytes()).await.is_ok() && input.flush().await.is_ok()
+                    }
+                    _ => false,
+                };
+                if !written {
+                    return LoginOutcome::Failed("The pasted code could not be passed on. Try again.".into());
+                }
+                emit(
+                    app,
+                    step_event(LoginStep::Progress {
+                        message: "Checking the pasted code…".into(),
+                    }),
+                );
+                continue;
             }
             read = stdout.read(&mut buf) => read,
         };
@@ -488,34 +585,21 @@ async fn drive_login(
             Ok(n) => n,
         };
         let lines = split.push(&String::from_utf8_lossy(&buf[..n]));
-        for line in lines {
-            if let Some(step) = parser.feed(&line) {
+        for line in &lines {
+            if let Some(step) = parser.feed(line) {
                 if let Err(message) = take_step(app, service, &step) {
                     return LoginOutcome::Failed(message);
                 }
                 saved |= step == LoginStep::Saved;
-                emit(
-                    app,
-                    SignInEvent {
-                        provider,
-                        phase: "step",
-                        step: Some(step),
-                        message: None,
-                    },
-                );
+                emit(app, step_event(step));
             }
         }
-        if !answered {
-            if let (Some(answer), Some(input)) = (
-                omp_auth::prompt_answer(service, split.pending()),
-                stdin.as_mut(),
-            ) {
-                answered = true;
-                if input.write_all(answer.as_bytes()).await.is_err() || input.flush().await.is_err()
-                {
-                    return LoginOutcome::Failed("The sign-in could not continue.".into());
-                }
-            }
+        if !paste_offered
+            && (lines.iter().any(|l| omp_auth::asks_for_paste(l))
+                || omp_auth::asks_for_paste(split.pending()))
+        {
+            paste_offered = true;
+            emit(app, step_event(LoginStep::PasteCode));
         }
     }
     if let Some(step) = split.finish().and_then(|rest| parser.feed(&rest)) {
@@ -540,10 +624,38 @@ async fn drive_login(
 /// Stop the running sign-in.
 #[tauri::command]
 pub async fn connect_sign_in_cancel(state: State<'_, ConnectState>) -> ConnectResult<()> {
-    if let Some((_, _, cancel)) = state.sign_in.lock().await.take() {
-        let _ = cancel.send(());
+    if let Some(running) = state.sign_in.lock().await.take() {
+        let _ = running.cancel.send(());
     }
     Ok(())
+}
+
+/// Finish the running sign-in with the code, or the whole address the browser was
+/// sent back to, when the browser could not reach the sign-in's callback on this
+/// computer. Offered once the login asks for it ([`LoginStep::PasteCode`]); the
+/// runtime checks the code. The text is never logged or audited.
+#[tauri::command]
+pub async fn connect_sign_in_paste(
+    code: String,
+    state: State<'_, ConnectState>,
+) -> ConnectResult<()> {
+    let line = omp_auth::paste_line(&code).ok_or_else(|| {
+        ConnectError::new(
+            "invalid",
+            "Paste the code or the whole address from the browser, on one line.",
+        )
+    })?;
+    let running = state.sign_in.lock().await;
+    let Some(running) = running.as_ref() else {
+        return Err(ConnectError::new(
+            "not_connected",
+            "No sign-in is waiting for a code. Start it again.",
+        ));
+    };
+    running
+        .paste
+        .try_send(line)
+        .map_err(|_| ConnectError::new("busy", "A pasted code is already being checked."))
 }
 
 /// Sign out of a subscription (removes the account from Shodh's runtime only).
@@ -1284,29 +1396,36 @@ mod tests {
         let state = ConnectState::default();
         assert!(state.signed_in().is_empty());
         let statuses = state.subscription_statuses();
-        assert_eq!(statuses.len(), 4);
+        assert_eq!(statuses.len(), 3);
         assert!(statuses.iter().all(|s| s.state == SignInState::SignedOut));
-        let claude = statuses
-            .iter()
-            .find(|s| s.provider == ProviderId::ClaudeSub)
-            .unwrap();
-        assert_eq!(claude.note, Some(CLAUDE_TERMS_NOTE));
-        assert!(statuses
-            .iter()
-            .filter(|s| s.provider != ProviderId::ClaudeSub)
-            .all(|s| s.note.is_none()));
+        let status = |provider| statuses.iter().find(|s| s.provider == provider).unwrap();
+        assert_eq!(status(ProviderId::ClaudeSub).note, Some(CLAUDE_TERMS_NOTE));
+        assert_eq!(status(ProviderId::ClaudeSub).warning, None);
+        assert_eq!(status(ProviderId::AntigravitySub).note, None);
+        assert_eq!(
+            status(ProviderId::AntigravitySub).warning,
+            Some(ANTIGRAVITY_TERMS_WARNING)
+        );
+        assert_eq!(status(ProviderId::ChatGptSub).note, None);
+        assert_eq!(status(ProviderId::ChatGptSub).warning, None);
+        // The warning is one short line (the UI shows no paragraphs).
+        assert!(ANTIGRAVITY_TERMS_WARNING.split_whitespace().count() <= 15);
 
         state.set_status(
-            SubscriptionService::Copilot,
+            SubscriptionService::Antigravity,
             SignInState::Connected,
-            vec!["octo".into()],
+            vec!["ada@example.com".into()],
         );
         state.set_status(
             SubscriptionService::Claude,
             SignInState::Expired,
             vec!["a@b".into()],
         );
-        assert_eq!(state.signed_in(), vec![ProviderId::CopilotSub]);
+        assert_eq!(state.signed_in(), vec![ProviderId::AntigravitySub]);
+        assert_eq!(
+            local_only_sign_in_refusal(ProviderId::AntigravitySub).code,
+            "local_only"
+        );
     }
 
     #[test]

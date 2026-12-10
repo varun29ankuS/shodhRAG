@@ -35,12 +35,9 @@ pub enum ProviderId {
     /// ChatGPT Plus/Pro, signed in.
     #[serde(rename = "chatgpt-sub")]
     ChatGptSub,
-    /// GitHub Copilot, signed in.
-    #[serde(rename = "copilot-sub")]
-    CopilotSub,
-    /// Google Gemini (Gemini CLI sign-in).
-    #[serde(rename = "gemini-sub")]
-    GeminiSub,
+    /// Google Antigravity, signed in (Antigravity's own Google sign-in).
+    #[serde(rename = "antigravity-sub")]
+    AntigravitySub,
     /// LM Studio on this computer.
     #[serde(rename = "lmstudio")]
     LmStudio,
@@ -65,7 +62,7 @@ pub enum ProviderKind {
 }
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 13] = [
+    pub const ALL: [ProviderId; 12] = [
         ProviderId::OpenRouter,
         ProviderId::Anthropic,
         ProviderId::OpenAI,
@@ -74,8 +71,7 @@ impl ProviderId {
         ProviderId::Ollama,
         ProviderId::ClaudeSub,
         ProviderId::ChatGptSub,
-        ProviderId::CopilotSub,
-        ProviderId::GeminiSub,
+        ProviderId::AntigravitySub,
         ProviderId::LmStudio,
         ProviderId::Sarvam,
         ProviderId::Custom,
@@ -105,8 +101,7 @@ impl ProviderId {
             ProviderId::Ollama => "ollama",
             ProviderId::ClaudeSub => "claude-sub",
             ProviderId::ChatGptSub => "chatgpt-sub",
-            ProviderId::CopilotSub => "copilot-sub",
-            ProviderId::GeminiSub => "gemini-sub",
+            ProviderId::AntigravitySub => "antigravity-sub",
             ProviderId::LmStudio => "lmstudio",
             ProviderId::Sarvam => "sarvam",
             ProviderId::Custom => "custom",
@@ -134,8 +129,7 @@ impl ProviderId {
             ProviderId::LmStudio => "LM Studio",
             ProviderId::ClaudeSub => SubscriptionService::Claude.label(),
             ProviderId::ChatGptSub => SubscriptionService::ChatGpt.label(),
-            ProviderId::CopilotSub => SubscriptionService::Copilot.label(),
-            ProviderId::GeminiSub => SubscriptionService::Gemini.label(),
+            ProviderId::AntigravitySub => SubscriptionService::Antigravity.label(),
             ProviderId::Sarvam => "Sarvam",
             ProviderId::Custom => "OpenAI-compatible",
         }
@@ -144,10 +138,9 @@ impl ProviderId {
     pub fn kind(self) -> ProviderKind {
         match self {
             ProviderId::Ollama | ProviderId::LmStudio => ProviderKind::Local,
-            ProviderId::ClaudeSub
-            | ProviderId::ChatGptSub
-            | ProviderId::CopilotSub
-            | ProviderId::GeminiSub => ProviderKind::Subscription,
+            ProviderId::ClaudeSub | ProviderId::ChatGptSub | ProviderId::AntigravitySub => {
+                ProviderKind::Subscription
+            }
             ProviderId::OpenRouter
             | ProviderId::Anthropic
             | ProviderId::OpenAI
@@ -162,8 +155,7 @@ impl ProviderId {
         match self {
             ProviderId::ClaudeSub => Some(SubscriptionService::Claude),
             ProviderId::ChatGptSub => Some(SubscriptionService::ChatGpt),
-            ProviderId::CopilotSub => Some(SubscriptionService::Copilot),
-            ProviderId::GeminiSub => Some(SubscriptionService::Gemini),
+            ProviderId::AntigravitySub => Some(SubscriptionService::Antigravity),
             ProviderId::OpenRouter
             | ProviderId::Anthropic
             | ProviderId::OpenAI
@@ -180,8 +172,7 @@ impl ProviderId {
         match service {
             SubscriptionService::Claude => ProviderId::ClaudeSub,
             SubscriptionService::ChatGpt => ProviderId::ChatGptSub,
-            SubscriptionService::Copilot => ProviderId::CopilotSub,
-            SubscriptionService::Gemini => ProviderId::GeminiSub,
+            SubscriptionService::Antigravity => ProviderId::AntigravitySub,
         }
     }
 
@@ -198,8 +189,9 @@ impl ProviderId {
             ProviderId::LmStudio => ApiProvider::LmStudio,
             ProviderId::ClaudeSub => ApiProvider::Subscription(SubscriptionService::Claude),
             ProviderId::ChatGptSub => ApiProvider::Subscription(SubscriptionService::ChatGpt),
-            ProviderId::CopilotSub => ApiProvider::Subscription(SubscriptionService::Copilot),
-            ProviderId::GeminiSub => ApiProvider::Subscription(SubscriptionService::Gemini),
+            ProviderId::AntigravitySub => {
+                ApiProvider::Subscription(SubscriptionService::Antigravity)
+            }
             ProviderId::Sarvam | ProviderId::Custom => return None,
         })
     }
@@ -237,8 +229,7 @@ impl ProviderId {
             ProviderId::LmStudio => "lm-studio",
             ProviderId::ClaudeSub => SubscriptionService::Claude.omp_provider(),
             ProviderId::ChatGptSub => SubscriptionService::ChatGpt.omp_provider(),
-            ProviderId::CopilotSub => SubscriptionService::Copilot.omp_provider(),
-            ProviderId::GeminiSub => SubscriptionService::Gemini.omp_provider(),
+            ProviderId::AntigravitySub => SubscriptionService::Antigravity.omp_provider(),
             ProviderId::Sarvam => super::endpoint::SARVAM_OMP_PROVIDER,
             ProviderId::Custom => super::endpoint::CUSTOM_OMP_PROVIDER,
         }
@@ -1025,7 +1016,7 @@ mod tests {
     #[test]
     fn subscriptions_come_before_keys_in_the_fast_fallback() {
         let failed = ModelRef::new(ProviderId::OpenAI, "gpt-5.5");
-        let connected = [ProviderId::OpenAI, ProviderId::CopilotSub];
+        let connected = [ProviderId::OpenAI, ProviderId::AntigravitySub];
         let catalog = catalog_for(&connected);
         let chosen = choose_fallback(&FallbackContext {
             current: &failed,
@@ -1037,7 +1028,7 @@ mod tests {
         });
         assert_eq!(
             chosen,
-            Some(ModelRef::new(ProviderId::CopilotSub, "gpt-5-mini"))
+            Some(ModelRef::new(ProviderId::AntigravitySub, "gemini-3-flash"))
         );
     }
 

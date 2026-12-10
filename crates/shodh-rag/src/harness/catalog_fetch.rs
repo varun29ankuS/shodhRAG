@@ -652,7 +652,7 @@ mod tests {
             .unwrap()
             .url
             .starts_with("https://api.x.ai/"));
-        for p in [P::Ollama, P::LmStudio, P::ClaudeSub, P::CopilotSub] {
+        for p in [P::Ollama, P::LmStudio, P::ClaudeSub, P::AntigravitySub] {
             assert!(key_check(p).is_none());
         }
         for p in P::KEYED {

@@ -241,6 +241,7 @@
     "model_set_base_url": { "excluded": "A base URL redirects the user's documents and API key to another server; user-only." },
     "connect_sign_in": { "excluded": "Signing in to a subscription connects the user's account; only the user may sign in." },
     "connect_sign_in_cancel": { "excluded": "Cancels the user's own sign-in." },
+    "connect_sign_in_paste": { "excluded": "Finishes the user's own sign-in with the code from their browser; only the user may sign in." },
     "connect_sign_out": { "excluded": "Removes a connected account; user-only." },
     "connect_save_key": { "excluded": "API keys are secrets; the assistant never sees, sets or deletes them." },
     "connect_remove_key": { "excluded": "API keys are secrets; the assistant never sees, sets or deletes them." },

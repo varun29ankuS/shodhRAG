@@ -387,6 +387,8 @@ pub fn run() {
             // `models_loaded` turns true at the end, so background work that calls a
             // model (evidence table fills) never starts before the model and key are known.
             let (models_loaded_tx, models_loaded) = tokio::sync::watch::channel(false);
+            // The removed sign-ins' launch step waits for the model settings too.
+            let sign_ins_loaded = models_loaded.clone();
             let llm_bootstrap_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let llm_state = llm_bootstrap_handle.state::<LLMState>();
@@ -587,6 +589,10 @@ pub fn run() {
             // Once: an OpenAI or OpenRouter base URL saved by an earlier version never
             // reached the runtime; the Inbox says so and the setting is removed.
             model_picker_commands::retire_base_urls_on_launch(app.handle());
+            // Once: the GitHub Copilot and Google Gemini sign-ins are removed. After the
+            // chosen model moved off them, the Inbox says what changed and their saved
+            // accounts are deleted from Shodh's own accounts folder.
+            model_picker_commands::retire_sign_ins_on_launch(app.handle(), sign_ins_loaded);
             // The Slack connector: connects only when the user left it on (and
             // Local-only mode is off); otherwise nothing runs.
             app.manage(connectors::slack::SlackState::new(
@@ -807,6 +813,7 @@ pub fn run() {
             model_picker_commands::model_set_base_url,
             connect_commands::connect_sign_in,
             connect_commands::connect_sign_in_cancel,
+            connect_commands::connect_sign_in_paste,
             connect_commands::connect_sign_out,
             connect_commands::connect_save_key,
             connect_commands::connect_set_lmstudio_token,

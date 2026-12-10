@@ -7,7 +7,7 @@
  */
 import { formatCost, formatMs, formatTokens } from '../agent/format.ts';
 import { agentModeInfo, parseAgentMode } from '../agent/agentModes.ts';
-import { PROVIDER_LABELS } from '../modelPicker/modelTypes.ts';
+import { PROVIDER_LABELS, RETIRED_PROVIDER_LABELS } from '../modelPicker/modelTypes.ts';
 
 /** Which icon an entry shows (mapped to a lucide icon in AuditTable). */
 export type EventIcon =
@@ -109,7 +109,7 @@ function providerName(id: unknown): string {
   const provider = str(id);
   if (!provider) return 'a provider';
   if (provider === 'local') return 'a model on this computer';
-  return (PROVIDER_LABELS as Record<string, string>)[provider] ?? humanize(provider);
+  return (PROVIDER_LABELS as Record<string, string>)[provider] ?? RETIRED_PROVIDER_LABELS[provider] ?? humanize(provider);
 }
 
 function text(value: string): Segment {
@@ -323,6 +323,16 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         text('For '),
         strong(providers.length > 0 ? providers.join(' and ') : 'a provider'),
         text(' · it was never used'),
+      ]);
+    }
+    case 'sign_in_retired': {
+      const providers = Array.isArray(p.providers) ? p.providers.map(providerName) : [];
+      const to = obj(p.to);
+      const target = to ? [str(to.provider) ? providerName(to.provider) : null, str(to.model)].filter(Boolean).join(' · ') : '';
+      const moved: Segment[] = p.moved !== true ? [] : target ? [text(' · now '), strong(target)] : [text(' · no model chosen')];
+      return sentence('settings', providers.length > 1 ? 'Sign-ins removed' : 'Sign-in removed', [
+        strong(providers.length > 0 ? providers.join(' and ') : 'A sign-in'),
+        ...moved,
       ]);
     }
     case 'endpoint_connect': {

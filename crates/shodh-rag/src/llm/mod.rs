@@ -107,18 +107,16 @@ pub enum SubscriptionService {
     Claude,
     /// ChatGPT Plus or Pro (Codex).
     ChatGpt,
-    /// GitHub Copilot.
-    Copilot,
-    /// Google Gemini (the Gemini CLI sign-in, Cloud Code Assist).
-    Gemini,
+    /// Google Antigravity (Gemini, Claude and GPT-OSS models through Google's
+    /// Cloud Code Assist, with Antigravity's own sign-in).
+    Antigravity,
 }
 
 impl SubscriptionService {
-    pub const ALL: [SubscriptionService; 4] = [
+    pub const ALL: [SubscriptionService; 3] = [
         SubscriptionService::Claude,
         SubscriptionService::ChatGpt,
-        SubscriptionService::Copilot,
-        SubscriptionService::Gemini,
+        SubscriptionService::Antigravity,
     ];
 
     /// The runtime's (omp 18.4.10) provider id for this subscription.
@@ -126,8 +124,7 @@ impl SubscriptionService {
         match self {
             SubscriptionService::Claude => "anthropic",
             SubscriptionService::ChatGpt => "openai-codex",
-            SubscriptionService::Copilot => "github-copilot",
-            SubscriptionService::Gemini => "google-gemini-cli",
+            SubscriptionService::Antigravity => "google-antigravity",
         }
     }
 
@@ -135,8 +132,7 @@ impl SubscriptionService {
         match self {
             SubscriptionService::Claude => "Claude (Pro/Max)",
             SubscriptionService::ChatGpt => "ChatGPT (Plus/Pro)",
-            SubscriptionService::Copilot => "GitHub Copilot",
-            SubscriptionService::Gemini => "Google Gemini",
+            SubscriptionService::Antigravity => "Google Antigravity",
         }
     }
 }

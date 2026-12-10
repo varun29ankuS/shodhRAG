@@ -2031,6 +2031,12 @@ jobs:
           # its dialog would cover the page the probe's second part checks.
           New-Item -ItemType Directory -Force (Join-Path $data 'ui_state') | Out-Null
           Set-Content -Encoding ascii -Path (Join-Path $data 'ui_state\first_run.json') -Value '{"status":"skipped","step":"welcome"}'
+          # Settings as Shodh 0.0.11 left them for a person answering with GitHub Copilot, a sign-in
+          # this version removed: the launch moves the model off it (to none: nothing else is
+          # connected here) and the Inbox says so (the tour's inbox-sign-in-removed scene). Code
+          # mode stays off as on a new profile; the "needs you" desktop notification is off so
+          # no toast covers the pixels the probe reads.
+          Set-Content -Encoding ascii -Path (Join-Path $data 'app_settings.json') -Value '{"code":{"enabled":false},"notifications":{"needsYou":false},"models":{"chosen":{"provider":"copilot-sub","model":"gpt-5.5"},"recent":[{"provider":"copilot-sub","model":"gpt-5.5"}],"pick":"best","providerOrder":["copilot-sub"]}}'
           $log = Join-Path $data 'logs\shodh.log'
           $env:SHODH_DATA_DIR = $data
           $env:SHODH_LAUNCH_PROBE = 'embedded-preview'
@@ -2108,7 +2114,7 @@ jobs:
             # and TOUR_THEMES; scripts/release/test/release-jobs.test.mjs keeps them equal).
             # After a failure Wait-Line returns at once and no picture is taken.
             $tourViews = 'ask', 'artifacts', 'library', 'workspaces', 'connectors', 'tasks', 'automations', 'activity', 'settings'
-            $tourScenes = 'conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty'
+            $tourScenes = 'conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty'
             $tourThemes = 'dark', 'light'
             $tourShots = 0
             foreach ($theme in $tourThemes) {

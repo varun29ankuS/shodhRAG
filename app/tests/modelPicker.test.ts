@@ -235,9 +235,20 @@ test('subscriptions and local servers: prices, sections and run names', () => {
   const sections = pickerSections([plan, HAIKU], EMPTY_MODEL_PREFS, '');
   assert.deepEqual(sections.map(s => s.id), ['subscription', 'paid']);
   assert.equal(sections[0].title, 'Your plans');
-  assert.deepEqual(modelRefFromRun('github-copilot/gpt-5.5'), { provider: 'copilot-sub', model: 'gpt-5.5' });
+  assert.deepEqual(modelRefFromRun('google-antigravity/gemini-3.1-pro'), { provider: 'antigravity-sub', model: 'gemini-3.1-pro' });
   assert.deepEqual(modelRefFromRun('lm-studio/qwen3-8b'), { provider: 'lmstudio', model: 'qwen3-8b' });
-  assert.deepEqual(modelRefFromRun('google-gemini-cli/gemini-3.1-pro-preview'), { provider: 'gemini-sub', model: 'gemini-3.1-pro-preview' });
+  // A run of a removed sign-in (an older transcript) names no model of this version.
+  assert.equal(modelRefFromRun('github-copilot/gpt-5.5'), null);
+  assert.equal(modelRefFromRun('google-gemini-cli/gemini-3.1-pro-preview'), null);
+  // Settings of an older version naming them read without them.
+  const prefs = readModelPrefs({
+    chosen: { provider: 'copilot-sub', model: 'gpt-5.5' },
+    recent: [{ provider: 'gemini-sub', model: 'gemini-2.5-pro' }, { provider: 'claude-sub', model: 'claude-opus-5-5' }],
+    providerOrder: ['copilot-sub', 'claude-sub'],
+  });
+  assert.equal(prefs.chosen, null);
+  assert.deepEqual(prefs.recent, [{ provider: 'claude-sub', model: 'claude-opus-5-5' }]);
+  assert.deepEqual(prefs.providerOrder, ['claude-sub']);
 });
 
 test('picks, fallback order and base URLs are read from settings', () => {

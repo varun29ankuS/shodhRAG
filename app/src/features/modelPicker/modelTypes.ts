@@ -14,8 +14,7 @@ export type ProviderId =
   | 'ollama'
   | 'claude-sub'
   | 'chatgpt-sub'
-  | 'copilot-sub'
-  | 'gemini-sub'
+  | 'antigravity-sub'
   | 'lmstudio'
   | 'sarvam'
   | 'custom';
@@ -29,8 +28,7 @@ export const PROVIDERS: readonly ProviderId[] = [
   'ollama',
   'claude-sub',
   'chatgpt-sub',
-  'copilot-sub',
-  'gemini-sub',
+  'antigravity-sub',
   'lmstudio',
   'sarvam',
   'custom',
@@ -45,11 +43,19 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   ollama: 'Ollama',
   'claude-sub': 'Claude (Pro/Max)',
   'chatgpt-sub': 'ChatGPT (Plus/Pro)',
-  'copilot-sub': 'GitHub Copilot',
-  'gemini-sub': 'Google Gemini',
+  'antigravity-sub': 'Google Antigravity',
   lmstudio: 'LM Studio',
   sarvam: 'Sarvam',
   custom: 'OpenAI-compatible',
+};
+
+/**
+ * Sign-ins Shodh no longer offers (removed in 0.0.12), by their old provider ids: older
+ * Activity entries still name them.
+ */
+export const RETIRED_PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  'copilot-sub': 'GitHub Copilot',
+  'gemini-sub': 'Google Gemini',
 };
 
 /** OpenAI-compatible endpoints connected with an address (fixed for Sarvam) and a key. */
@@ -224,7 +230,10 @@ export interface SubscriptionStatus {
   label: string;
   state: SignInState;
   accounts: string[];
+  /** Always shown next to the button (Claude's terms). */
   note: string | null;
+  /** Shown before the sign-in opens, which starts only once the person continues (Antigravity's terms). */
+  warning?: string | null;
 }
 
 export interface KeyStatus {
@@ -470,8 +479,7 @@ const RUNTIME_PROVIDERS: Record<string, ProviderId> = {
   xai: 'grok',
   ollama: 'ollama',
   'openai-codex': 'chatgpt-sub',
-  'github-copilot': 'copilot-sub',
-  'google-gemini-cli': 'gemini-sub',
+  'google-antigravity': 'antigravity-sub',
   'lm-studio': 'lmstudio',
   'shodh-sarvam': 'sarvam',
   'shodh-custom': 'custom',

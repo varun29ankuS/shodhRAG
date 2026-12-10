@@ -94,6 +94,14 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'endpoint_connect', provider: 'custom', encrypted: false, models: 1 } },
   { eventType: 'settings_change', payload: { action: 'endpoint_remove', provider: 'sarvam' } },
   { eventType: 'settings_change', payload: { action: 'base_url_retired', providers: ['openai'] } },
+  { eventType: 'settings_change', payload: { action: 'provider_connection', provider: 'copilot-sub', change: 'sign_in' } },
+  { eventType: 'settings_change', payload: { action: 'provider_connection', provider: 'antigravity-sub', change: 'sign_in' } },
+  {
+    eventType: 'settings_change',
+    payload: { action: 'sign_in_retired', providers: ['copilot-sub', 'gemini-sub'], moved: true, from: { provider: 'copilot-sub', model: 'gpt-5.5' }, to: { provider: 'claude-sub', model: 'claude-opus-5-5' }, automations: false, accountsDeleted: 2 },
+  },
+  { eventType: 'settings_change', payload: { action: 'sign_in_retired', providers: ['gemini-sub'], moved: true, from: { provider: 'gemini-sub', model: 'gemini-2.5-pro' }, to: null, automations: false, accountsDeleted: 0 } },
+  { eventType: 'settings_change', payload: { action: 'sign_in_retired', providers: ['copilot-sub'], moved: false, from: null, to: null, automations: false, accountsDeleted: 1 } },
   { eventType: 'settings_change', payload: { action: 'base_url_retired', providers: ['openai', 'openrouter'] } },
   { eventType: 'settings_change', payload: { action: 'model_switch', mode: 'external', provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct', cloud: true } },
   { eventType: 'settings_change', payload: { action: 'model_switch', mode: 'local', provider: 'local', model: 'qwen2.5-7b.gguf', cloud: false } },
@@ -285,6 +293,18 @@ test('an action this version does not know still reads as words', () => {
   const type = describeEvent({ eventType: 'brand_new_type', payload: { a: 1 } });
   assert.equal(type.known, false);
   assert.equal(unreadable(sentenceText(type)), null);
+});
+
+test('a removed sign-in reads by its name, with where answers went', () => {
+  const moved = describeEvent({
+    eventType: 'settings_change',
+    payload: { action: 'sign_in_retired', providers: ['copilot-sub', 'gemini-sub'], moved: true, to: { provider: 'claude-sub', model: 'claude-opus-5-5' } },
+  });
+  assert.equal(sentenceText(moved), 'Sign-ins removed · GitHub Copilot and Google Gemini · now Claude (Pro/Max) · claude-opus-5-5');
+  const none = describeEvent({ eventType: 'settings_change', payload: { action: 'sign_in_retired', providers: ['gemini-sub'], moved: true, to: null } });
+  assert.equal(sentenceText(none), 'Sign-in removed · Google Gemini · no model chosen');
+  const old = describeEvent({ eventType: 'settings_change', payload: { action: 'provider_connection', provider: 'copilot-sub', change: 'sign_out' } });
+  assert.equal(sentenceText(old), 'Signed out · GitHub Copilot');
 });
 
 test('ids read as words', () => {

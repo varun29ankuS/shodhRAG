@@ -89,7 +89,8 @@ export const SIGN_IN_EVENT = 'connect-sign-in';
 
 export type SignInStep =
   | { kind: 'open_page'; url: string }
-  | { kind: 'device_code'; code: string }
+  /** The sign-in also takes the code, or the whole address the browser was sent to, pasted here. */
+  | { kind: 'paste_code' }
   | { kind: 'progress'; message: string }
   | { kind: 'saved' };
 
@@ -98,12 +99,16 @@ export interface SignInEvent {
   phase: 'step' | 'connected' | 'failed' | 'cancelled';
   step?: SignInStep;
   message?: string;
+  /** A failed sign-in's page to open (Google's account verification). */
+  link?: string;
 }
 
 /** The three ways to connect (Settings → Model → Connect). */
 export const connectApi = {
   signIn: (provider: ProviderId) => connectCall<void>('connect_sign_in', { provider }),
   cancelSignIn: () => connectCall<void>('connect_sign_in_cancel'),
+  /** Finish the running sign-in with the code (or the browser's whole address) pasted here. */
+  pasteSignInCode: (code: string) => connectCall<void>('connect_sign_in_paste', { code }),
   signOut: (provider: ProviderId) => connectCall<void>('connect_sign_out', { provider }),
   saveKey: (key: string, provider: ProviderId | null) =>
     connectCall<{ provider: ProviderId; label: string }>('connect_save_key', { key, provider }),

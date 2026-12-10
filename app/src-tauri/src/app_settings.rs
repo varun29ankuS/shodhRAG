@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use shodh_rag::audit::{AuditEventType, AuditRecord};
 use shodh_rag::harness::model_choice::ModelPrefs;
 use shodh_rag::harness::modes::AgentMode;
+use shodh_rag::harness::retired_sign_ins::{self, RetiredSignIns};
 use shodh_rag::user_memory::learn::{
     LearnCaps, LearnMode, DEFAULT_AUTO_MIN_CONFIDENCE, MAX_CALLS_PER_DAY_LIMIT,
     MAX_INPUT_CHARS_LIMIT, MAX_PROPOSALS_LIMIT,
@@ -591,6 +592,50 @@ pub struct AppSettings {
     /// Automatic ([`with_automatic_learning`]). Kept outside `memory`, which the UI saves
     /// whole, so a user who chooses Ask afterwards is never moved again.
     pub learn_auto_migrated: bool,
+    /// The sign-ins removed in 0.0.12 (GitHub Copilot, Google Gemini) that this file
+    /// named, removed from it when read ([`parse_settings`]) and kept here until the
+    /// launch step has moved the chosen model, told the person and removed the stored
+    /// accounts (`model_picker_commands::retire_sign_ins_on_launch`). A record this
+    /// version cannot read is read as new, never as a damaged file.
+    #[serde(deserialize_with = "readable_retired_sign_ins")]
+    pub retired_sign_ins: RetiredSignIns,
+}
+
+fn readable_retired_sign_ins<'de, D>(deserializer: D) -> Result<RetiredSignIns, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let stored = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(stored).unwrap_or_default())
+}
+
+/// Removes the sign-ins Shodh no longer offers from the stored settings (`raw`, the
+/// file's JSON) before it is read, so a file of an earlier version that names them
+/// always loads with every other setting as it was. What was removed is added to the
+/// file's `retiredSignIns` record (see [`AppSettings::retired_sign_ins`]).
+fn without_retired_sign_ins(raw: &mut Value) {
+    let Some(file) = raw.as_object_mut() else {
+        return;
+    };
+    let mut found: RetiredSignIns = file
+        .get("retiredSignIns")
+        .cloned()
+        .and_then(|stored| serde_json::from_value(stored).ok())
+        .unwrap_or_default();
+    if let Some(models) = file.get_mut("models") {
+        retired_sign_ins::strip_models(models, &mut found);
+    }
+    if let Some(model) = file
+        .get_mut("automations")
+        .and_then(|automations| automations.get_mut("model"))
+    {
+        if let Some(taken) = retired_sign_ins::take_model(model, &mut found) {
+            found.automations = Some(taken);
+        }
+    }
+    if let Ok(record) = serde_json::to_value(&found) {
+        file.insert("retiredSignIns".to_string(), record);
+    }
 }
 
 /// The one-time move to automatic learning: settings that still say Ask (the default every
@@ -611,7 +656,8 @@ fn with_automatic_learning(mut settings: AppSettings) -> AppSettings {
 /// had a setting, when it was always available: it stays on for that user. A new
 /// profile ([`AppSettings::default`]) has it off.
 fn parse_settings(text: &str) -> Result<AppSettings, String> {
-    let raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut raw: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    without_retired_sign_ins(&mut raw);
     let had_code_setting = raw.get("code").is_some();
     let mut settings = serde_json::from_value::<AppSettings>(raw).map_err(|e| e.to_string())?;
     if !had_code_setting {
@@ -1155,6 +1201,191 @@ pub async fn set_answer_preferences(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
+
+    /// A settings file as Shodh 0.0.11 wrote it (the `AppSettings` of tag v0.0.11), with
+    /// GitHub Copilot chosen from Best quality, a Google Gemini backup, both in the recent,
+    /// starred and order lists, an OpenAI base URL (retired by #226) and every other
+    /// setting away from its default.
+    const SETTINGS_0_0_11: &str = include_str!("../tests/fixtures/settings-0.0.11.json");
+
+    /// Every setting stored at `path` reads back as stored (fields this version
+    /// added since are not compared).
+    fn assert_kept(stored: &Value, read: &Value, path: &str) {
+        match stored.as_object() {
+            Some(fields) => {
+                for (field, value) in fields {
+                    assert_kept(value, &read[field], &format!("{path}.{field}"));
+                }
+            }
+            None => assert_eq!(read, stored, "{path}"),
+        }
+    }
+
+    #[test]
+    fn a_0_0_11_file_naming_the_removed_sign_ins_loads_with_every_other_setting_kept() {
+        let stored: Value = serde_json::from_str(SETTINGS_0_0_11).unwrap();
+        // The file the strict reader of this version would refuse.
+        assert!(serde_json::from_str::<AppSettings>(SETTINGS_0_0_11).is_err());
+
+        let settings = parse_settings(SETTINGS_0_0_11).expect("a 0.0.11 file always loads");
+        let read = serde_json::to_value(&settings).unwrap();
+        for section in [
+            "preferences",
+            "policy",
+            "background",
+            "memory",
+            "answers",
+            "updates",
+            "notifications",
+            "tables",
+            "connectors",
+            "code",
+            "agent",
+            "indexing",
+            "seeded",
+            "learnAutoMigrated",
+        ] {
+            assert_kept(&stored[section], &read[section], section);
+        }
+
+        // The models: only the removed sign-ins are gone.
+        let models = &settings.models;
+        assert_eq!(models.chosen, None);
+        assert_eq!(models.fallback, None);
+        assert_eq!(
+            models.recent,
+            [
+                ModelRef::new(ProviderId::ClaudeSub, "claude-opus-5-5"),
+                ModelRef::new(
+                    ProviderId::OpenRouter,
+                    "nvidia/nemotron-3-super-120b-a12b:free"
+                ),
+            ]
+        );
+        assert_eq!(
+            models.favourites,
+            [ModelRef::new(ProviderId::Anthropic, "claude-sonnet-5-5")]
+        );
+        assert_eq!(
+            models.provider_order,
+            [ProviderId::ClaudeSub, ProviderId::Anthropic]
+        );
+        assert!(models.always_fall_back && models.env_keys_migrated);
+        assert_eq!(
+            models.pick,
+            Some(shodh_rag::harness::model_picks::Pick::Best)
+        );
+        // #226's retired base URL is still there for its own launch step.
+        let sanitized = models.clone().sanitized();
+        assert_eq!(sanitized.retired_base_urls().len(), 1);
+        assert_eq!(
+            sanitized.base_url(ProviderId::Anthropic),
+            Some("https://anthropic-gw.example.com")
+        );
+
+        // What was removed waits for the launch step.
+        let retired = &settings.retired_sign_ins;
+        assert_eq!(retired.providers, ["copilot-sub", "gemini-sub"]);
+        assert_eq!(
+            retired.chosen,
+            Some(retired_sign_ins::NamedModel {
+                provider: "copilot-sub".into(),
+                model: "gpt-5.5".into()
+            })
+        );
+        assert!(retired.chosen_to_move() && retired.due() && !retired.done);
+    }
+
+    #[test]
+    fn the_record_survives_saves_until_the_launch_step_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(SETTINGS_FILE), SETTINGS_0_0_11).unwrap();
+        let store = SettingsStore::in_dir(dir.path());
+        let loaded = store.load().unwrap();
+
+        // Any save (here a theme change) writes the file without the removed sign-ins,
+        // and with the record.
+        let (saved, ()) = store
+            .update(|s| {
+                s.preferences.theme = Theme::Dark;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(saved.retired_sign_ins, loaded.retired_sign_ins);
+        assert_eq!(saved.models, loaded.models);
+        let text = std::fs::read_to_string(dir.path().join(SETTINGS_FILE)).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        let mut outside_record = written.clone();
+        outside_record
+            .as_object_mut()
+            .unwrap()
+            .remove("retiredSignIns");
+        let outside = outside_record.to_string();
+        assert!(!outside.contains("copilot-sub") && !outside.contains("gemini-sub"));
+        assert_eq!(
+            store.load().unwrap(),
+            saved,
+            "the saved file reads back the same"
+        );
+
+        // The launch step moves the chosen model, then finishes: nothing is left to do.
+        store
+            .update(|s| {
+                s.models.chosen = Some(ModelRef::new(ProviderId::ClaudeSub, "claude-opus-5-5"));
+                s.retired_sign_ins.moved = true;
+                Ok(())
+            })
+            .unwrap();
+        let moved = store.load().unwrap();
+        assert!(!moved.retired_sign_ins.chosen_to_move());
+        assert!(moved.retired_sign_ins.due());
+        store
+            .update(|s| {
+                s.retired_sign_ins.finished();
+                Ok(())
+            })
+            .unwrap();
+        let done = store.load().unwrap();
+        assert!(
+            !done.retired_sign_ins.due(),
+            "the second launch does nothing"
+        );
+        assert_eq!(
+            done.models.chosen,
+            Some(ModelRef::new(ProviderId::ClaudeSub, "claude-opus-5-5"))
+        );
+        assert_eq!(done.preferences.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn the_automations_model_on_a_removed_sign_in_reads_as_the_chats() {
+        let settings = parse_settings(
+            r#"{"automations":{"model":{"provider":"gemini-sub","model":"gemini-2.5-flash"}},
+                "models":{"chosen":{"provider":"claude-sub","model":"claude-opus-5-5"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.automations.model, None);
+        assert_eq!(
+            settings.models.chosen,
+            Some(ModelRef::new(ProviderId::ClaudeSub, "claude-opus-5-5"))
+        );
+        let retired = &settings.retired_sign_ins;
+        assert_eq!(retired.providers, ["gemini-sub"]);
+        assert_eq!(retired.chosen, None);
+        assert_eq!(
+            retired.automations.as_ref().map(|m| m.model.as_str()),
+            Some("gemini-2.5-flash")
+        );
+        assert!(!retired.chosen_to_move());
+
+        // A file of this version (no removed sign-in) records nothing; an unreadable
+        // record reads as new instead of damaging the file.
+        let current = parse_settings(r#"{"retiredSignIns":{"done":true}}"#).unwrap();
+        assert!(!current.retired_sign_ins.due());
+        let odd = parse_settings(r#"{"retiredSignIns":"not a record"}"#).unwrap();
+        assert_eq!(odd.retired_sign_ins, RetiredSignIns::default());
+    }
 
     #[test]
     fn the_table_call_cap_defaults_to_30_and_an_out_of_range_one_reads_as_the_default() {

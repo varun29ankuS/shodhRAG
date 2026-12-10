@@ -33,6 +33,7 @@ mod omp_live_tests;
 pub mod profile;
 pub mod protocol;
 pub mod provider_error;
+pub mod retired_sign_ins;
 pub mod run_command;
 pub mod session;
 pub mod sidecar;

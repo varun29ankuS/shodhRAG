@@ -42,8 +42,7 @@ pub fn provider_id(provider: &ApiProvider) -> &'static str {
         ApiProvider::Subscription(service) => match service {
             crate::llm::SubscriptionService::Claude => "claude-sub",
             crate::llm::SubscriptionService::ChatGpt => "chatgpt-sub",
-            crate::llm::SubscriptionService::Copilot => "copilot-sub",
-            crate::llm::SubscriptionService::Gemini => "gemini-sub",
+            crate::llm::SubscriptionService::Antigravity => "antigravity-sub",
         },
         // The model id and endpoint can carry credentials in URLs; only the
         // kind is recorded.

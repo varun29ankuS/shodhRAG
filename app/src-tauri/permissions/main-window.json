@@ -82,6 +82,7 @@
           "connect_set_lmstudio_token",
           "connect_sign_in",
           "connect_sign_in_cancel",
+          "connect_sign_in_paste",
           "connect_sign_out",
           "connection_check",
           "connection_status",

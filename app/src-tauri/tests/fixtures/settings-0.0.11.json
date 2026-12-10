@@ -1,0 +1,131 @@
+{
+  "preferences": {
+    "theme": "light",
+    "searchMaxResults": 12,
+    "textSize": "large"
+  },
+  "policy": {
+    "localOnly": false,
+    "webAccess": true
+  },
+  "background": {
+    "closeToTray": false,
+    "closeToTrayExplained": true,
+    "agentIdleMinutes": 15
+  },
+  "memory": {
+    "injectMemories": false,
+    "learnMode": "ask",
+    "learnModel": "gpt-5-mini",
+    "autoMinConfidence": 0.9,
+    "learnCaps": {
+      "maxCallsPerDay": 25,
+      "maxInputCharsPerDay": 200000,
+      "maxProposalsPerDay": 30
+    }
+  },
+  "answers": {
+    "autoRepair": false,
+    "thinkBeforeAnswering": true
+  },
+  "updates": {
+    "checkAutomatically": false
+  },
+  "models": {
+    "chosen": {
+      "provider": "copilot-sub",
+      "model": "gpt-5.5"
+    },
+    "fallback": {
+      "provider": "gemini-sub",
+      "model": "gemini-3-flash-preview"
+    },
+    "alwaysFallBack": true,
+    "allowPaidBackups": false,
+    "stealthAccepted": [],
+    "recent": [
+      {
+        "provider": "copilot-sub",
+        "model": "gpt-5.5"
+      },
+      {
+        "provider": "claude-sub",
+        "model": "claude-opus-5-5"
+      },
+      {
+        "provider": "gemini-sub",
+        "model": "gemini-3.1-pro-preview"
+      },
+      {
+        "provider": "openrouter",
+        "model": "nvidia/nemotron-3-super-120b-a12b:free"
+      }
+    ],
+    "favourites": [
+      {
+        "provider": "gemini-sub",
+        "model": "gemini-2.5-pro"
+      },
+      {
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5"
+      }
+    ],
+    "pick": "best",
+    "providerOrder": [
+      "copilot-sub",
+      "claude-sub",
+      "gemini-sub",
+      "anthropic"
+    ],
+    "baseUrls": [
+      {
+        "provider": "openai",
+        "url": "https://gw.example.com/v1"
+      },
+      {
+        "provider": "anthropic",
+        "url": "https://anthropic-gw.example.com"
+      }
+    ],
+    "envKeysMigrated": true
+  },
+  "notifications": {
+    "reminders": false,
+    "needsYou": true,
+    "memorySuggestions": true,
+    "workFinished": false,
+    "problems": true
+  },
+  "tables": {
+    "dailyCallCap": 120,
+    "diagnostics": false
+  },
+  "connectors": {
+    "slack": {
+      "dailyAnswerCap": 35,
+      "installations": [],
+      "indexWindowDays": 30
+    },
+    "telegram": {
+      "dailyAnswerCap": 15,
+      "bot": null
+    },
+    "github": {
+      "account": null,
+      "repos": []
+    }
+  },
+  "code": {
+    "enabled": true
+  },
+  "agent": {
+    "defaultMode": "plan"
+  },
+  "indexing": {
+    "paused": true,
+    "useGpu": false
+  },
+  "seeded": true,
+  "learnAutoMigrated": true
+}

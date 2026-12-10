@@ -38,6 +38,11 @@ use shodh_rag::harness::model_choice::{
 use shodh_rag::harness::model_picks::{
     model_name, provider_order, resolve_chain, table, Pick, PickContext,
 };
+use shodh_rag::harness::omp_auth;
+use shodh_rag::harness::retired_sign_ins::{
+    self, NamedModel, RetiredSignIn, RetiredSignIns, RETIRED,
+};
+use shodh_rag::harness::sidecar::OmpLayout;
 use shodh_rag::harness::stealth_allowed_by_env;
 use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 use shodh_rag::llm::{ApiProvider, LLMMode};
@@ -852,6 +857,261 @@ pub fn retire_base_urls_on_launch(app: &AppHandle) {
     });
 }
 
+/// Inbox id of the notice that sign-ins Shodh no longer offers were removed.
+const RETIRED_SIGN_IN_NOTICE: &str = "model:sign-in-retired";
+
+/// "Claude Opus 5.5 · Claude (Pro/Max)": a model and where it answers from.
+fn model_and_provider(model: &ModelRef) -> String {
+    format!(
+        "{} · {}",
+        model_name(model, &[], table()),
+        model.provider.label()
+    )
+}
+
+/// The Inbox notice for the removed sign-ins (`removed`): which ones, where answers
+/// go now when the chosen model was on one of them (or that none is chosen), that
+/// automations use the chat's model when theirs was, and that the saved sign-ins
+/// were deleted (`accounts_deleted`).
+fn retired_sign_in_notice(
+    retired: &RetiredSignIns,
+    removed: &[&RetiredSignIn],
+    accounts_deleted: bool,
+) -> NewInboxItem {
+    let names: Vec<&str> = removed.iter().map(|r| r.label).collect();
+    let title = match names.as_slice() {
+        [one] => format!("{one} sign-in removed"),
+        _ => format!("{} sign-ins removed", names.join(" and ")),
+    };
+    let moved_to = retired.moved_to.as_ref().and_then(NamedModel::model_ref);
+    let mut detail: Vec<String> = Vec::new();
+    if retired.moved {
+        detail.push(match &moved_to {
+            Some(model) => format!("Now answering with {}.", model_and_provider(model)),
+            None => "No model chosen. Choose one in Settings → Model.".to_string(),
+        });
+    }
+    if retired.automations.is_some() {
+        detail.push("Automations use the chat's model.".to_string());
+    }
+    if accounts_deleted {
+        detail.push(
+            if removed.len() == 1 {
+                "Its saved sign-in is deleted."
+            } else {
+                "Their saved sign-ins are deleted."
+            }
+            .to_string(),
+        );
+    }
+    NewInboxItem {
+        id: RETIRED_SIGN_IN_NOTICE.to_string(),
+        kind: InboxKind::Model,
+        status: InboxStatus::NeedsYou,
+        title,
+        detail: (!detail.is_empty()).then(|| detail.join(" ")),
+        link: Some(InboxLink::new(
+            "settings",
+            Some(json!({ "kind": "settings", "section": "models" })),
+        )),
+        data: json!({
+            "providers": removed.iter().map(|r| r.id).collect::<Vec<_>>(),
+            "movedTo": moved_to.as_ref().map(|m| json!({ "provider": m.provider.as_str(), "model": m.model })),
+        }),
+    }
+}
+
+/// At startup, before the saved choice is applied: a chosen model on a removed
+/// sign-in moves to the person's own next choice ([`retired_sign_ins::replacement`]:
+/// their backup model, else their pick's next model that is not billed per token,
+/// else none), resolved from the providers connected now. Once: the settings record
+/// that it moved, and the launch step ([`retire_sign_ins_on_launch`]) says so.
+async fn move_off_retired_sign_in(app: &AppHandle, store: &SettingsStore) {
+    let settings = match store.load() {
+        Ok(settings) => settings,
+        Err(e) => {
+            tracing::warn!(target: "shodh::models", "removed sign-ins not checked: {e}");
+            return;
+        }
+    };
+    if !settings.retired_sign_ins.chosen_to_move() {
+        return;
+    }
+    let prefs = settings.models.clone().sanitized();
+    let local_only = settings.policy.local_only;
+    let llm = app.state::<LLMState>();
+    let connect = app.state::<ConnectState>();
+    let host = ollama_host();
+    tokio::join!(
+        refresh_subscriptions(app, &connect, false),
+        refresh_local(app, &connect, &host),
+    );
+    let connected = connected_providers(&llm, &connect, &prefs);
+    let lmstudio = connect.lmstudio();
+    let catalog = build_catalog(&CatalogInputs {
+        openrouter: None,
+        connected: &connected,
+        lmstudio: &lmstudio.models,
+        endpoints: &prefs.endpoints,
+        local_only,
+    });
+    let order = provider_order(&prefs.provider_order, &table().order);
+    let chain = prefs
+        .pick
+        .map(|pick| {
+            resolve_chain(
+                pick,
+                &pick_context(&connected, &order, &catalog, local_only),
+            )
+        })
+        .unwrap_or_default();
+    let next = retired_sign_ins::replacement(&prefs, &connected, &chain, local_only);
+    let saved = store.update(|s| {
+        // A model chosen since (none can be before startup) is never replaced.
+        if s.models.chosen.is_none() {
+            s.models.chosen = next.clone();
+            if next.is_some() && s.models.fallback == next {
+                s.models.fallback = None;
+            }
+        }
+        s.retired_sign_ins.moved = true;
+        s.retired_sign_ins.moved_to = s.models.chosen.as_ref().map(NamedModel::of);
+        Ok(())
+    });
+    match saved {
+        Ok((saved, ())) => {
+            broadcast(app, &saved);
+            match &saved.models.chosen {
+                Some(model) => tracing::info!(
+                    target: "shodh::models",
+                    "chosen model moved off a removed sign-in to {}",
+                    model.describe()
+                ),
+                None => tracing::info!(
+                    target: "shodh::models",
+                    "chosen model was on a removed sign-in; no model of the person's own can answer, none is chosen"
+                ),
+            }
+        }
+        Err(e) => {
+            tracing::warn!(target: "shodh::models", "chosen model not moved off a removed sign-in: {e}")
+        }
+    }
+}
+
+/// Deletes the accounts stored for the removed sign-ins in Shodh's own accounts
+/// directory (never the person's own omp or pi folders). Returns the runtime
+/// providers that had accounts.
+fn forget_retired_accounts(dir: &std::path::Path) -> Result<Vec<&'static str>, rusqlite::Error> {
+    let db = omp_auth::accounts_db(&OmpLayout::new(dir));
+    let stored = omp_auth::providers_with_accounts(&db, &omp_auth::RETIRED_OMP_PROVIDERS)?;
+    if !stored.is_empty() {
+        omp_auth::forget_accounts(&db, &stored)?;
+    }
+    Ok(stored)
+}
+
+/// At launch, once the model settings are loaded (`loaded`, after
+/// [`apply_startup_choice`] moved a chosen model off a removed sign-in): the
+/// sign-ins removed in 0.0.12 (GitHub Copilot, Google Gemini) that the settings
+/// named, or that have accounts stored, are told in one Inbox notice; their stored
+/// accounts are deleted; the change is audited; and the settings record is marked
+/// done, so later launches do nothing. A failed deletion leaves the record as it
+/// is, to be tried again at the next launch (the notice is replaced, by its id).
+pub fn retire_sign_ins_on_launch(app: &AppHandle, loaded: tokio::sync::watch::Receiver<bool>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::table_commands::models_loaded(loaded).await;
+        let dir = match data_dir(&app) {
+            Ok(dir) => dir,
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "removed sign-ins not checked: {e}");
+                return;
+            }
+        };
+        let store = SettingsStore::in_dir(&dir);
+        let retired = match store.load() {
+            Ok(settings) => settings.retired_sign_ins,
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "removed sign-ins not checked: {e}");
+                return;
+            }
+        };
+        if !retired.due() {
+            return;
+        }
+        let accounts_dir = dir.clone();
+        let (stored, deleted) = match tauri::async_runtime::spawn_blocking(move || {
+            forget_retired_accounts(&accounts_dir)
+        })
+        .await
+        {
+            Ok(Ok(stored)) => (stored, true),
+            Ok(Err(e)) => {
+                tracing::warn!(target: "shodh::models", "removed sign-ins' accounts not deleted: {e}");
+                (Vec::new(), false)
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "removed sign-ins' accounts not deleted: {e}");
+                (Vec::new(), false)
+            }
+        };
+        let removed: Vec<&RetiredSignIn> = RETIRED
+            .iter()
+            .filter(|r| {
+                retired.providers.iter().any(|p| p == r.id) || stored.contains(&r.omp_provider)
+            })
+            .collect();
+        if !removed.is_empty() {
+            crate::inbox_commands::post(
+                &app,
+                retired_sign_in_notice(&retired, &removed, deleted && !stored.is_empty()),
+            )
+            .await;
+        }
+        if !deleted {
+            return;
+        }
+        match store.update(|s| {
+            s.retired_sign_ins.finished();
+            Ok(())
+        }) {
+            Ok((saved, ())) => {
+                broadcast(&app, &saved);
+                if !removed.is_empty() {
+                    app.state::<AuditState>().record(AuditRecord::new(
+                        AuditEventType::SettingsChange,
+                        retired_sign_in_audit(&retired, &removed, stored.len()),
+                    ));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::models", "removed sign-ins not marked done: {e}")
+            }
+        }
+    });
+}
+
+/// The `sign_in_retired` audit payload: the removed sign-ins, the chosen model that
+/// was on one (provider and model ids only) and where it moved, and how many stored
+/// accounts were deleted. Never an account's identity or token.
+fn retired_sign_in_audit(
+    retired: &RetiredSignIns,
+    removed: &[&RetiredSignIn],
+    accounts_deleted: usize,
+) -> serde_json::Value {
+    let named = |m: &NamedModel| json!({ "provider": m.provider, "model": m.model });
+    json!({
+        "action": "sign_in_retired",
+        "providers": removed.iter().map(|r| r.id).collect::<Vec<_>>(),
+        "moved": retired.moved,
+        "from": retired.chosen.as_ref().map(named),
+        "to": retired.moved_to.as_ref().map(named),
+        "automations": retired.automations.is_some(),
+        "accountsDeleted": accounts_deleted,
+    })
+}
+
 /// Star or unstar a model.
 #[tauri::command]
 pub async fn model_set_favourite(
@@ -1065,7 +1325,10 @@ pub async fn apply_startup_choice(app: &AppHandle, environment: Option<ModelRef>
     let Ok(dir) = data_dir(app) else {
         return;
     };
-    let prefs = match SettingsStore::in_dir(&dir).load() {
+    let store = SettingsStore::in_dir(&dir);
+    // Once: a chosen model on a sign-in removed in 0.0.12 moves before it is applied.
+    move_off_retired_sign_in(app, &store).await;
+    let prefs = match store.load() {
         Ok(settings) => settings.models.sanitized(),
         Err(e) => {
             tracing::warn!("Saved model choice not read: {e}");
@@ -1102,6 +1365,93 @@ pub fn model_ref_for(provider: &ApiProvider, model: &str) -> Option<ModelRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(provider: &str, model: &str) -> NamedModel {
+        NamedModel {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+
+    #[test]
+    fn the_retired_sign_in_notice_says_what_was_removed_and_what_answers_now() {
+        let copilot = retired_sign_ins::by_id("copilot-sub").unwrap();
+        let gemini = retired_sign_ins::by_id("gemini-sub").unwrap();
+        let moved = RetiredSignIns {
+            providers: vec!["copilot-sub".into(), "gemini-sub".into()],
+            chosen: Some(named("copilot-sub", "gpt-5.5")),
+            moved: true,
+            moved_to: Some(named("claude-sub", "claude-opus-5-5")),
+            ..RetiredSignIns::default()
+        };
+        let both = retired_sign_in_notice(&moved, &[copilot, gemini], true);
+        assert_eq!(both.id, RETIRED_SIGN_IN_NOTICE);
+        assert_eq!(both.kind, InboxKind::Model);
+        assert_eq!(both.status, InboxStatus::NeedsYou);
+        assert_eq!(
+            both.title,
+            "GitHub Copilot and Google Gemini sign-ins removed"
+        );
+        assert_eq!(
+            both.detail.as_deref(),
+            Some("Now answering with Claude Opus 5.5 · Claude (Pro/Max). Their saved sign-ins are deleted.")
+        );
+        assert_eq!(both.link.unwrap().view, "settings");
+        assert_eq!(both.data["providers"], json!(["copilot-sub", "gemini-sub"]));
+        assert_eq!(
+            both.data["movedTo"],
+            json!({ "provider": "claude-sub", "model": "claude-opus-5-5" })
+        );
+
+        // Nothing of the person's own could answer: none is chosen, and it says so.
+        let none = RetiredSignIns {
+            providers: vec!["copilot-sub".into()],
+            chosen: Some(named("copilot-sub", "gpt-5.5")),
+            moved: true,
+            automations: Some(named("copilot-sub", "gpt-5-mini")),
+            ..RetiredSignIns::default()
+        };
+        let one = retired_sign_in_notice(&none, &[copilot], false);
+        assert_eq!(one.title, "GitHub Copilot sign-in removed");
+        assert_eq!(
+            one.detail.as_deref(),
+            Some("No model chosen. Choose one in Settings → Model. Automations use the chat's model.")
+        );
+        assert_eq!(one.data["movedTo"], serde_json::Value::Null);
+
+        // Signed in, but answering with another model: only the deleted sign-in is said.
+        let stored_only = retired_sign_in_notice(&RetiredSignIns::default(), &[gemini], true);
+        assert_eq!(stored_only.title, "Google Gemini sign-in removed");
+        assert_eq!(
+            stored_only.detail.as_deref(),
+            Some("Its saved sign-in is deleted.")
+        );
+    }
+
+    #[test]
+    fn the_retired_sign_in_audit_has_ids_only() {
+        let copilot = retired_sign_ins::by_id("copilot-sub").unwrap();
+        let retired = RetiredSignIns {
+            providers: vec!["copilot-sub".into()],
+            chosen: Some(named("copilot-sub", "gpt-5.5")),
+            moved: true,
+            moved_to: None,
+            ..RetiredSignIns::default()
+        };
+        let payload = retired_sign_in_audit(&retired, &[copilot], 1);
+        assert_eq!(
+            payload,
+            json!({
+                "action": "sign_in_retired",
+                "providers": ["copilot-sub"],
+                "moved": true,
+                "from": { "provider": "copilot-sub", "model": "gpt-5.5" },
+                "to": null,
+                "automations": false,
+                "accountsDeleted": 1,
+            })
+        );
+    }
 
     #[test]
     fn the_retired_base_url_notice_says_where_answers_went() {

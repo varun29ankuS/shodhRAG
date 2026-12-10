@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -76,7 +76,7 @@ test('the Background part of Settings and the code map details have their scenes
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"task-sheet",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"task-sheet",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -92,6 +92,20 @@ test('Settings → Model\'s "Your own API" cards have their scenes, the sample s
   assert.match(probe, /pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";/);
   // A private address over plain http, with no key: the "Not encrypted" state.
   assert.match(probe, /"http:\/\/192\.168\.1\.20:8000\/v1"\.to_string\(\),\s*Some\("Lab vLLM"\.to_string\(\)\),\s*false,/);
+});
+
+test("the Antigravity sign-in, its warning and the removed sign-ins' notice have their scenes", () => {
+  // Settings → Model at the sign-ins, Antigravity's row in view; its warning shown by a click on
+  // its "Sign in", never continued past, and closed again for the row's own scene.
+  assert.match(host, /const SIGN_IN_SCENES = new Set\(\['sign-in-antigravity', 'sign-in-antigravity-warning'\]\);/);
+  assert.match(host, /\[data-connect-target="antigravity-sub"\]'/);
+  assert.match(host, /\[data-sign-in-button="antigravity-sub"\]:not\(\[disabled\]\)', button => button\.click\(\)\)/);
+  assert.match(host, /warning\?\.querySelector<HTMLButtonElement>\('button:last-child'\)\?\.click\(\);/);
+  assert.doesNotMatch(host, /Continue/);
+  // The Inbox opened as the palette opens it, and closed by the scene after it.
+  assert.match(host, /const INBOX_SCENE = 'inbox-sign-in-removed';/);
+  assert.match(host, /window\.dispatchEvent\(new Event\(OPEN_INBOX_EVENT\)\)/);
+  assert.match(host, /if \(payload\.kind === 'show' && payload\.view !== INBOX_SCENE\) \{\s*document\.querySelector<HTMLButtonElement>\(OPEN_INBOX_BELL\)\?\.click\(\);/);
 });
 
 test("a task's sheet has its scene, with its id and History", () => {

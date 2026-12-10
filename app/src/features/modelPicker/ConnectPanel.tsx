@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type React from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Check, Copy, KeyRound, Loader2, LogIn, Monitor } from 'lucide-react';
+import { Check, ExternalLink, KeyRound, Loader2, LogIn, Monitor } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import type { ModelPickerHandle, SignInEvent } from './modelApi';
@@ -21,15 +21,20 @@ export { BUTTON, FOCUS_RING, INPUT, PRIMARY_BUTTON } from './controls';
 interface SignInProgress {
   provider: ProviderId;
   page: string | null;
-  code: string | null;
+  /** The sign-in also takes the code (or the browser's whole address) pasted here. */
+  paste: boolean;
   message: string | null;
 }
 
-/** A sign-in that failed: which provider, and why. */
+/** A sign-in that failed: which provider, why, and the page it points to (Google's verification). */
 interface SignInFailure {
   provider: ProviderId;
   message: string;
+  link: string | null;
 }
+
+/** The sign-in warning's block, for the launch tour (`launch_probe.rs`). */
+export const SIGN_IN_WARNING = 'sign-in-warning';
 
 function statusText(s: SubscriptionStatus): string | null {
   switch (s.state) {
@@ -103,9 +108,9 @@ export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
       if (e.phase === 'step' && e.step) {
         const step = e.step;
         setSignIn(current => {
-          const base: SignInProgress = current && current.provider === e.provider ? current : { provider: e.provider, page: null, code: null, message: null };
+          const base: SignInProgress = current && current.provider === e.provider ? current : { provider: e.provider, page: null, paste: false, message: null };
           if (step.kind === 'open_page') return { ...base, page: step.url };
-          if (step.kind === 'device_code') return { ...base, code: step.code };
+          if (step.kind === 'paste_code') return { ...base, paste: true };
           if (step.kind === 'progress') return { ...base, message: step.message };
           return base;
         });
@@ -116,7 +121,7 @@ export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
         notify.success(`${PROVIDER_LABELS[e.provider]} is connected`);
         void reload(false);
       } else if (e.phase === 'failed') {
-        setSignInError({ provider: e.provider, message: e.message ?? 'The sign-in did not finish. Try again.' });
+        setSignInError({ provider: e.provider, message: e.message ?? 'The sign-in did not finish. Try again.', link: e.link ?? null });
       }
     })
       .then(fn => {
@@ -143,9 +148,9 @@ export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
         await connectApi.installRuntime();
         await connectApi.signIn(provider);
       }
-      setSignIn({ provider, page: null, code: null, message: 'Opening the sign-in page in your browser.' });
+      setSignIn({ provider, page: null, paste: false, message: 'Opening the sign-in page in your browser.' });
     } catch (error) {
-      setSignInError({ provider, message: toConnectError(error).message });
+      setSignInError({ provider, message: toConnectError(error).message, link: null });
     } finally {
       setStarting(null);
     }
@@ -218,7 +223,9 @@ function SubscriptionsRow({
   onSignIn: (provider: ProviderId) => void;
   onCancel: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
+  // The sign-in whose warning is shown: it opens only once the person continues.
+  const [confirming, setConfirming] = useState<ProviderId | null>(null);
+  const busyElsewhere = (provider: ProviderId) => (signIn !== null && signIn.provider !== provider) || starting !== null;
   return (
     <section className="py-4 first:pt-0 flex flex-col gap-3" aria-label="Sign in with a subscription">
       <RowHeading icon={LogIn} title="Sign in with a subscription">
@@ -228,6 +235,8 @@ function SubscriptionsRow({
         {subscriptions.map(s => {
           const status = statusText(s);
           const busy = starting === s.provider || signIn?.provider === s.provider;
+          const warning = s.warning ?? null;
+          const showWarning = confirming === s.provider && warning !== null && !busy;
           return (
             <li key={s.provider} data-connect-target={s.provider} className="flex flex-col gap-1">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -241,69 +250,161 @@ function SubscriptionsRow({
                 {s.state !== 'connected' && (
                   <button
                     type="button"
+                    data-sign-in-button={s.provider}
                     className={cn(BUTTON, 'ms-auto')}
-                    disabled={localOnly || busy || (signIn !== null && signIn.provider !== s.provider) || starting !== null}
-                    onClick={() => onSignIn(s.provider)}
+                    disabled={localOnly || busy || showWarning || busyElsewhere(s.provider)}
+                    onClick={() => {
+                      if (warning) setConfirming(s.provider);
+                      else onSignIn(s.provider);
+                    }}
                     aria-label={`Sign in with ${s.label}`}
                   >
                     {busy && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-                    Sign in
+                    {busy ? 'Signing in' : 'Sign in'}
                   </button>
                 )}
               </div>
               {s.note && <p className="m-0 text-caption text-shodh-text-muted max-w-[65ch]">{s.note}</p>}
-              {error?.provider === s.provider && (
-                <p role="alert" className="m-0 text-small text-shodh-error max-w-[65ch]">
-                  {error.message}
-                </p>
+              {showWarning && (
+                <div data-testid={SIGN_IN_WARNING} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <p role="status" className="m-0 text-caption text-shodh-text-muted max-w-[65ch]">
+                    {warning}
+                  </p>
+                  <div className="flex gap-2 ms-auto">
+                    <button
+                      type="button"
+                      className={PRIMARY_BUTTON}
+                      disabled={localOnly || busyElsewhere(s.provider)}
+                      onClick={() => {
+                        setConfirming(null);
+                        onSignIn(s.provider);
+                      }}
+                    >
+                      Continue
+                    </button>
+                    <button type="button" className={BUTTON} onClick={() => setConfirming(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
               )}
+              {error?.provider === s.provider && <FailureLine failure={error} />}
             </li>
           );
         })}
       </ul>
       {localOnly && <p className="m-0 ps-7 text-caption text-shodh-text-muted">Local-only mode is on, so cloud sign-ins are off.</p>}
-      {signIn && (
-        <div role="status" className="ms-7 p-3 rounded-lg bg-shodh-raised flex flex-col gap-2 text-small text-shodh-text-secondary">
-          <p className="m-0 flex items-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            Finish signing in to {PROVIDER_LABELS[signIn.provider]} in your browser.
-          </p>
-          {signIn.code && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span>Enter this code on the page:</span>
-              <code className="px-2 py-0.5 rounded-md bg-shodh-ground font-mono text-body tracking-wider text-shodh-text">{signIn.code}</code>
-              <button
-                type="button"
-                className={BUTTON}
-                onClick={() => {
-                  void navigator.clipboard.writeText(signIn.code ?? '').then(() => setCopied(true));
-                }}
-              >
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                {copied ? 'Copied' : 'Copy'}
-              </button>
-            </div>
-          )}
-          {signIn.message && <p className="m-0 text-caption text-shodh-text-muted">{signIn.message}</p>}
-          <div className="flex gap-2">
-            {signIn.page && (
-              <button type="button" className={BUTTON} onClick={() => void openUrl(signIn.page ?? '')}>
-                Open the page again
-              </button>
-            )}
-            <button type="button" className={BUTTON} onClick={onCancel}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
+      {signIn && <SignInPanel signIn={signIn} onCancel={onCancel} />}
       {/* A provider no longer listed (the list changed while it failed) keeps its message here. */}
       {error && !subscriptions.some(s => s.provider === error.provider) && (
-        <p role="alert" className="m-0 ps-7 text-small text-shodh-error">
-          {`${PROVIDER_LABELS[error.provider]}: ${error.message}`}
-        </p>
+        <div className="ps-7">
+          <FailureLine failure={{ ...error, message: `${PROVIDER_LABELS[error.provider]}: ${error.message}` }} />
+        </div>
       )}
     </section>
+  );
+}
+
+/** Why a sign-in failed, with the page it points to (Google's account verification) as a button. */
+function FailureLine({ failure }: { failure: SignInFailure }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <p role="alert" className="m-0 text-small text-shodh-error max-w-[65ch] break-words">
+        {failure.message}
+      </p>
+      {failure.link && (
+        <button type="button" className={BUTTON} title="Opens Google's page in your browser" onClick={() => void openUrl(failure.link ?? '')}>
+          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+          Verify account
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A running sign-in: waiting for the browser, with the page to open again, and, once the
+ * sign-in takes one, a field for the code or the browser's whole address (for a browser
+ * that cannot reach this computer's sign-in callback).
+ */
+function SignInPanel({ signIn, onCancel }: { signIn: SignInProgress; onCancel: () => void }) {
+  const [pasting, setPasting] = useState(false);
+  const [code, setCode] = useState('');
+  const [sending, setSending] = useState(false);
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const codeId = useId();
+  const send = async () => {
+    if (!code.trim()) return;
+    setSending(true);
+    setPasteError(null);
+    try {
+      await connectApi.pasteSignInCode(code);
+      setCode('');
+      setPasting(false);
+    } catch (e) {
+      setPasteError(toConnectError(e).message);
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div role="status" className="ms-7 p-3 rounded-lg bg-shodh-raised flex flex-col gap-2 text-small text-shodh-text-secondary">
+      <p className="m-0 flex items-center gap-2">
+        <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        Finish signing in to {PROVIDER_LABELS[signIn.provider]} in your browser.
+      </p>
+      {signIn.message && <p className="m-0 text-caption text-shodh-text-muted">{signIn.message}</p>}
+      {pasting && (
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={e => {
+            e.preventDefault();
+            void send();
+          }}
+        >
+          <label htmlFor={codeId} className="sr-only">
+            Code or address
+          </label>
+          <input
+            id={codeId}
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={code}
+            onChange={e => {
+              setCode(e.target.value);
+              setPasteError(null);
+            }}
+            placeholder="Code or address"
+            className={cn(INPUT, 'flex-1 min-w-[14rem] font-mono')}
+          />
+          <button type="submit" className={PRIMARY_BUTTON} disabled={sending || !code.trim()}>
+            {sending && <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+            Send
+          </button>
+        </form>
+      )}
+      {pasteError && (
+        <p role="alert" className="m-0 text-small text-shodh-error">
+          {pasteError}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {signIn.page && (
+          <button type="button" className={BUTTON} onClick={() => void openUrl(signIn.page ?? '')}>
+            Open the page again
+          </button>
+        )}
+        {signIn.paste && !pasting && (
+          <button type="button" className={BUTTON} title="Browser stuck? Paste its address here." onClick={() => setPasting(true)}>
+            Paste code
+          </button>
+        )}
+        <button type="button" className={BUTTON} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 

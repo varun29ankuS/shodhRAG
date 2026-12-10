@@ -80,10 +80,6 @@ pub const STEALTH_WARNING: &str =
 
 static STEALTH_WARNED: std::sync::Once = std::sync::Once::new();
 
-/// Google Cloud project for a Gemini sign-in on a Workspace account (omp
-/// asks for it by name). Not secrets; passed only to Gemini.
-pub const GEMINI_PROJECT_VARS: [&str; 2] = ["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_PROJECT_ID"];
-
 /// LM Studio's address for the runtime (and the user's override of it).
 pub const LM_STUDIO_URL_VAR: &str = "LM_STUDIO_BASE_URL";
 
@@ -309,19 +305,9 @@ pub fn select_model_with(
             env.push((LM_STUDIO_URL_VAR.to_string(), EnvValue::Plain(url)));
             (true, false)
         }
-        ProviderAuth::Account => {
-            if matches!(
-                provider,
-                ApiProvider::Subscription(crate::llm::SubscriptionService::Gemini)
-            ) {
-                for var in GEMINI_PROJECT_VARS {
-                    if let Some(value) = env_value(var) {
-                        env.push((var.to_string(), EnvValue::Plain(value)));
-                    }
-                }
-            }
-            (false, true)
-        }
+        // A signed-in subscription's account (and, for Antigravity, the Cloud Code
+        // project its sign-in stored) is in the accounts directory: nothing to pass.
+        ProviderAuth::Account => (false, true),
         ProviderAuth::Endpoint { var, optional } => {
             let key = Some(api_key.trim().to_string())
                 .filter(|k| !k.is_empty())
@@ -416,10 +402,9 @@ mod tests {
         let cases = [
             (SubscriptionService::Claude, "anthropic/claude-opus-5-5"),
             (SubscriptionService::ChatGpt, "openai-codex/gpt-5.5"),
-            (SubscriptionService::Copilot, "github-copilot/gpt-5.5"),
             (
-                SubscriptionService::Gemini,
-                "google-gemini-cli/gemini-3.1-pro-preview",
+                SubscriptionService::Antigravity,
+                "google-antigravity/gemini-3.1-pro",
             ),
         ];
         for (service, arg) in cases {

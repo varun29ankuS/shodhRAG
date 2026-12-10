@@ -438,7 +438,13 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
 /// work runs). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
 /// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
-/// that scene only), Sarvam's setup, and an http address with a host name refused. `code-map` is a Code conversation of the sample project
+/// that scene only), Sarvam's setup, and an http address with a host name refused.
+/// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
+/// `sign-in-antigravity-warning` the warning its "Sign in" shows before any sign-in opens
+/// (the tour never continues past it). `inbox-sign-in-removed` is the Inbox open on the notice
+/// the launch posted: the launch job starts the profile with a settings file as 0.0.11 left it
+/// for a person answering with GitHub Copilot, so the real move off the removed sign-in runs.
+/// `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
 /// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
 /// scenes ([`ISSUE_SCENES`]) are Tasks' issue views on the sample issues
@@ -456,6 +462,9 @@ pub const TOUR_SCENES: &[&str] = &[
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
+    "sign-in-antigravity",
+    "sign-in-antigravity-warning",
+    "inbox-sign-in-removed",
     "code-map",
     "task-sheet",
     "issues-my",
@@ -495,6 +504,9 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
+    "sign-in-antigravity",
+    "sign-in-antigravity-warning",
+    "inbox-sign-in-removed",
     "task-sheet",
 ];
 /// The scene that shows an own server connected: its endpoint is in the settings while
@@ -1644,7 +1656,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 60, "9 views and 21 scenes, in 2 themes");
+        assert_eq!(count, 66, "9 views and 24 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

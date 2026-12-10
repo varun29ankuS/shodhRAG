@@ -3,8 +3,7 @@
   "order": [
     "claude-sub",
     "chatgpt-sub",
-    "copilot-sub",
-    "gemini-sub",
+    "antigravity-sub",
     "anthropic",
     "openai",
     "google",
@@ -79,25 +78,27 @@
         { "id": "gpt-5.6-luna", "name": "GPT-5.6 Luna" }
       ]
     },
-    "copilot-sub": {
-      "best": ["gpt-5.5"],
-      "fast": ["gpt-5-mini"],
+    "antigravity-sub": {
+      "best": ["gemini-3.1-pro"],
+      "fast": ["gemini-3-flash"],
       "models": [
-        { "id": "gpt-5.5", "name": "GPT-5.5" },
-        { "id": "claude-sonnet-5", "name": "Claude Sonnet 5" },
-        { "id": "gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview" },
-        { "id": "claude-haiku-4.5", "name": "Claude Haiku 4.5" },
-        { "id": "gpt-5-mini", "name": "GPT-5 mini" }
-      ]
-    },
-    "gemini-sub": {
-      "best": ["gemini-3.1-pro-preview"],
-      "fast": ["gemini-3-flash-preview"],
-      "models": [
-        { "id": "gemini-3.1-pro-preview", "name": "Gemini 3.1 Pro Preview" },
-        { "id": "gemini-3-flash-preview", "name": "Gemini 3 Flash Preview" },
+        { "id": "gemini-3.1-pro", "name": "Gemini 3.1 Pro Preview" },
+        { "id": "gemini-3-pro", "name": "Gemini 3 Pro" },
+        { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash" },
+        { "id": "gemini-3.7-flash", "name": "Gemini 3.7 Flash" },
+        { "id": "gemini-3.6-flash", "name": "Gemini 3.6 Flash" },
+        { "id": "gemini-3.5-flash", "name": "Gemini 3.5 Flash" },
+        { "id": "gemini-3.5-flash-lite", "name": "Gemini 3.5 Flash Lite" },
+        { "id": "gemini-3.1-flash-lite", "name": "Gemini 3.1 Flash Lite" },
+        { "id": "gemini-3-flash", "name": "Gemini 3 Flash" },
         { "id": "gemini-2.5-pro", "name": "Gemini 2.5 Pro" },
-        { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash" }
+        { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash" },
+        { "id": "gemini-2.5-flash-lite", "name": "Gemini 2.5 Flash-Lite" },
+        { "id": "claude-opus-4-6", "name": "Claude Opus 4.6" },
+        { "id": "claude-opus-4-5", "name": "Claude Opus 4.5" },
+        { "id": "claude-sonnet-4-6", "name": "Claude Sonnet 4.6" },
+        { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5" },
+        { "id": "gpt-oss-120b", "name": "GPT OSS 120B" }
       ]
     },
     "lmstudio": {

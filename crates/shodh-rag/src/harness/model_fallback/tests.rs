@@ -265,15 +265,15 @@ fn table() -> PickTable {
         },
     );
     providers.insert(
-        ProviderId::GeminiSub,
+        ProviderId::AntigravitySub,
         ProviderPicks {
-            fast: vec!["gemini-3-flash-preview".into()],
+            fast: vec!["gemini-3-flash".into()],
             ..ProviderPicks::default()
         },
     );
     PickTable {
         order: vec![
-            ProviderId::GeminiSub,
+            ProviderId::AntigravitySub,
             ProviderId::Google,
             ProviderId::OpenRouter,
             ProviderId::LmStudio,
@@ -314,7 +314,7 @@ impl Setup {
             pick: Vec::new(),
             connected: vec![ProviderId::OpenRouter],
             order: vec![
-                ProviderId::GeminiSub,
+                ProviderId::AntigravitySub,
                 ProviderId::Google,
                 ProviderId::OpenRouter,
                 ProviderId::LmStudio,
@@ -645,22 +645,22 @@ fn the_caller_decides_which_providers_can_answer() {
     let mut setup = Setup::new(or(NEMOTRON));
     setup.connected = vec![
         ProviderId::OpenRouter,
-        ProviderId::GeminiSub,
+        ProviderId::AntigravitySub,
         ProviderId::Google,
     ];
-    setup.chosen = Some(ModelRef::new(
-        ProviderId::GeminiSub,
-        "gemini-3-flash-preview",
-    ));
+    setup.chosen = Some(ModelRef::new(ProviderId::AntigravitySub, "gemini-3-flash"));
     // A direct call cannot use a subscription (only the agent runtime holds it).
     let direct = setup.plan(&HealthBook::new(), &AvailabilityBook::new(), T0);
     assert!(direct
         .fallbacks
         .iter()
-        .all(|c| c.model.provider != ProviderId::GeminiSub));
+        .all(|c| c.model.provider != ProviderId::AntigravitySub));
     setup.needs = CallNeeds::agent();
     let agent = setup.plan(&HealthBook::new(), &AvailabilityBook::new(), T0);
-    assert_eq!(agent.fallbacks[0].model.provider, ProviderId::GeminiSub);
+    assert_eq!(
+        agent.fallbacks[0].model.provider,
+        ProviderId::AntigravitySub
+    );
     // Ollama is not usable by the agent runtime.
     setup.connected.push(ProviderId::Ollama);
     setup.chosen = Some(ModelRef::new(ProviderId::Ollama, "qwen3:4b"));

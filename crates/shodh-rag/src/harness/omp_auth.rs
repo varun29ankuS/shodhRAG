@@ -1,15 +1,16 @@
-//! Signing in to subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, GitHub
-//! Copilot, Google Gemini) through the agent runtime's own login, in Shodh's
-//! isolated accounts directory ([`OmpLayout::accounts_dir`]).
+//! Signing in to subscriptions (Claude Pro/Max, ChatGPT Plus/Pro, Google
+//! Antigravity) through the agent runtime's own login, in Shodh's isolated
+//! accounts directory ([`OmpLayout::accounts_dir`]).
 //!
 //! omp 18.4.10 commands used (verified against the binary's `--help` and
 //! source; `login` itself is never run by the tests):
-//! - `omp auth-broker login <provider>`: the provider's OAuth flow. It prints
-//!   the page to open (and, for Copilot, the device code), waits for the
-//!   browser to finish (a callback on localhost, or device polling) and saves
-//!   the account in the local credential store. It never opens a browser
-//!   itself, so the app opens the (checked) page. Copilot first asks for a
-//!   GitHub Enterprise domain on stdin; an empty line means github.com.
+//! - `omp auth-broker login <provider>`: the provider's OAuth flow (each is an
+//!   `oauth-code` login). It prints the page to open, waits for the browser to
+//!   finish (a callback on this computer) and saves the account in the local
+//!   credential store. It never opens a browser itself, so the app opens the
+//!   (checked) page. While it waits it also reads stdin for the code or the
+//!   whole redirect address ([`PASTE_PROMPT`]), for a browser that cannot reach
+//!   the callback; whichever comes first wins.
 //! - `omp token <provider> --list`: the signed-in accounts, one
 //!   `N. identity` line each; exit 1 when there are none.
 //! - `omp token <provider>`: exit 0 when a usable token exists (refreshing
@@ -18,7 +19,7 @@
 //!
 //! Every command runs with [`child_env`]'s cleared, isolated environment.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -61,16 +62,30 @@ pub fn token_check_args(service: SubscriptionService) -> Vec<String> {
     vec!["token".into(), omp_id(service).into()]
 }
 
-/// Copilot's first question (no newline follows it while it waits).
-const ENTERPRISE_PROMPT: &str = "GitHub Enterprise URL/domain";
+/// omp's question for the code (or the whole redirect address) while it waits for
+/// the browser's callback (`oauth-terminal.ts`, `runTerminalOAuthLogin`). No newline
+/// follows it while it waits; anything printed next lands on the same line.
+pub const PASTE_PROMPT: &str = "Paste the authorization code (or full redirect URL):";
 
-/// The answer to write to the login's stdin when `pending` (output not yet
-/// ended by a newline) is a question the app answers: Copilot asks for a
-/// GitHub Enterprise domain first, and an empty line means github.com. The
-/// answer is written only once the question is asked: a line sent earlier
-/// would be read before the question and lost.
-pub fn prompt_answer(service: SubscriptionService, pending: &str) -> Option<&'static str> {
-    (service == SubscriptionService::Copilot && pending.contains(ENTERPRISE_PROMPT)).then_some("\n")
+/// Whether the login's output so far (`text`: a line, or the unfinished last one)
+/// asks for a pasted code: the app then offers a field for it ([`LoginStep::PasteCode`]).
+pub fn asks_for_paste(text: &str) -> bool {
+    text.contains(PASTE_PROMPT)
+}
+
+/// Longest code or redirect address accepted from the paste field.
+pub const MAX_PASTE_CHARS: usize = 4096;
+
+/// The line to write to the login's stdin for `pasted` (the code, or the whole
+/// address the browser was sent back to): trimmed, one line of printable text.
+/// `None` for anything else. omp checks the code and its state itself; the text
+/// is never logged.
+pub fn paste_line(pasted: &str) -> Option<String> {
+    let text = pasted.trim();
+    let ok = !text.is_empty()
+        && text.chars().count() <= MAX_PASTE_CHARS
+        && !text.chars().any(char::is_control);
+    ok.then(|| format!("{text}\n"))
 }
 
 /// Splits a child's output into lines, keeping the unfinished last line
@@ -113,8 +128,7 @@ fn allowed_hosts(service: SubscriptionService) -> &'static [&'static str] {
     match service {
         SubscriptionService::Claude => &["claude.ai", "console.anthropic.com"],
         SubscriptionService::ChatGpt => &["auth.openai.com"],
-        SubscriptionService::Copilot => &["github.com"],
-        SubscriptionService::Gemini => &["accounts.google.com"],
+        SubscriptionService::Antigravity => &["accounts.google.com"],
     }
 }
 
@@ -175,8 +189,9 @@ pub fn classify(accounts: &[String], token_ok: bool) -> SignInState {
 pub enum LoginStep {
     /// The provider's page to open.
     OpenPage { url: String },
-    /// Copilot: the code to enter on GitHub's page.
-    DeviceCode { code: String },
+    /// The login also accepts the code (or the whole redirect address) pasted
+    /// here, for a browser that cannot reach this computer's callback.
+    PasteCode,
     /// A progress message from the runtime.
     Progress { message: String },
     /// The account was saved.
@@ -190,21 +205,14 @@ pub struct LoginParser {
 }
 
 const OPEN_URL: &str = "Open this URL in your browser:";
-const DEVICE_CODE: &str = "Enter code:";
 const SAVED: &str = "Credentials saved to";
-/// Prompt text that can precede other output on the same line (no newline).
-const PROMPTS: [&str; 2] = [
-    "Paste the authorization code (or full redirect URL):",
-    "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com):",
-];
 
 impl LoginParser {
     pub fn feed(&mut self, raw: &str) -> Option<LoginStep> {
+        // The paste prompt can precede other output on the same line (no newline).
         let mut line = raw.trim();
-        for prompt in PROMPTS {
-            if let Some(rest) = line.strip_prefix(prompt) {
-                line = rest.trim();
-            }
+        if let Some(rest) = line.strip_prefix(PASTE_PROMPT) {
+            line = rest.trim();
         }
         if line.is_empty() {
             return None;
@@ -221,17 +229,6 @@ impl LoginParser {
             self.expect_url = true;
             return None;
         }
-        if let Some(code) = line.strip_prefix(DEVICE_CODE) {
-            let code = code.trim();
-            if !code.is_empty()
-                && code.len() <= 32
-                && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            {
-                return Some(LoginStep::DeviceCode {
-                    code: code.to_string(),
-                });
-            }
-        }
         if line.starts_with(SAVED) {
             return Some(LoginStep::Saved);
         }
@@ -244,21 +241,110 @@ impl LoginParser {
     }
 }
 
-/// The last meaningful line of a failed command's stderr, without ANSI codes
-/// and local paths' noise, for the UI.
-pub fn failure_message(stderr: &str) -> String {
-    let clean: String = strip_ansi(stderr);
-    let line = clean
-        .lines()
-        .map(str::trim)
+/// Longest failure message shown: room for a reason and Google's verification
+/// address on one line.
+pub const MAX_FAILURE_CHARS: usize = 600;
+
+/// What a failed command printed: the error's name (`OAuthError`), when it printed
+/// one, and its message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    name: Option<String>,
+    message: String,
+}
+
+/// The error name of a `Name: message` header line (`OAuthError: …`, `Error: …`,
+/// `error: …`, also after a `[label] ` prefix), and the message after it.
+fn error_header(line: &str) -> Option<(&str, &str)> {
+    let line = match line.strip_prefix('[') {
+        Some(rest) => rest.split_once("] ")?.1,
+        None => line,
+    };
+    let (name, message) = line.split_once(": ")?;
+    let is_error_name = name == "error"
+        || (name.ends_with("Error")
+            && name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_alphanumeric()));
+    (is_error_name && !message.trim().is_empty()).then_some((name, message.trim()))
+}
+
+/// Reads a failed command's stderr: the last error header (see [`error_header`])
+/// with the unindented lines that continue its message (omp's Google eligibility
+/// error puts the verification address on its own line; the error's fields and
+/// stack follow indented), else the last meaningful line. ANSI codes are removed.
+fn read_failure(stderr: &str) -> Failure {
+    let clean = strip_ansi(stderr);
+    let lines: Vec<&str> = clean.lines().collect();
+    let header = lines
+        .iter()
+        .enumerate()
         .rev()
-        .find(|l| !l.is_empty() && !l.starts_with("at "))
-        .unwrap_or("The sign-in did not finish.");
-    let line = line
+        .find_map(|(at, line)| error_header(line).map(|(name, message)| (at, name, message)));
+    let (name, message) = match header {
+        Some((at, name, first)) => {
+            let mut message = first.to_string();
+            for line in &lines[at + 1..] {
+                let continues = !line.trim().is_empty()
+                    && !line.starts_with(char::is_whitespace)
+                    && !line.starts_with("at ")
+                    && !line.starts_with('[')
+                    && error_header(line).is_none();
+                if !continues {
+                    break;
+                }
+                message.push(' ');
+                message.push_str(line.trim());
+            }
+            (Some(name.to_string()), message)
+        }
+        None => {
+            let line = lines
+                .iter()
+                .map(|l| l.trim())
+                .rev()
+                .find(|l| !l.is_empty() && !l.starts_with("at "))
+                .unwrap_or("The sign-in did not finish.");
+            (None, line.to_string())
+        }
+    };
+    let message = message
         .strip_prefix("Login failed: ")
-        .or_else(|| line.strip_prefix("Error: "))
-        .unwrap_or(line);
-    line.chars().take(300).collect()
+        .unwrap_or(&message)
+        .chars()
+        .take(MAX_FAILURE_CHARS)
+        .collect();
+    Failure { name, message }
+}
+
+/// The message of a failed command's stderr, without ANSI codes, the error's
+/// name and its stack, for the UI.
+pub fn failure_message(stderr: &str) -> String {
+    read_failure(stderr).message
+}
+
+/// Hosts of the pages a failed sign-in may point to (Google's account
+/// verification for an Antigravity account that is not eligible yet).
+const FAILURE_LINK_HOSTS: [&str; 2] = ["accounts.google.com", "support.google.com"];
+
+/// The page a failed sign-in's message points to, when it is an https page of
+/// [`FAILURE_LINK_HOSTS`] (Google's verification address for an account that
+/// must be verified first): the app shows it as a button. Never another host.
+pub fn failure_link(message: &str) -> Option<String> {
+    message
+        .split_whitespace()
+        .map(|word| word.trim_end_matches(['.', ',', ';', ')', '"', '\'']))
+        .filter(|word| word.starts_with("https://"))
+        .find_map(|word| {
+            let parsed = url::Url::parse(word).ok()?;
+            let ok = parsed.scheme() == "https"
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.port().is_none()
+                && parsed
+                    .host_str()
+                    .is_some_and(|h| FAILURE_LINK_HOSTS.contains(&h));
+            ok.then(|| parsed.to_string())
+        })
 }
 
 /// What the UI says when a sign-in was cancelled or ran out of time, in the
@@ -270,8 +356,8 @@ pub const SIGN_IN_CANCELLED: &str = "Sign-in was cancelled or timed out. Try aga
 /// cancelled: TimeoutError"), which reads as [`SIGN_IN_CANCELLED`]; anything
 /// else is [`failure_message`].
 pub fn login_failure_message(stderr: &str) -> String {
-    let message = failure_message(stderr);
-    let lower = message.to_ascii_lowercase();
+    let Failure { name, message } = read_failure(stderr);
+    let lower = format!("{} {message}", name.unwrap_or_default()).to_ascii_lowercase();
     let cancelled = [
         "cancelled",
         "canceled",
@@ -330,7 +416,6 @@ pub fn accounts_env(
 pub fn command(
     binary: &Path,
     layout: &OmpLayout,
-    service: SubscriptionService,
     args: &[String],
 ) -> Result<Command, HarnessError> {
     std::fs::create_dir_all(&layout.accounts_dir)?;
@@ -344,13 +429,6 @@ pub fn command(
         .kill_on_drop(true);
     for (name, value) in accounts_env(layout, |n| std::env::var(n).ok()) {
         command.env(name, value.as_str());
-    }
-    if service == SubscriptionService::Gemini {
-        for var in super::model::GEMINI_PROJECT_VARS {
-            if let Some(value) = std::env::var(var).ok().filter(|v| !v.trim().is_empty()) {
-                command.env(var, value.trim());
-            }
-        }
     }
     #[cfg(windows)]
     {
@@ -366,7 +444,7 @@ pub async fn status(
     layout: &OmpLayout,
     service: SubscriptionService,
 ) -> Result<(SignInState, Vec<String>), HarnessError> {
-    let mut list = command(binary, layout, service, &accounts_args(service))?;
+    let mut list = command(binary, layout, &accounts_args(service))?;
     list.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -382,7 +460,7 @@ pub async fn status(
         return Ok((SignInState::SignedOut, accounts));
     }
     // The token is printed on stdout: never read it.
-    let mut check = command(binary, layout, service, &token_check_args(service))?;
+    let mut check = command(binary, layout, &token_check_args(service))?;
     check
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -401,7 +479,7 @@ pub async fn sign_out(
     layout: &OmpLayout,
     service: SubscriptionService,
 ) -> Result<(), HarnessError> {
-    let mut logout = command(binary, layout, service, &logout_args(service))?;
+    let mut logout = command(binary, layout, &logout_args(service))?;
     logout
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -419,6 +497,100 @@ pub async fn sign_out(
     }
 }
 
+/// The runtime's providers of the sign-ins Shodh no longer offers (GitHub Copilot
+/// and the Google Gemini CLI sign-in, removed in 0.0.12). Accounts saved for them
+/// are removed once ([`forget_accounts`]); omp keeps them under these ids (neither
+/// login stores its credential under another id).
+pub const RETIRED_OMP_PROVIDERS: [&str; 2] = ["github-copilot", "google-gemini-cli"];
+
+/// omp's credential database in the accounts directory (`getAgentDbPath`:
+/// `<PI_CODING_AGENT_DIR>/agent.db`; sign-in commands run with the accounts
+/// directory as `PI_CODING_AGENT_DIR`, [`accounts_env`]).
+pub fn accounts_db(layout: &OmpLayout) -> PathBuf {
+    layout.accounts_dir.join("agent.db")
+}
+
+/// How long a database another process is writing (a running session refreshing
+/// a token) is waited for.
+const ACCOUNTS_DB_BUSY: Duration = Duration::from_secs(10);
+
+/// Opens the accounts database at `db` without ever creating it; `None` when there
+/// is no database, or no credential table in it (nothing was ever signed in).
+fn open_accounts(
+    db: &Path,
+    flags: rusqlite::OpenFlags,
+) -> Result<Option<rusqlite::Connection>, rusqlite::Error> {
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open_with_flags(db, flags)?;
+    conn.busy_timeout(ACCOUNTS_DB_BUSY)?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'auth_credentials')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(has_table.then_some(conn))
+}
+
+/// The providers of `providers` that omp's accounts database at `db` holds an
+/// account of: signed in, or signed out but still stored.
+pub fn providers_with_accounts<'p>(
+    db: &Path,
+    providers: &[&'p str],
+) -> Result<Vec<&'p str>, rusqlite::Error> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Some(conn) = open_accounts(db, flags)? else {
+        return Ok(Vec::new());
+    };
+    let mut stored = Vec::new();
+    for provider in providers {
+        let found: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM auth_credentials WHERE provider = ?1)",
+            [provider],
+            |row| row.get(0),
+        )?;
+        if found {
+            stored.push(*provider);
+        }
+    }
+    Ok(stored)
+}
+
+/// Deletes every stored account of `providers` from omp's accounts database at
+/// `db`, its tokens included, and returns how many were deleted.
+///
+/// omp's own `auth-broker logout` is not enough: it only marks the rows disabled
+/// (omp 18.4.10 `sqlite-credential-store.ts:463`, `UPDATE auth_credentials SET
+/// disabled_cause = …`) and keeps the access and refresh tokens in their `data`
+/// column (`:738`). So the rows are deleted, signed-out ones too, with
+/// `secure_delete` on so the freed pages are overwritten, and the write-ahead log
+/// is checkpointed and truncated so no copy stays in it. Only the database given
+/// is touched (Shodh's own accounts directory, never the person's own omp or pi
+/// folders). A missing database or table means nothing is stored; the database is
+/// never created.
+pub fn forget_accounts(db: &Path, providers: &[&str]) -> Result<usize, rusqlite::Error> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Some(conn) = open_accounts(db, flags)? else {
+        return Ok(0);
+    };
+    // Both pragmas answer with a row, so they are read, not executed.
+    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+    let mut deleted = 0;
+    for provider in providers {
+        deleted += conn.execute(
+            "DELETE FROM auth_credentials WHERE provider = ?1",
+            [provider],
+        )?;
+    }
+    if deleted > 0 {
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    }
+    Ok(deleted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,20 +606,16 @@ mod tests {
             ["auth-broker", "login", "openai-codex"]
         );
         assert_eq!(
-            login_args(SubscriptionService::Copilot),
-            ["auth-broker", "login", "github-copilot"]
+            login_args(SubscriptionService::Antigravity),
+            ["auth-broker", "login", "google-antigravity"]
         );
         assert_eq!(
-            login_args(SubscriptionService::Gemini),
-            ["auth-broker", "login", "google-gemini-cli"]
+            logout_args(SubscriptionService::Antigravity),
+            ["auth-broker", "logout", "google-antigravity"]
         );
         assert_eq!(
-            logout_args(SubscriptionService::Gemini),
-            ["auth-broker", "logout", "google-gemini-cli"]
-        );
-        assert_eq!(
-            accounts_args(SubscriptionService::Copilot),
-            ["token", "github-copilot", "--list"]
+            accounts_args(SubscriptionService::Antigravity),
+            ["token", "google-antigravity", "--list"]
         );
         assert_eq!(
             token_check_args(SubscriptionService::Claude),
@@ -457,26 +625,34 @@ mod tests {
             // A provider id is always given: without one omp opens an interactive picker.
             assert_eq!(login_args(service).len(), 3);
             assert!(!login_args(service)[2].starts_with('-'));
+            // A removed sign-in is never offered again.
+            assert!(!RETIRED_OMP_PROVIDERS.contains(&omp_id(service)));
         }
-        let asked = "GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): ";
+    }
+
+    #[test]
+    fn the_paste_prompt_is_seen_and_a_pasted_code_is_one_line() {
+        // omp 18.4.10 `runTerminalOAuthLogin`: the prompt waits without a newline.
+        assert!(asks_for_paste(
+            "Paste the authorization code (or full redirect URL): "
+        ));
+        assert!(asks_for_paste(
+            "Paste the authorization code (or full redirect URL): Exchanging authorization code for tokens..."
+        ));
+        assert!(!asks_for_paste("Waiting for browser authentication..."));
+
+        let redirect = "http://127.0.0.1:51121/oauth-callback?state=abc&code=4/0Ab-x";
         assert_eq!(
-            prompt_answer(SubscriptionService::Copilot, asked),
-            Some("\n")
+            paste_line(&format!("  {redirect}\n")),
+            Some(format!("{redirect}\n"))
         );
-        assert_eq!(
-            prompt_answer(SubscriptionService::Copilot, ""),
-            None,
-            "only once asked"
-        );
-        assert_eq!(prompt_answer(SubscriptionService::Claude, asked), None);
-        assert_eq!(
-            prompt_answer(
-                SubscriptionService::Claude,
-                "Paste the authorization code (or full redirect URL): "
-            ),
-            None,
-            "the browser callback answers Claude, never the app"
-        );
+        assert_eq!(paste_line("4/0Ab-x"), Some("4/0Ab-x\n".to_string()));
+        assert_eq!(paste_line(""), None);
+        assert_eq!(paste_line("   "), None);
+        assert_eq!(paste_line("one\ntwo"), None, "one line only");
+        assert_eq!(paste_line("tab\tinside"), None);
+        assert!(paste_line(&"x".repeat(MAX_PASTE_CHARS)).is_some());
+        assert_eq!(paste_line(&"x".repeat(MAX_PASTE_CHARS + 1)), None);
     }
 
     #[test]
@@ -501,7 +677,7 @@ mod tests {
     #[test]
     fn login_output_becomes_steps() {
         let mut p = LoginParser::default();
-        // oauth-code providers (Claude, ChatGPT, Gemini).
+        // oauth-code providers (Claude, ChatGPT, Antigravity).
         assert_eq!(p.feed(""), None);
         assert_eq!(p.feed("Open this URL in your browser:"), None);
         assert_eq!(
@@ -531,29 +707,30 @@ mod tests {
             Some(LoginStep::Saved)
         );
 
-        // Copilot's device flow, after the enterprise prompt was answered.
-        let mut c = LoginParser::default();
+        // Antigravity's flow (google-antigravity.ts): the page, then the project hook's
+        // progress after the token exchange.
+        let mut a = LoginParser::default();
+        assert_eq!(a.feed("Open this URL in your browser:"), None);
+        let page = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A51121%2Foauth-callback&state=s";
+        assert_eq!(a.feed(page), Some(LoginStep::OpenPage { url: page.into() }));
         assert_eq!(
-            c.feed("GitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): "),
-            None
-        );
-        assert_eq!(c.feed("Open this URL in your browser:"), None);
-        assert_eq!(
-            c.feed("https://github.com/login/device"),
-            Some(LoginStep::OpenPage {
-                url: "https://github.com/login/device".into()
+            a.feed("Complete the sign-in in your browser."),
+            Some(LoginStep::Progress {
+                message: "Complete the sign-in in your browser.".into()
             })
         );
         assert_eq!(
-            c.feed("Enter code: ABCD-1234"),
-            Some(LoginStep::DeviceCode {
-                code: "ABCD-1234".into()
+            a.feed("Paste the authorization code (or full redirect URL): Checking Cloud Code Assist account status..."),
+            Some(LoginStep::Progress {
+                message: "Checking Cloud Code Assist account status...".into()
             })
         );
-        assert!(matches!(
-            c.feed("Enter code: <script>"),
-            Some(LoginStep::Progress { .. })
-        ));
+        assert_eq!(
+            a.feed("Preferred port 51121 unavailable, using port 50123"),
+            Some(LoginStep::Progress {
+                message: "Preferred port 51121 unavailable, using port 50123".into()
+            })
+        );
     }
 
     #[test]
@@ -562,14 +739,16 @@ mod tests {
         assert!(split.push("Open this URL").is_empty());
         assert_eq!(split.pending(), "Open this URL");
         assert_eq!(
-            split.push(" in your browser:\r\nhttps://github.com/login/device\nGitHub Enterprise"),
+            split.push(
+                " in your browser:\r\nhttps://accounts.google.com/o/oauth2/v2/auth\nPaste the"
+            ),
             [
                 "Open this URL in your browser:",
-                "https://github.com/login/device"
+                "https://accounts.google.com/o/oauth2/v2/auth"
             ]
         );
-        assert_eq!(split.pending(), "GitHub Enterprise");
-        assert_eq!(split.finish().as_deref(), Some("GitHub Enterprise"));
+        assert_eq!(split.pending(), "Paste the");
+        assert_eq!(split.finish().as_deref(), Some("Paste the"));
         assert_eq!(split.finish(), None);
         let mut long = LineSplitter::default();
         assert_eq!(long.push(&"x".repeat(70 * 1024)).len(), 1);
@@ -587,9 +766,8 @@ mod tests {
             ChatGpt,
             "https://auth.openai.com/oauth/authorize?x=1"
         ));
-        assert!(is_sign_in_page(Copilot, "https://github.com/login/device"));
         assert!(is_sign_in_page(
-            Gemini,
+            Antigravity,
             "https://accounts.google.com/o/oauth2/v2/auth?x"
         ));
         assert!(!is_sign_in_page(Claude, "http://claude.ai/oauth/authorize"));
@@ -602,18 +780,22 @@ mod tests {
             "https://auth.openai.com/oauth/authorize"
         ));
         assert!(!is_sign_in_page(
-            Copilot,
-            "https://user@github.com/login/device"
+            Antigravity,
+            "https://user@accounts.google.com/o/oauth2/v2/auth"
         ));
         assert!(!is_sign_in_page(
-            Copilot,
-            "https://github.com:8443/login/device"
+            Antigravity,
+            "https://accounts.google.com:8443/o/oauth2/v2/auth"
         ));
         assert!(!is_sign_in_page(
-            Gemini,
+            Antigravity,
+            "https://accounts.google.com.evil.example/o/oauth2"
+        ));
+        assert!(!is_sign_in_page(
+            Antigravity,
             "file:///C:/Windows/system32/calc.exe"
         ));
-        assert!(!is_sign_in_page(Gemini, "not a url"));
+        assert!(!is_sign_in_page(Antigravity, "not a url"));
     }
 
     #[test]
@@ -625,7 +807,55 @@ mod tests {
             "OAuth callback port 1455 is in use."
         );
         assert_eq!(failure_message(""), "The sign-in did not finish.");
-        assert_eq!(failure_message(&"x".repeat(1000)).len(), 300);
+        assert_eq!(
+            failure_message(&"x".repeat(1000)).chars().count(),
+            MAX_FAILURE_CHARS
+        );
+        // An error header: its message, without the name, the fields or the stack.
+        assert_eq!(
+            failure_message(
+                "ConfigurationError: OAuth callback port 51121 is in use.\n kind: \"config\",\n      at start (callback-server.ts:380)\n"
+            ),
+            "OAuth callback port 51121 is in use."
+        );
+    }
+
+    #[test]
+    fn googles_eligibility_failure_keeps_its_reason_and_address() {
+        // google-antigravity.ts `assertFreeTierEligible`: `${reasonMessage}\n${validationUrl}`,
+        // thrown as an OAuthError (its fields and stack follow, indented).
+        let url = "https://accounts.google.com/signin/continue?sarp=1&scc=1&plt=AKgnsbt";
+        let stderr = format!(
+            "\u{1b}[31mOAuthError\u{1b}[39m: Your current account is not eligible for Antigravity.\n{url}\n kind: \"provisioning\",\n provider: \"google-antigravity\",\n\n      at assertFreeTierEligible (google-antigravity.ts:125)\n"
+        );
+        let message = login_failure_message(&stderr);
+        assert_eq!(
+            message,
+            format!("Your current account is not eligible for Antigravity. {url}")
+        );
+        assert_eq!(failure_link(&message).as_deref(), Some(url));
+
+        // google-validation.ts `formatGoogleValidationRequiredMessage`: one line.
+        let verify = "Account verification required. Visit https://accounts.google.com/v/verify?x=1 to continue, then sign in again.";
+        let message =
+            login_failure_message(&format!("OAuthError: {verify}\n    at hook (x.ts:1)\n"));
+        assert_eq!(message, verify);
+        assert_eq!(
+            failure_link(&message).as_deref(),
+            Some("https://accounts.google.com/v/verify?x=1")
+        );
+
+        // A link only to Google's account pages, over https.
+        assert_eq!(
+            failure_link("See https://evil.example/accounts.google.com now"),
+            None
+        );
+        assert_eq!(failure_link("See http://accounts.google.com/x"), None);
+        assert_eq!(
+            failure_link("See https://accounts.google.com.evil.example/x"),
+            None
+        );
+        assert_eq!(failure_link("OAuth callback port 51121 is in use."), None);
     }
 
     #[test]
@@ -665,5 +895,98 @@ mod tests {
         );
         assert_eq!(get("ANTHROPIC_API_KEY"), None);
         assert_eq!(get("PATH").as_deref(), Some("/usr/bin"));
+        assert_eq!(accounts_db(&layout), layout.accounts_dir.join("agent.db"));
+    }
+
+    /// omp 18.4.10's credential table (`sqlite-credential-store.ts:738`), with rows
+    /// as a sign-in and a sign-out leave them.
+    fn omp_accounts_db(dir: &Path) -> PathBuf {
+        let db = dir.join("agent.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE auth_credentials (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 provider TEXT NOT NULL,
+                 credential_type TEXT NOT NULL,
+                 data TEXT NOT NULL,
+                 disabled_cause TEXT DEFAULT NULL,
+                 identity_key TEXT DEFAULT NULL,
+                 created_at INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             INSERT INTO auth_credentials (provider, credential_type, data)
+                 VALUES ('github-copilot', 'oauth', '{\"refresh\":\"gho-refresh\"}');
+             INSERT INTO auth_credentials (provider, credential_type, data, disabled_cause)
+                 VALUES ('google-gemini-cli', 'oauth', '{\"refresh\":\"1//gemini\"}', 'logged out by user');
+             INSERT INTO auth_credentials (provider, credential_type, data)
+                 VALUES ('anthropic', 'oauth', '{\"refresh\":\"sk-ant-ort\"}');",
+        )
+        .unwrap();
+        db
+    }
+
+    fn providers_in(db: &Path) -> Vec<String> {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT provider FROM auth_credentials ORDER BY id")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn retired_accounts_are_deleted_with_their_tokens_and_others_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = omp_accounts_db(dir.path());
+        assert_eq!(
+            providers_with_accounts(&db, &RETIRED_OMP_PROVIDERS).unwrap(),
+            RETIRED_OMP_PROVIDERS
+        );
+        assert!(providers_with_accounts(&db, &["openai-codex"])
+            .unwrap()
+            .is_empty());
+
+        // The signed-out Gemini row (a tombstone omp's logout leaves) goes too.
+        assert_eq!(forget_accounts(&db, &RETIRED_OMP_PROVIDERS).unwrap(), 2);
+        assert_eq!(providers_in(&db), ["anthropic"]);
+        assert!(providers_with_accounts(&db, &RETIRED_OMP_PROVIDERS)
+            .unwrap()
+            .is_empty());
+        let stored = std::fs::read(&db).unwrap();
+        let text = String::from_utf8_lossy(&stored);
+        assert!(
+            !text.contains("gho-refresh"),
+            "no copy of the token stays in the file"
+        );
+        assert!(!text.contains("1//gemini"));
+
+        // Again: nothing to do.
+        assert_eq!(forget_accounts(&db, &RETIRED_OMP_PROVIDERS).unwrap(), 0);
+        assert_eq!(providers_in(&db), ["anthropic"]);
+    }
+
+    #[test]
+    fn no_database_or_table_means_nothing_is_stored_and_nothing_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("agent.db");
+        assert!(providers_with_accounts(&missing, &RETIRED_OMP_PROVIDERS)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            forget_accounts(&missing, &RETIRED_OMP_PROVIDERS).unwrap(),
+            0
+        );
+        assert!(!missing.exists(), "the database is never created");
+
+        let empty = dir.path().join("empty.db");
+        rusqlite::Connection::open(&empty)
+            .unwrap()
+            .execute_batch("CREATE TABLE settings (key TEXT);")
+            .unwrap();
+        assert!(providers_with_accounts(&empty, &RETIRED_OMP_PROVIDERS)
+            .unwrap()
+            .is_empty());
+        assert_eq!(forget_accounts(&empty, &RETIRED_OMP_PROVIDERS).unwrap(), 0);
     }
 }

@@ -168,7 +168,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 ## Models
 
 - **Cloud with your API key:** OpenRouter, Anthropic, OpenAI, Google Gemini and xAI.
-- **Cloud with a subscription:** sign in with Claude Pro/Max, ChatGPT Plus/Pro, GitHub Copilot or Google Gemini.
+- **Cloud with a subscription:** sign in with Claude Pro/Max, ChatGPT Plus/Pro or Google Antigravity (it uses Antigravity's own sign-in; Google may restrict accounts).
 - **Local:** Ollama or LM Studio. The assistant needs tool calling, so GGUF files loaded in-process cannot answer questions.
 - No model is set up out of the box: you choose one in **Settings → Models**.
 - **Pre-configuration:** set the model with environment variables, so IT can lock in the approved provider on managed machines. See [Configuration](#configuration).

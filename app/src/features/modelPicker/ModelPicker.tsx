@@ -5,6 +5,7 @@ import { cn } from '../../lib/utils';
 import type { ModelPickerHandle } from './modelApi';
 import type { CatalogModel, ModelRef, PickerError } from './modelTypes';
 import { PROVIDER_LABELS, sameModel } from './modelTypes';
+import { providerLabel } from './endpointSetup';
 import {
   catalogNotice,
   formatContext,
@@ -301,7 +302,7 @@ export function ModelPickerPanel({ picker, answerRunning, onSelected, onOpenSett
                   <div className="flex-1 min-w-0">
                     <div className="flex items-baseline gap-2 min-w-0">
                       <span className="truncate text-small font-medium text-shodh-text">{model.name}</span>
-                      <span className="shrink-0 text-caption text-shodh-text-faint">{PROVIDER_LABELS[model.provider]}</span>
+                      <span className="shrink-0 text-caption text-shodh-text-faint">{providerLabel(model.provider, view.prefs.endpoints)}</span>
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-caption text-shodh-text-muted">
                       <span className="tabular-nums">{formatPrice(model)}</span>

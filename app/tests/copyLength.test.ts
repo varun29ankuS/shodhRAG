@@ -89,12 +89,16 @@ function drawnText(node: ts.Node, consts: Map<string, string>): string | null {
   return null;
 }
 
+/** An SVG shape's geometry attributes: drawn as lines, never read as text. */
+const GEOMETRY = new Set(['d', 'points', 'viewBox']);
+
 /** Paragraph-length text drawn in `text`'s JSX outside an info button. */
 function paragraphs(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const consts = constants(sf);
   const out: string[] = [];
   const visit = (node: ts.Node, inJsx: boolean, inInfo: boolean) => {
+    if (ts.isJsxAttribute(node) && GEOMETRY.has(node.name.getText(sf))) return;
     const jsx = inJsx || ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node);
     const info = inInfo || (ts.isJsxElement(node) && node.openingElement.tagName.getText(sf) === 'InfoPopover');
     let value: string | null = null;
@@ -136,4 +140,9 @@ const X = () => <p>{NOTE}</p>;`).length, 1);
 const X = () => <p>{MODES.find(m => m.id === 'a')?.description}</p>;`).length, 1);
   assert.equal(paragraphs('x.tsx', `const NOTE = '${long}';
 const X = () => <InfoPopover label="a" title="a">{NOTE}</InfoPopover>;`).length, 0);
+  // A path's geometry is not text, however word-like its numbers read; its title still is.
+  const geometry = 'M45.751 45.321c-.92.92-1.907 1.73-2.946 2.431a19.941 19.941 0 0 1-2.946-2.431c-.92-.92-1.73-1.907-2.431-2.946a19.936 19.936 0 0 1 2.431-2.947';
+  assert.ok(geometry.length >= MAX_UI_TEXT && isProse(geometry));
+  assert.equal(paragraphs('x.tsx', `<svg viewBox="0 0 86 85"><path d="${geometry}" /></svg>`).length, 0);
+  assert.equal(paragraphs('x.tsx', `<svg><path d="${geometry}" title="${long}" /></svg>`).length, 1);
 });

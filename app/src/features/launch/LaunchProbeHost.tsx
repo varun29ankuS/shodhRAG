@@ -18,6 +18,9 @@
  * - the issue scenes (`ISSUE_SCENES`): Tasks' issue views on the sample issues, moved there by
  *   the views' own requests (`features/issues/location.ts`), the status popover opened by its
  *   key on a focused row, and the palette by its shortcut.
+ * - the "Your own API" scenes (`OWN_API_SCENES`): Settings → Model with one endpoint card's
+ *   setup opened by a click on the card; in `own-api-refused` an address is typed and sent
+ *   as a person sends it.
  *
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
@@ -41,6 +44,8 @@ import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { requestSettingsSection } from '../memory/navigation';
+import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
+import { announceModelChange } from '../modelPicker/modelApi';
 import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
 import type { IssuesRequest } from '../issues/location';
@@ -85,6 +90,20 @@ function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
     default: return null;
   }
 }
+
+/**
+ * Settings → Model's "Your own API" scenes (`launch_probe::TOUR_SCENES`) and the card each
+ * opens: the own server connected (the probe saves it for that scene only), Sarvam's setup,
+ * and the own server's setup refusing plain http to a host name.
+ */
+const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
+  ['own-api-connected', 'custom'],
+  ['own-api-sarvam', 'sarvam'],
+  ['own-api-refused', 'custom'],
+]);
+
+/** What `own-api-refused` types: plain http to a host name, which the address rule refuses. */
+const REFUSED_ADDRESS = 'http://gpu-box:8000/v1';
 
 /** How long the window waits for a scene's conversation to be open before setting its run. */
 const SCENE_OPEN_TRIES = 30;
@@ -239,6 +258,36 @@ export function LaunchProbeHost(): null {
   const showIssueSceneRef = useRef(showIssueScene);
   showIssueSceneRef.current = showIssueScene;
 
+  /**
+   * A "Your own API" scene: Settings at its Model section, the picker read again (the probe
+   * saved or removed the sample server, as a connect or a disconnect does), the scene's card
+   * opened by a click, and the row brought into view. `own-api-refused` then types its
+   * address into the field and sends the form.
+   */
+  const showOwnApiScene = async (view: string) => {
+    const card = OWN_API_SCENES.get(view);
+    if (!card) return;
+    requestSettingsSection('models');
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+    announceModelChange();
+    await whenShown(`[data-endpoint-card="${card}"]`, button => {
+      if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    });
+    await whenShown(`[data-testid="${OWN_API_ROW}"]`, row => row.scrollIntoView({ block: 'start' }));
+    if (view !== 'own-api-refused') return;
+    await whenShown(`[data-testid="${ENDPOINT_ADDRESS_FIELD}"]`, field => {
+      // Typed as a person types it: the field's own setter, then its input event.
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setValue?.call(field, REFUSED_ADDRESS);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // Sent once the typed address is drawn, as Enter in the field sends it.
+    await new Promise(resolve => window.setTimeout(resolve, SCENE_OPEN_INTERVAL_MS * 4));
+    document.querySelector<HTMLInputElement>(`[data-testid="${ENDPOINT_ADDRESS_FIELD}"]`)?.form?.requestSubmit();
+  };
+  const showOwnApiSceneRef = useRef(showOwnApiScene);
+  showOwnApiSceneRef.current = showOwnApiScene;
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
@@ -319,6 +368,19 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
+        // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        void showOwnApiSceneRef.current(payload.view);
       } else if (payload.kind === 'show' && typeof payload.view === 'string') {
         const tab = normalizeViewTab(payload.view);
         if (!tab) return;

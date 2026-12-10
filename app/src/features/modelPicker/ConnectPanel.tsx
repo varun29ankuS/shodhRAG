@@ -8,27 +8,14 @@ import { notify } from '../../lib/notify';
 import type { ModelPickerHandle, SignInEvent } from './modelApi';
 import { SIGN_IN_EVENT, connectApi, modelApi, toConnectError } from './modelApi';
 import { lmStudioStatus } from './modelFormat';
+import { BUTTON, INPUT, PRIMARY_BUTTON } from './controls';
+import { YourOwnApiRow } from './EndpointCards';
+import { isEndpointProvider } from './endpointSetup';
 import type { PickerView, ProviderId, SubscriptionStatus } from './modelTypes';
 import { KEY_PROVIDERS, PROVIDER_LABELS } from './modelTypes';
 import { FIX_KEY_EVENT, peekFixKeyRequest, takeFixKeyRequest } from './navigation';
 
-export const FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-surface';
-
-export const BUTTON = cn(
-  'inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg border border-shodh-border bg-shodh-raised text-small font-medium text-shodh-text whitespace-nowrap hover:bg-shodh-raised-2 active:scale-[0.98] transition-colors duration-micro disabled:opacity-50 disabled:pointer-events-none',
-  FOCUS_RING,
-);
-
-export const PRIMARY_BUTTON = cn(
-  'inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-shodh-accent text-small font-semibold text-shodh-on-accent whitespace-nowrap hover:bg-shodh-accent-hover active:scale-[0.98] transition-colors duration-micro disabled:opacity-50 disabled:pointer-events-none',
-  FOCUS_RING,
-);
-
-export const INPUT = cn(
-  'h-9 px-2.5 rounded-lg border border-shodh-border bg-shodh-ground text-small text-shodh-text placeholder:text-shodh-text-faint',
-  FOCUS_RING,
-);
+export { BUTTON, FOCUS_RING, INPUT, PRIMARY_BUTTON } from './controls';
 
 /** A running sign-in, as the panel shows it. */
 interface SignInProgress {
@@ -69,7 +56,8 @@ function fixTargetOf(provider: ProviderId, view: PickerView | null): ProviderId 
 
 /**
  * Settings → Model → Connect: sign in with a subscription, paste an API
- * key, or run a model on this computer. The first-run setup uses it too.
+ * key, run a model on this computer, or connect your own API (Sarvam or an
+ * OpenAI-compatible server). The first-run setup uses it too.
  */
 export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
   const { view, reload } = picker;
@@ -192,6 +180,11 @@ export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
         onSaved={() => setFixFor(null)}
       />
       <LocalRow picker={picker} />
+      <YourOwnApiRow
+        picker={picker}
+        fixFor={fixTarget && isEndpointProvider(fixTarget) ? fixTarget : null}
+        onFixed={() => setFixFor(null)}
+      />
     </div>
   );
 }
@@ -544,7 +537,7 @@ function LocalRow({ picker }: { picker: ModelPickerHandle }) {
   if (!view) return null;
   const { ollama } = view;
   return (
-    <section data-connect-target="local" className="py-4 last:pb-0 flex flex-col gap-3" aria-label="Run locally">
+    <section data-connect-target="local" className="py-4 flex flex-col gap-3" aria-label="Run locally">
       <RowHeading icon={Monitor} title="Run locally">
         Models on this computer answer without anything leaving it.
       </RowHeading>

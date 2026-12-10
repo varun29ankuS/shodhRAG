@@ -77,6 +77,7 @@ const BRAND_MARKS = new Set([
   'src/features/connectors/SlackLogo.tsx',
   'src/features/connectors/TelegramLogo.tsx',
   'src/features/connectors/GitHubLogo.tsx',
+  'src/features/connectors/SarvamLogo.tsx',
   'src/features/connectors/TelegramLink.tsx',
 ]);
 

@@ -9,6 +9,7 @@ import { APP_SETTINGS_CHANGED } from '../../lib/appSettings';
 import { VIEW_CACHE_KEYS, dropViewCache } from '../../lib/viewCache';
 import { useCachedState } from '../../hooks/useCachedState';
 import type {
+  ConnectError,
   Endpoint,
   EndpointConnected,
   FallbackOffer,
@@ -22,7 +23,7 @@ import type {
 } from './modelTypes';
 import type { FallbackChain } from './fallbackChain';
 import { readFallbackChain } from './fallbackChain';
-import { isProviderId, readModelPrefs, toPickerError } from './modelTypes';
+import { CONNECT_CODES, isProviderId, readModelPrefs, toPickerError } from './modelTypes';
 
 /** Window event sent after the active model changed (the app refreshes its status line). */
 export const MODEL_CHANGED_EVENT = 'shodh:model-changed';
@@ -62,16 +63,9 @@ export const modelApi = {
   setBaseUrl: (provider: ProviderId, url: string | null) => call<ModelPrefs>('model_set_base_url', { provider, url }),
 };
 
-/** A refusal from a connect command (`connect_commands.rs`). */
-export interface ConnectError {
-  code: 'ambiguous' | 'rejected' | 'unreachable' | 'invalid' | 'runtime_missing' | 'busy' | 'failed';
-  message: string;
-  /** For `ambiguous`: the providers the key may belong to. */
-  candidates: ProviderId[];
-}
+export type { ConnectError } from './modelTypes';
 
-const CONNECT_CODES: readonly ConnectError['code'][] = ['ambiguous', 'rejected', 'unreachable', 'invalid', 'runtime_missing', 'busy', 'failed'];
-
+/** Normalise anything a connect command (`connect_commands.rs`) rejected with. */
 export function toConnectError(error: unknown): ConnectError {
   if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') {
     const e = error as { code?: unknown; message: string; candidates?: unknown };

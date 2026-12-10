@@ -436,7 +436,9 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// one of its states, for the run view: its plan, its progress, the answer Shodh closed
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
-/// work runs); `code-map` is a Code conversation of the sample project
+/// work runs). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
+/// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
+/// that scene only), Sarvam's setup, and an http address with a host name refused. `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
 /// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
 /// scenes ([`ISSUE_SCENES`]) are Tasks' issue views on the sample issues
@@ -451,6 +453,9 @@ pub const TOUR_SCENES: &[&str] = &[
     "run-summary",
     "build-card",
     "settings-background",
+    "own-api-connected",
+    "own-api-sarvam",
+    "own-api-refused",
     "code-map",
     "task-sheet",
     "issues-my",
@@ -485,7 +490,16 @@ pub const ISSUE_SCENES: &[&str] = &[
     "issues-shodh-empty",
 ];
 /// The tour's scenes besides the issue scenes that show no conversation.
-const SCENES_WITHOUT_CONVERSATION: &[&str] = &["settings-background", "task-sheet"];
+const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
+    "settings-background",
+    "own-api-connected",
+    "own-api-sarvam",
+    "own-api-refused",
+    "task-sheet",
+];
+/// The scene that shows an own server connected: its endpoint is in the settings while
+/// that scene is shown, and only then ([`set_sample_endpoint`]).
+pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
 
 /// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
 /// the chat check holds there too.
@@ -1064,6 +1078,10 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
         for view in TOUR_VIEWS.iter().chain(TOUR_SCENES.iter()) {
             let scene = TOUR_SCENES.contains(view);
             let run_state = run_scene(&run, view)?;
+            let seeded = *view == OWN_API_CONNECTED_SCENE;
+            if seeded {
+                set_sample_endpoint(app, data_dir, true)?;
+            }
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
@@ -1121,6 +1139,9 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 captured.exists()
             })
             .await?;
+            if seeded {
+                set_sample_endpoint(app, data_dir, false)?;
+            }
         }
     }
     tracing::info!(
@@ -1140,6 +1161,53 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             "in {chats_short} views the sidebar shows too few chats whole (each is a \"Launch probe: chats cut\" line)"
         ));
     }
+    Ok(())
+}
+
+/// Puts the sample own server in the settings (`on`), or takes it out again: an
+/// OpenAI-compatible server on the private network, over plain http, with no key and three
+/// listed models, as `connect_endpoint` saves one. Nothing is asked of the address; the
+/// settings change is broadcast, as a connect broadcasts it.
+fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    use shodh_rag::harness::endpoint::{Endpoint, EndpointModel};
+    use shodh_rag::harness::model_catalog::ProviderId;
+
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            let mut prefs = std::mem::take(&mut s.models).sanitized();
+            if on {
+                let mut endpoint = Endpoint::new(
+                    ProviderId::Custom,
+                    "http://192.168.1.20:8000/v1".to_string(),
+                    Some("Lab vLLM".to_string()),
+                    false,
+                );
+                endpoint.models = vec![
+                    EndpointModel {
+                        context: Some(131_072),
+                        ..EndpointModel::by_id("qwen3-32b")
+                    },
+                    EndpointModel {
+                        context: Some(32_768),
+                        ..EndpointModel::by_id("llama-3.3-70b-instruct")
+                    },
+                    EndpointModel::by_id("mistral-small-3.2"),
+                ];
+                endpoint.listed_at_ms = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                        .unwrap_or(0),
+                );
+                prefs.set_endpoint(endpoint);
+            } else {
+                prefs.remove_endpoint(ProviderId::Custom);
+            }
+            s.models = prefs.sanitized();
+            Ok(())
+        })
+        .map_err(|e| format!("the sample own server: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
     Ok(())
 }
 
@@ -1576,7 +1644,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 54, "9 views and 18 scenes, in 2 themes");
+        assert_eq!(count, 60, "9 views and 21 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

@@ -44,3 +44,9 @@ combined_extraction.txt
 # schemas: CI generates them (tauri android init, tauri ios init) from
 # mobile/src-tauri.
 /mobile/src-tauri/gen/
+
+# The desktop app's capability schemas and ACL manifests: tauri-build writes
+# them on every build, each platform its own (windows-schema.json on Windows,
+# macOS-schema.json on macOS), so a committed copy goes stale whenever a
+# plugin changes and no single build can refresh them all.
+/app/src-tauri/gen/schemas/

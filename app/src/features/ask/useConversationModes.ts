@@ -71,7 +71,7 @@ export function useConversationModes(): ConversationModes {
       confirmCreator(id);
       setCreatorTurnedOn(n => n + 1);
     }
-    updateConversationMeta(id, { agentMode: next });
+    updateConversationMeta(id, { agentMode: next }, 'The mode');
   }, [conversationId, updateConversationMeta]);
 
   const state = useRef({ conversationMode, agentMode, defaultAgentMode });

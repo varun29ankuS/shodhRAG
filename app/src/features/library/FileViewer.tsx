@@ -6,6 +6,7 @@ import { TableViewer } from '../ask/viewer/TableViewer';
 import { TextViewer } from '../ask/viewer/TextViewer';
 import { getSourceFileInfo, toSourceError } from '../ask/viewer/sourceAccess';
 import type { SourceAccessError, SourceFileInfo } from '../ask/viewer/sourceAccess';
+import { fileUnavailableMessage } from '../ask/viewer/unavailable';
 import { extensionOf } from './fileTree';
 import type { PdfRegion } from '../ask/types';
 import type { SnippetRect } from '../research/types';
@@ -23,21 +24,6 @@ type State =
   | { status: 'loading'; path: string }
   | { status: 'unavailable'; path: string; error: SourceAccessError; info: SourceFileInfo | null }
   | { status: 'view'; path: string; info: SourceFileInfo; viewer: ViewerMode; note: string | null };
-
-function unavailableMessage(error: SourceAccessError, info: SourceFileInfo | null): string {
-  switch (error.kind) {
-    case 'notIndexed':
-      return 'This file is not in your index, so Shodh cannot show it here. Open it in its default app instead.';
-    case 'notFound':
-      return 'This file is no longer at its indexed location.';
-    case 'tooLarge':
-      return 'This file is too large to show here. Open it in its default app instead.';
-    case 'unsupported':
-      return info ? `Shodh cannot display .${info.extension} files here. Open it in its default app instead.` : error.message;
-    default:
-      return error.message;
-  }
-}
 
 /** Catches render-time failures of a viewer. */
 class ViewerBoundary extends React.Component<
@@ -147,7 +133,7 @@ export function FileViewer({ path, onFirstPageVisible, workspace = null, highlig
   const current: State = state.path === path ? state : { status: 'loading', path };
 
   if (current.status === 'unavailable') {
-    return <Unavailable message={unavailableMessage(current.error, current.info)} />;
+    return <Unavailable message={fileUnavailableMessage(current.error, current.info)} />;
   }
 
   const guessedPdf = current.status === 'loading' && extensionOf(path) === 'pdf';

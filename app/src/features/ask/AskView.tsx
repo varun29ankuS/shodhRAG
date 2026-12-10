@@ -739,7 +739,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
   // "About <file>": the file stays the chat's search limit until its chip is removed.
   const saveAboutFile = useCallback((file: ConversationFile | null) => {
     const id = session.activeConversationId;
-    if (id) session.updateConversationMeta(id, { aboutFile: file ?? undefined });
+    if (id) session.updateConversationMeta(id, { aboutFile: file ?? undefined }, file ? 'The file this chat is about' : 'Removing the file');
   }, [session.activeConversationId, session.updateConversationMeta]);
   const fileScope = useChatFileScope(session.activeConversationId, session.activeConversation?.aboutFile, saveAboutFile);
   const aboutFile = fileScope.file;
@@ -1604,7 +1604,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
       label={seed.label}
       connector={seed.connector}
       messages={seed.messages}
-      onRemove={() => session.updateConversationMeta(activeConversation.id, { seed: undefined })}
+      onRemove={() => session.updateConversationMeta(activeConversation.id, { seed: undefined }, 'Removing the continued conversation')}
     />
   );
 

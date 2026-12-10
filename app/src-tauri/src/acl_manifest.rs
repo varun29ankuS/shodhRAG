@@ -87,10 +87,7 @@ mod tests {
     const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
     /// Registered commands no webview is granted, with the reason. The ACL
     /// refuses them to every window.
-    const UNGRANTED: &[(&str, &str)] = &[(
-        "search_documents",
-        "no frontend module calls it (only a comment in features/agent/reducer.ts names it); the agent searches through its own search_documents tool, which runs in Rust",
-    )];
+    const UNGRANTED: &[(&str, &str)] = &[];
 
     fn manifest_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1422,7 +1419,6 @@ mod tests {
         );
         for cmd in [
             "print_job",
-            "search_documents",
             "plugin:fs|read_file",
             "plugin:fs|read_text_file",
         ] {

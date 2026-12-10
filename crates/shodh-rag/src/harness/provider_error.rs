@@ -234,6 +234,9 @@ const UNAVAILABLE_MARKERS: &[&str] = &[
     "upstream error",
     "provider_unavailable",
     "no endpoints available",
+    // Sarvam's provisioned models the account has not enabled (a 400 naming the
+    // model): another model answers; this one never will for this key.
+    "runs on provisioned throughput",
 ];
 
 /// The provider's stream to the runtime was cut or stalled (omp's own
@@ -629,6 +632,22 @@ mod tests {
         assert_eq!(kind(auth), ProviderErrorKind::Auth);
         let busy = r#"503 {"error":{"code":503,"message":"The model is overloaded. Please try again later.","status":"UNAVAILABLE"}}"#;
         assert_eq!(kind(busy), ProviderErrorKind::ModelUnavailable);
+    }
+
+    #[test]
+    fn a_sarvam_model_not_enabled_for_the_account_is_unavailable() {
+        let body = r#"400 {"error":{"message":"This model runs on Provisioned Throughput and is not enabled for your organisation. Contact Sarvam to enable it.","type":"invalid_request_error","param":"model"}}"#;
+        let e = classify(body, None, NOW_MS);
+        assert_eq!(e.kind, ProviderErrorKind::ModelUnavailable);
+        assert_eq!(e.status, Some(400));
+        assert!(e.fallback_helps(), "another model can answer");
+        // Any other refusal of the request stays one.
+        assert_eq!(
+            kind(
+                r#"400 {"error":{"message":"max_tokens is too large","type":"invalid_request_error"}}"#
+            ),
+            ProviderErrorKind::InvalidRequest
+        );
     }
 
     #[test]

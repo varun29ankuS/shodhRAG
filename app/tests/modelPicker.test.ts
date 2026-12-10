@@ -396,6 +396,16 @@ test('OpenRouter privacy settings that leave no provider get their own hint; net
   assert.equal(network.hint, 'Try again, or choose another model in Settings → Model.');
 });
 
+test('a Sarvam model not enabled for the account says so, and another model can answer', () => {
+  const raw = '400 {"error":{"message":"This model runs on Provisioned Throughput and is not enabled for your organisation.","type":"invalid_request_error","param":"model"}}';
+  const unavailable: ProviderError = { kind: 'model_unavailable', status: 400, retryAfterSecs: null };
+  const copy = providerErrorCopy(unavailable, 'kimi-k3.1-pro', 'sarvam', raw);
+  assert.equal(copy.title, 'kimi-k3.1-pro is not enabled for your Sarvam account');
+  assert.equal(copy.hint, 'Use another model, or ask Sarvam to enable it.');
+  assert.ok(fallbackHelps(unavailable));
+  assert.equal(providerErrorCopy(unavailable, 'm', 'sarvam').title, 'm is unavailable right now');
+});
+
 test('LM Studio detection says exactly what is wrong and what to do', () => {
   const at = 'http://127.0.0.1:1234/v1';
   assert.deepEqual(lmStudioStatus({ running: true, models: ['qwen3-8b'], state: 'running', address: at }), {

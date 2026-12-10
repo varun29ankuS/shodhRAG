@@ -195,7 +195,11 @@ pub async fn install_table_model(
         format!("{INSTALL_IN_PROGRESS_CODE}: the table model is already being installed")
     })?;
     let store = state.store();
-    let source = HttpByteSource::new().map_err(|e| e.to_string())?;
+    let source = HttpByteSource::new().map_err(|e| e.to_string())?.with_gate(
+        crate::app_settings::download_gate(
+            crate::profile::app_data_dir(&app).map_err(|e| e.to_string())?,
+        ),
+    );
     let emitter = app.clone();
     let last_emit = std::sync::Mutex::new(None::<(Instant, InstallPhase)>);
     let progress = move |p: &InstallProgress| {

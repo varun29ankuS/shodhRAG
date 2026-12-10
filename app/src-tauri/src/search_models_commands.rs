@@ -126,7 +126,11 @@ pub async fn install_search_models(
     })?;
 
     let store = state.store(&rag_state).await;
-    let source = HttpByteSource::new().map_err(|e| e.to_string())?;
+    let source = HttpByteSource::new().map_err(|e| e.to_string())?.with_gate(
+        crate::app_settings::download_gate(
+            crate::profile::app_data_dir(&app).map_err(|e| e.to_string())?,
+        ),
+    );
     let emitter = app.clone();
     let last_emit = std::sync::Mutex::new(None::<(Instant, InstallPhase)>);
     let progress = move |p: &InstallProgress| {

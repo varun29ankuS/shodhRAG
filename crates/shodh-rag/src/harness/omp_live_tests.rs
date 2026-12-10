@@ -548,6 +548,7 @@ async fn code_sessions_run_their_host_tools() {
             executor: Arc::new(crate::harness::run_command::ContainedExecutor),
             scratch: crate::harness::run_command::scratch_dir(data.path(), "conv"),
             data_dir: data.path().to_path_buf(),
+            local_only: false,
         }),
     })
     .await

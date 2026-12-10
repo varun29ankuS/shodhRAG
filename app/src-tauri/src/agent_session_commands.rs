@@ -229,6 +229,10 @@ struct SessionEntry {
     /// connection status does not track), so removing that provider's key
     /// stops the session.
     provider: Option<ProviderId>,
+    /// Its model answers on this computer ([`OmpModel::is_local`] once the
+    /// server's address is known): only such a session may answer in
+    /// Local-only mode.
+    on_device: bool,
     /// The chat's MCP and skill tools (see [`crate::mcp::ChatTools`]); a
     /// change restarts the session.
     tools_fingerprint: u64,
@@ -730,6 +734,33 @@ impl AgentSessions {
                 entry.session.shutdown_because(message.to_string()).await;
                 closed += 1;
                 tracing::info!(target: "shodh::harness", session = %session_id, "Code session stopped: Code mode was turned off");
+            }
+        }
+        closed
+    }
+
+    /// Local-only mode was turned on: stop every session now (an answer it is
+    /// writing ends with `message`, its pending approvals with it). A session on
+    /// a cloud model must not send another request, and one on a local model may
+    /// hold tools connected to a server on another computer; each starts again on
+    /// its next question under the new policy. Returns how many were stopped.
+    pub async fn close_every_session(&self, message: &str) -> usize {
+        let listed: Vec<String> = self.sessions.iter().map(|e| e.key().clone()).collect();
+        let mut closed = 0;
+        for session_id in listed {
+            let Some(conversation) = self
+                .sessions
+                .get(&session_id)
+                .map(|e| e.conversation_id.clone())
+            else {
+                continue;
+            };
+            let lock = self.start_lock(&conversation);
+            let _guard = lock.lock().await;
+            if let Some(entry) = self.remove(&session_id) {
+                entry.session.shutdown_because(message.to_string()).await;
+                closed += 1;
+                tracing::info!(target: "shodh::harness", session = %session_id, "agent session stopped: Local-only mode was turned on");
             }
         }
         closed
@@ -2155,12 +2186,19 @@ async fn start_attempt(
             model.config_digest = Some(endpoint.config_digest());
         }
     }
+    // A local server (LM Studio, Ollama) is on this computer only at a loopback
+    // address: an address in Advanced or the environment can name another one.
+    if model.is_local && !model.local_server_on_device() {
+        model.is_local = false;
+    }
     // Local-only mode: refuse any model whose provider is off this computer (a
     // local server, or the person's own server at a loopback address).
     let local_only = settings.policy.local_only;
     if local_only && !model.is_local {
         return Err(HarnessError::LocalOnlyCloudModel(model.model_arg.clone()).into());
     }
+    let on_device = model.is_local;
+    let model_arg = model.model_arg.clone();
     let fingerprint = model_fingerprint(&model);
     // The provider this session's answers go to, for the connection status.
     let answer_provider = match &mode {
@@ -2427,6 +2465,7 @@ async fn start_attempt(
                 .unwrap_or(&conversation_id),
         ),
         data_dir: app_data_dir.clone(),
+        local_only,
     });
     let launch = LaunchSpec {
         binary: resolve_binary_path(&app_data_dir),
@@ -2638,6 +2677,7 @@ async fn start_attempt(
             agent_mode,
             model_fingerprint: fingerprint,
             provider: answer_provider,
+            on_device,
             tools_fingerprint,
             thinking,
             session,
@@ -2660,6 +2700,17 @@ async fn start_attempt(
         emit_counts(&app, &sessions);
         counts.emitted();
         return Ok(StartAttempt::KeyChanged(provider));
+    }
+    // The same for Local-only mode turned on while a cloud model's session
+    // launched: the settings are saved before the sessions are listed, so either
+    // that listing stops this session or this read sees the change.
+    if cloud_refusal(crate::app_settings::local_only_at(&app_data_dir), on_device).is_some() {
+        if let Some(entry) = sessions.remove(&session_id) {
+            entry.session.shutdown().await;
+        }
+        emit_counts(&app, &sessions);
+        counts.emitted();
+        return Err(HarnessError::LocalOnlyCloudModel(model_arg).into());
     }
     emit_counts(&app, &sessions);
     counts.emitted();
@@ -2780,6 +2831,41 @@ pub(crate) async fn stop_code_sessions(app: &AppHandle) {
     let sessions = app.state::<AgentSessions>();
     if sessions.close_code_sessions(CODE_MODE_TURNED_OFF).await > 0 {
         emit_counts(app, &sessions);
+    }
+}
+
+/// Why a session was stopped when Local-only mode was turned on.
+pub(crate) const LOCAL_ONLY_TURNED_ON: &str =
+    "Stopped because Local-only mode was turned on in Settings.";
+
+/// Local-only mode was turned on: stop every session (see
+/// [`AgentSessions::close_every_session`]).
+pub(crate) async fn stop_sessions_for_local_only(app: &AppHandle) {
+    let sessions = app.state::<AgentSessions>();
+    if sessions.close_every_session(LOCAL_ONLY_TURNED_ON).await > 0 {
+        emit_counts(app, &sessions);
+    }
+}
+
+/// Why a session whose model is off this computer may not answer now: Local-only
+/// mode is on. `None` when it may.
+fn cloud_refusal(local_only: bool, on_device: bool) -> Option<&'static str> {
+    (local_only && !on_device).then_some(LOCAL_ONLY_CLOUD_SESSION)
+}
+
+/// What a question sent to a cloud model's session in Local-only mode is told.
+const LOCAL_ONLY_CLOUD_SESSION: &str =
+    "Local-only mode is on, and this conversation's model answers from another computer. \
+     Choose a model on this computer, or turn off Local-only mode in Settings → Privacy.";
+
+/// Refuses work in a session whose model is off this computer while Local-only mode
+/// is on (one started just before it was turned on; defence in depth beside
+/// [`stop_sessions_for_local_only`]). Unreadable settings count as Local-only.
+fn refuse_cloud_when_local_only(app: &AppHandle, on_device: bool) -> CommandResult<()> {
+    let local_only = crate::app_settings::local_only_at(&app_data_dir(app)?);
+    match cloud_refusal(local_only, on_device) {
+        Some(reason) => Err(AgentCommandError::invalid(reason)),
+        None => Ok(()),
     }
 }
 
@@ -3118,6 +3204,7 @@ async fn send_question(
     let entry = sessions.entry(&session_id)?;
     refuse_connector_conversation(entry.audit_conversation())?;
     refuse_code_when_off(&app, entry.code_folder.is_some())?;
+    refuse_cloud_when_local_only(app, entry.on_device)?;
     entry.touch();
     // Checked here because the history preamble would hide a leading '/'.
     if text.trim().starts_with('/') {
@@ -3545,6 +3632,7 @@ pub async fn agent_steer(
     let entry = sessions.entry(&session_id)?;
     refuse_connector_conversation(entry.audit_conversation())?;
     refuse_code_when_off(&app, entry.code_folder.is_some())?;
+    refuse_cloud_when_local_only(&app, entry.on_device)?;
     entry.touch();
     let recorded = !entry.is_side();
     if recorded {
@@ -4354,6 +4442,10 @@ pub async fn agent_install_runtime(
             sha256: shodh_rag::harness::sidecar::expected_hash(&binary)?,
         });
     }
+    // The download contacts GitHub: not in Local-only mode.
+    if let Some(reason) = crate::app_settings::download_block_reason(&dir) {
+        return Err(AgentCommandError::invalid(reason));
+    }
     let emitter = app.clone();
     let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
     let progress = move |downloaded: u64, total: Option<u64>| {
@@ -4692,6 +4784,15 @@ mod tests {
         );
         assert!(code_sessions(&[("research".to_string(), false)]).is_empty());
         assert!(CODE_MODE_TURNED_OFF.contains("Code mode was turned off"));
+    }
+
+    #[test]
+    fn local_only_refuses_only_a_session_whose_model_is_off_this_computer() {
+        assert_eq!(cloud_refusal(true, false), Some(LOCAL_ONLY_CLOUD_SESSION));
+        assert_eq!(cloud_refusal(true, true), None);
+        assert_eq!(cloud_refusal(false, false), None);
+        assert!(LOCAL_ONLY_CLOUD_SESSION.contains("Local-only mode is on"));
+        assert!(LOCAL_ONLY_TURNED_ON.contains("Local-only mode was turned on"));
     }
 
     #[test]

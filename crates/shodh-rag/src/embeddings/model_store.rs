@@ -374,9 +374,13 @@ pub trait ByteSource: Send + Sync {
     async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String>;
 }
 
+/// Asked before every request of an [`HttpByteSource`]: a reason refuses it.
+pub type DownloadGate = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// HTTPS byte source with resume support (`Range` requests).
 pub struct HttpByteSource {
     client: reqwest::Client,
+    gate: Option<DownloadGate>,
 }
 
 impl HttpByteSource {
@@ -390,13 +394,24 @@ impl HttpByteSource {
                 artifact: "search models".to_string(),
                 message: e.to_string(),
             })?;
-        Ok(Self { client })
+        Ok(Self { client, gate: None })
+    }
+
+    /// Ask `gate` before every request; a reason it returns refuses the request
+    /// before anything is sent (the app's Local-only mode). Files already on disk
+    /// and verified are never requested, so they still install.
+    pub fn with_gate(mut self, gate: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
+        self.gate = Some(Box::new(gate));
+        self
     }
 }
 
 #[async_trait]
 impl ByteSource for HttpByteSource {
     async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String> {
+        if let Some(reason) = self.gate.as_ref().and_then(|gate| gate()) {
+            return Err(reason);
+        }
         let mut request = self.client.get(url);
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
@@ -1400,6 +1415,34 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ModelStoreError::Download { .. }), "{err}");
         assert!(!err.is_unreachable());
+    }
+
+    /// A gated source refuses before any request (the app's Local-only mode), and
+    /// the refusal reaches the person as the reason the download failed. Files
+    /// already verified are never requested, so they still install.
+    #[tokio::test]
+    async fn a_gated_source_refuses_before_sending_anything() {
+        const REASON: &str = "Local-only mode is on";
+        let gated = HttpByteSource::new()
+            .unwrap()
+            .with_gate(|| Some(REASON.into()));
+        let refused = gated.open("https://huggingface.co/x", 0).await.err();
+        assert_eq!(refused.as_deref(), Some(REASON));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
+        let err = store.install(&gated, &no_progress()).await.unwrap_err();
+        assert!(err.to_string().contains(REASON), "{err}");
+        assert!(!err.is_unreachable());
+
+        store
+            .install(&MemorySource::new(&[("mem://a", BODY_A)]), &no_progress())
+            .await
+            .unwrap();
+        store.install(&gated, &no_progress()).await.unwrap();
+
+        let open = HttpByteSource::new().unwrap().with_gate(|| None);
+        assert!(open.gate.as_ref().is_some_and(|gate| gate().is_none()));
     }
 
     #[test]

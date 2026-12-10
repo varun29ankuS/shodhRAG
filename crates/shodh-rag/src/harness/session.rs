@@ -128,6 +128,10 @@ pub struct CodeSession {
     /// Shodh's data folder, which holds the scratch folder: commands never
     /// read the rest of it.
     pub data_dir: std::path::PathBuf,
+    /// Local-only mode was on when the session started (the app stops every
+    /// session when it is turned on): no command is given the network, not even
+    /// an approved install, and every command gets [`crate::harness::run_command::OFFLINE_ENV`].
+    pub local_only: bool,
 }
 
 /// A command allowed to run whose end the session waits for: the folder as
@@ -240,6 +244,8 @@ struct CodeRuntime {
     /// programs) is ever run by Shodh outside the sandbox, and a creation
     /// folder inside someone's repository never gets branches.
     creates: bool,
+    /// [`CodeSession::local_only`].
+    local_only: bool,
 }
 
 impl CodeRuntime {
@@ -257,6 +263,7 @@ impl CodeRuntime {
             executor,
             scratch,
             data_dir,
+            local_only,
         } = session;
         CodeRuntime {
             review_key: ReviewStore::folder_key(&folder),
@@ -277,6 +284,7 @@ impl CodeRuntime {
             live: Mutex::new(HashMap::new()),
             compares: tokio::sync::watch::channel(0).0,
             creates: false,
+            local_only,
         }
     }
 
@@ -1145,8 +1153,9 @@ impl Inner {
         let creator_asks = (mode.creates() && request.tool == RUN_COMMAND)
             .then(|| creator_command_reason(request, &gate))
             .flatten();
-        let network =
-            request.tool == RUN_COMMAND && approved_network(mode, sandboxed, command_text);
+        let network = !code.local_only
+            && request.tool == RUN_COMMAND
+            && approved_network(mode, sandboxed, command_text);
         // Decided once, before the prompt: the settings may change while it
         // waits, and what is cleared must match what was shown.
         let eligible = command_eligible(&settings, request, &plan);
@@ -1707,7 +1716,7 @@ impl Inner {
             scratch,
             data_dir: code.data_dir.clone(),
             limits,
-            offline: decided.auto_ran,
+            offline: decided.auto_ran || code.local_only,
             network: decided.network,
         };
         // Registered before the process exists, so Stop, a cancel or the end
@@ -4547,6 +4556,8 @@ mod tests {
         ran: Mutex<Vec<String>>,
         /// Whether each command ran with the network ([`CommandSpec::network`]).
         online: Mutex<Vec<bool>>,
+        /// Whether each command got [`crate::harness::run_command::OFFLINE_ENV`] ([`CommandSpec::offline`]).
+        offline: Mutex<Vec<bool>>,
         started: tokio::sync::watch::Sender<usize>,
         hold: AtomicBool,
         release: tokio::sync::Semaphore,
@@ -4559,6 +4570,7 @@ mod tests {
             Arc::new(TestExecutor {
                 ran: Mutex::new(Vec::new()),
                 online: Mutex::new(Vec::new()),
+                offline: Mutex::new(Vec::new()),
                 started: tokio::sync::watch::channel(0).0,
                 hold: AtomicBool::new(false),
                 release: tokio::sync::Semaphore::new(0),
@@ -4578,6 +4590,10 @@ mod tests {
 
         fn online(&self) -> Vec<bool> {
             lock(&self.online).clone()
+        }
+
+        fn offline(&self) -> Vec<bool> {
+            lock(&self.offline).clone()
         }
 
         fn count(&self) -> usize {
@@ -4616,6 +4632,7 @@ mod tests {
             let hold = self.holding();
             lock(&self.ran).push(spec.command.clone());
             lock(&self.online).push(spec.network);
+            lock(&self.offline).push(spec.offline);
             (control.on_started)();
             self.started.send_modify(|count| *count += 1);
             (control.on_output)(format!("ran {}\n", spec.command));
@@ -4664,6 +4681,7 @@ mod tests {
                 executor,
                 scratch: data.join("scratch"),
                 data_dir: data.to_path_buf(),
+                local_only: false,
             },
         ))
     }
@@ -5320,6 +5338,58 @@ mod tests {
         .await;
     }
 
+    /// A session started in Local-only mode gives no command the network, not even
+    /// an install the user approves, and every command runs with the offline
+    /// environment.
+    #[tokio::test]
+    async fn local_only_gives_no_command_the_network() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let exec = TestExecutor::new();
+        let code = Arc::new(
+            CodeRuntime::new(
+                CodeFolder::open(folder.path()).unwrap(),
+                CodeSession {
+                    conversation_id: "conv-1".into(),
+                    branches: CodeBranchStore::in_dir(data.path()),
+                    settings_dir: None,
+                    executor: Arc::clone(&exec) as Arc<dyn CommandExecutor>,
+                    scratch: data.path().join("scratch"),
+                    data_dir: data.path().to_path_buf(),
+                    local_only: true,
+                },
+            )
+            .creating(true),
+        );
+        let (inner, mut events, mut out) = offline_session_in_mode(
+            None,
+            Some(Arc::clone(&code)),
+            ToolRegistry::new(),
+            AgentMode::Creator,
+        );
+        inner
+            .start_run(
+                "A pomodoro timer",
+                Some("run-1".into()),
+                RunScope::default(),
+            )
+            .unwrap();
+        let _ = sent_prompt(&mut out);
+        let preview = asks(
+            &inner,
+            &exec,
+            &mut events,
+            &mut out,
+            command_call("1", json!({"command": "npm install react"})),
+            Answer::ApproveElsewhere,
+        )
+        .await;
+        assert!(preview.get(NETWORK_KEY).is_none(), "{preview}");
+        assert_eq!(exec.ran(), ["npm install react"]);
+        assert_eq!(exec.online(), [false]);
+        assert_eq!(exec.offline(), [true]);
+    }
+
     #[tokio::test]
     async fn creator_mode_works_unasked_only_in_its_folder_and_never_runs_git() {
         // A plain new folder, as a creation folder is; the workspace settings
@@ -5343,6 +5413,7 @@ mod tests {
                     executor: Arc::clone(&exec) as Arc<dyn CommandExecutor>,
                     scratch: data.path().join("scratch"),
                     data_dir: data.path().to_path_buf(),
+                    local_only: false,
                 },
             )
             .creating(true),
@@ -6415,6 +6486,7 @@ mod tests {
                 executor: Arc::clone(&exec) as Arc<dyn CommandExecutor>,
                 scratch: data.path().join("scratch"),
                 data_dir: data.path().to_path_buf(),
+                local_only: false,
             },
         );
         let code = Arc::new(runtime.creating(mode == AgentMode::Creator));

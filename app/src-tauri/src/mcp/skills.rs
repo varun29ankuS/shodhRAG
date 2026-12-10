@@ -282,6 +282,12 @@ pub enum SkillSource {
 }
 
 impl SkillSource {
+    /// Whether installing from it downloads (a git repository), which Local-only
+    /// mode refuses. A folder on this computer does not.
+    pub fn downloads(&self) -> bool {
+        !matches!(self, Self::Folder(_))
+    }
+
     /// Read what the user typed or picked.
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
@@ -694,6 +700,10 @@ mod tests {
             SkillSource::parse("https://github.com/anthropics/skills").unwrap(),
             SkillSource::Git("https://github.com/anthropics/skills".into())
         );
+        // Only a git repository is downloaded (refused in Local-only mode).
+        assert!(!SkillSource::Folder(dir.path().to_path_buf()).downloads());
+        assert!(SkillSource::Git("https://github.com/anthropics/skills".into()).downloads());
+        assert!(SkillSource::Recommended(recommended(RECOMMENDED[0].id).unwrap()).downloads());
         assert!(SkillSource::parse("http://example.com/x.git").is_err());
         assert!(SkillSource::parse("git@github.com:a/b.git").is_err());
         assert!(SkillSource::parse("C:/no/such/folder").is_err());

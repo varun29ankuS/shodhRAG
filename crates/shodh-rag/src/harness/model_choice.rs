@@ -264,9 +264,16 @@ impl ModelPrefs {
     /// Whether prompts to `provider` stay on this computer: a local provider
     /// (LM Studio, Ollama) or the person's own server at a loopback address. The
     /// one locality rule of Local-only mode, the catalog's privacy note and the
-    /// agent session.
+    /// agent session. LM Studio at an address set in Advanced is on this computer
+    /// only when that address is (the agent session also checks the address it is
+    /// given from the environment).
     pub fn is_on_device(&self, provider: ProviderId) -> bool {
-        provider.is_local() || self.endpoint(provider).is_some_and(Endpoint::is_on_device)
+        if provider.is_local() {
+            return self
+                .base_url(provider)
+                .is_none_or(super::model::server_address_on_device);
+        }
+        self.endpoint(provider).is_some_and(Endpoint::is_on_device)
     }
 
     /// The base URL override of `provider`, if any (never one of a provider
@@ -709,6 +716,22 @@ mod tests {
             false,
         ));
         assert!(!lan.is_on_device(ProviderId::Custom));
+        // LM Studio is local only at a local address.
+        let mut studio = ModelPrefs::default();
+        assert!(studio.is_on_device(ProviderId::LmStudio));
+        assert!(studio.is_on_device(ProviderId::Ollama));
+        studio
+            .set_base_url(ProviderId::LmStudio, Some("http://127.0.0.1:1234/v1"))
+            .unwrap();
+        assert!(studio.is_on_device(ProviderId::LmStudio));
+        studio
+            .set_base_url(ProviderId::LmStudio, Some("http://192.168.1.20:1234/v1"))
+            .unwrap();
+        assert!(!studio.is_on_device(ProviderId::LmStudio));
+        studio
+            .set_base_url(ProviderId::LmStudio, Some("https://studio.example.com/v1"))
+            .unwrap();
+        assert!(!studio.is_on_device(ProviderId::LmStudio));
         assert!(matches!(
             check_selection(
                 ModelRef::new(ProviderId::Custom, "Qwen/Qwen3-8B"),

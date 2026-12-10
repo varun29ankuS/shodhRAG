@@ -71,6 +71,51 @@ pub struct OmpModel {
     pub config_digest: Option<u64>,
 }
 
+impl OmpModel {
+    /// Whether the local server this session talks to (Ollama's `OLLAMA_HOST`,
+    /// LM Studio's [`LM_STUDIO_URL_VAR`]) is on this computer. A local provider is
+    /// only as local as its address: a base URL in Advanced or an environment
+    /// variable can point at another computer, which Local-only mode refuses.
+    /// `true` when the session is given no such address.
+    pub fn local_server_on_device(&self) -> bool {
+        self.env
+            .iter()
+            .filter(|(name, _)| LOCAL_SERVER_VARS.contains(&name.as_str()))
+            .all(|(_, value)| match value {
+                EnvValue::Plain(address) => server_address_on_device(address),
+                EnvValue::Secret(_) => false,
+            })
+    }
+}
+
+/// The variables that carry a local server's address to the runtime.
+const LOCAL_SERVER_VARS: [&str; 2] = ["OLLAMA_HOST", LM_STUDIO_URL_VAR];
+
+/// Whether a server address (a URL, or `host:port` as `OLLAMA_HOST` is often
+/// written) is this computer: `localhost`, a loopback address, or the unspecified
+/// address (`0.0.0.0`, `[::]`), which a client reaches only on this computer. A
+/// private-network address is another computer.
+pub fn server_address_on_device(address: &str) -> bool {
+    let address = address.trim();
+    let with_scheme = if address.contains("://") {
+        address.to_string()
+    } else {
+        format!("http://{address}")
+    };
+    let Ok(parsed) = url::Url::parse(&with_scheme) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => false,
+    }
+}
+
 /// Opt-in for OpenRouter stealth models (`1` allows them).
 pub const ALLOW_STEALTH_ENV: &str = "SHODH_ALLOW_STEALTH_MODELS";
 
@@ -541,6 +586,54 @@ mod tests {
         .unwrap();
         assert_eq!(keyed.env[0].0, "SHODH_CUSTOM_API_KEY");
         assert_eq!(keyed.env[0].1.as_str(), "own-key");
+    }
+
+    #[test]
+    fn a_local_server_is_on_this_computer_only_at_a_loopback_address() {
+        for address in [
+            "http://127.0.0.1:11434",
+            "http://localhost:1234/v1",
+            "127.0.0.1:11434",
+            "localhost:11434",
+            "0.0.0.0:11434",
+            "http://[::1]:1234/v1",
+            "https://LOCALHOST:8443/v1",
+        ] {
+            assert!(server_address_on_device(address), "{address}");
+        }
+        for address in [
+            "http://192.168.1.20:1234/v1",
+            "10.0.0.5:11434",
+            "https://gateway.example.com/v1",
+            "http://localhost.example.com:1234",
+            "ftp://127.0.0.1",
+            "",
+        ] {
+            assert!(!server_address_on_device(address), "{address}");
+        }
+        let lan = |var: &str| OmpModel {
+            model_arg: "lm-studio/qwen".into(),
+            provider_label: "LM Studio",
+            is_local: true,
+            env: vec![(
+                var.to_string(),
+                EnvValue::Plain("http://192.168.1.20:1234/v1".into()),
+            )],
+            warning: None,
+            uses_accounts: false,
+            config_digest: None,
+        };
+        assert!(!lan(LM_STUDIO_URL_VAR).local_server_on_device());
+        assert!(!lan("OLLAMA_HOST").local_server_on_device());
+        // Other variables (a key) say nothing about where the server is.
+        assert!(lan("LM_STUDIO_API_KEY").local_server_on_device());
+        let own = select_model(&external(ApiProvider::LmStudio, "", "qwen"), |_| None).unwrap();
+        if std::env::var(LM_STUDIO_URL_VAR).is_err() {
+            assert!(
+                own.local_server_on_device(),
+                "the default address is this computer"
+            );
+        }
     }
 
     #[test]

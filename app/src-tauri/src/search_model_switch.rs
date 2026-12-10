@@ -377,7 +377,11 @@ async fn install_variant(
     };
     let store =
         ModelStore::with_artifacts(model_dir.to_path_buf(), vec![e5_model_artifact(variant)]);
-    let source = HttpByteSource::new().map_err(|e| e.to_string())?;
+    let source = HttpByteSource::new().map_err(|e| e.to_string())?.with_gate(
+        crate::app_settings::download_gate(
+            crate::profile::app_data_dir(app).map_err(|e| e.to_string())?,
+        ),
+    );
     let progress_app = app.clone();
     let on_download = move |p: &InstallProgress| {
         progress_app

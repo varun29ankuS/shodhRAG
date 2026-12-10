@@ -679,6 +679,37 @@ pub fn code_mode_enabled(data_dir: &Path) -> bool {
     }
 }
 
+/// Whether Local-only mode is on, from the settings in `data_dir`. Settings that
+/// cannot be read count as on (failing closed): nothing leaves this computer
+/// until the user can see the settings again.
+pub fn local_only_at(data_dir: &Path) -> bool {
+    match SettingsStore::in_dir(data_dir).load() {
+        Ok(settings) => settings.policy.local_only,
+        Err(e) => {
+            tracing::warn!(error = %e, "settings unreadable; Local-only mode counts as on");
+            true
+        }
+    }
+}
+
+/// Why a download (a model, the agent runtime, a tool or skills) is refused in
+/// Local-only mode: even fetching a pinned file contacts another computer.
+pub const DOWNLOADS_OFF: &str = "Local-only mode is on, so Shodh downloads nothing. \
+     Turn it off in Settings → Privacy to download this.";
+
+/// [`DOWNLOADS_OFF`] when Local-only mode is on in `data_dir`'s settings (or they
+/// cannot be read).
+pub fn download_block_reason(data_dir: &Path) -> Option<&'static str> {
+    local_only_at(data_dir).then_some(DOWNLOADS_OFF)
+}
+
+/// The gate of a model download ([`shodh_rag::embeddings::model_store::HttpByteSource::with_gate`]):
+/// asked before every request, so Local-only mode turned on mid-download stops
+/// the next one.
+pub fn download_gate(data_dir: PathBuf) -> impl Fn() -> Option<String> + Send + Sync + 'static {
+    move || download_block_reason(&data_dir).map(str::to_string)
+}
+
 /// A preference the agent may change. Everything else is either policy
 /// (user-only) or lives outside this store; see [`AGENT_DENIED`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -972,6 +1003,10 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::connectors::telegram::settings_changed(app, settings);
     crate::connectors::github::settings_changed(app, settings);
     crate::phone_link::settings_changed(app, settings);
+    // Local-only mode switched on closes connections to MCP servers on other
+    // computers and a preview that may reach the internet.
+    crate::mcp_commands::settings_changed(app, settings);
+    crate::creation_commands::settings_changed(app, settings);
     if let Err(e) = app.emit(APP_SETTINGS_CHANGED_EVENT, settings) {
         tracing::warn!("Failed to emit {}: {}", APP_SETTINGS_CHANGED_EVENT, e);
     }
@@ -1059,6 +1094,11 @@ pub async fn set_app_policy(
     let (settings, before) = store(&app)?
         .update(|s| Ok(std::mem::replace(&mut s.policy, policy)))
         .map_err(|e| e.to_string())?;
+    if settings.policy.local_only && !before.local_only {
+        // On takes effect at once: answers running on a cloud model stop, and no
+        // session keeps a tool connection to a server on another computer.
+        crate::agent_session_commands::stop_sessions_for_local_only(&app).await;
+    }
     if before != settings.policy {
         audit.record(AuditRecord::new(
             AuditEventType::SettingsChange,
@@ -1919,6 +1959,37 @@ mod tests {
                     .is_some_and(|n| n.to_string_lossy().contains(".damaged-"))
             })
             .collect()
+    }
+
+    /// The one Local-only reading of downloads, the MCP pool, previews and sessions:
+    /// it follows the setting, and settings that cannot be read count as on.
+    #[test]
+    fn local_only_follows_the_setting_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!local_only_at(dir.path()), "new settings: off");
+        assert_eq!(download_block_reason(dir.path()), None);
+        assert_eq!(download_gate(dir.path().to_path_buf())(), None);
+        SettingsStore::in_dir(dir.path())
+            .update(|s| {
+                s.policy.local_only = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(local_only_at(dir.path()));
+        assert_eq!(download_block_reason(dir.path()), Some(DOWNLOADS_OFF));
+        assert_eq!(
+            download_gate(dir.path().to_path_buf())().as_deref(),
+            Some(DOWNLOADS_OFF)
+        );
+        assert!(DOWNLOADS_OFF.contains("Local-only mode is on"));
+
+        let unreadable = tempfile::tempdir().unwrap();
+        std::fs::create_dir(unreadable.path().join(SETTINGS_FILE)).unwrap();
+        assert!(local_only_at(unreadable.path()), "unreadable: on");
+        assert_eq!(
+            download_block_reason(unreadable.path()),
+            Some(DOWNLOADS_OFF)
+        );
     }
 
     #[test]

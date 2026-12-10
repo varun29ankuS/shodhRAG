@@ -65,6 +65,23 @@ pub fn is_valid_workspace_id(id: &str) -> bool {
 /// Whether a URL's host is this computer (one check for the whole app).
 pub use shodh_rag::harness::catalog_fetch::is_loopback_url;
 
+/// What a server on another computer is refused with in Local-only mode.
+pub const REMOTE_IN_LOCAL_ONLY: &str =
+    "Local-only mode is on, and this server is on another computer";
+
+/// Whether `transport` reaches a server on another computer: one over HTTP at an
+/// address that is not this computer. A server started here (stdio) is a program
+/// on this computer; what it does is its own (see the Local-only notes).
+fn is_remote(transport: &Transport) -> bool {
+    matches!(transport, Transport::Http { url, .. } if !is_loopback_url(url))
+}
+
+/// Why `transport` may not be used now, if it may not: a server on another
+/// computer while Local-only mode is on.
+fn remote_refusal(transport: &Transport, local_only: bool) -> Option<&'static str> {
+    (local_only && is_remote(transport)).then_some(REMOTE_IN_LOCAL_ONLY)
+}
+
 /// A running server and the tools it listed.
 struct Live {
     client: McpClient,
@@ -75,6 +92,9 @@ struct Live {
 /// lock serialises starting it.
 struct Slot {
     scope: String,
+    /// The server is on another computer ([`is_remote`]): Local-only mode turned
+    /// on closes it ([`McpManager::close_remote`]).
+    remote: bool,
     live: tokio::sync::Mutex<Option<Arc<Live>>>,
     /// The last failed start: a server that does not start is not tried
     /// again for [`RETRY_AFTER`], so chats are not held up by it each time.
@@ -304,13 +324,45 @@ impl McpManager {
         lock(&self.status).insert(key.to_string(), status);
     }
 
-    /// The running server under `key`, started if needed.
+    /// Whether Local-only mode is on now (unreadable settings count as on).
+    fn local_only(&self) -> bool {
+        crate::app_settings::local_only_at(&self.data_dir)
+    }
+
+    /// Close every running server on another computer (Local-only mode was
+    /// turned on); they are not started again while it is on.
+    pub fn close_remote(&self) {
+        let keys: Vec<u64> = self
+            .pool
+            .iter()
+            .filter(|e| e.value().remote)
+            .map(|e| *e.key())
+            .collect();
+        for key in keys {
+            if let Some((_, slot)) = self.pool.remove(&key) {
+                if let Ok(mut live) = slot.live.try_lock() {
+                    if let Some(live) = live.take() {
+                        live.client.shutdown();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The running server under `key`, started if needed. A server on another
+    /// computer is refused in Local-only mode, re-checked at every use: a chat's
+    /// tools keep calling here.
     async fn live(
         &self,
         key: u64,
         status: &str,
         transport: &Transport,
     ) -> Result<Arc<Live>, String> {
+        let remote = is_remote(transport);
+        // Settings are read only for a server on another computer.
+        if remote && self.local_only() {
+            return Err(REMOTE_IN_LOCAL_ONLY.to_string());
+        }
         let scope = status.split('/').next().unwrap_or_default().to_string();
         let slot = self
             .pool
@@ -318,6 +370,7 @@ impl McpManager {
             .or_insert_with(|| {
                 Arc::new(Slot {
                     scope,
+                    remote,
                     live: tokio::sync::Mutex::new(None),
                     failed: Mutex::new(None),
                 })
@@ -433,6 +486,15 @@ impl McpManager {
                 }
             }
         };
+        if let Some(reason) = remote_refusal(&transport, self.local_only()) {
+            let refused = ServerStatus {
+                state: "error",
+                error: Some(reason.to_string()),
+                tools: Vec::new(),
+            };
+            self.set_status(&status, refused.clone());
+            return refused;
+        }
         let key = connection_key(&skey, &server.name, &transport);
         // A test always starts the server afresh.
         if let Some((_, slot)) = self.pool.remove(&key) {
@@ -478,14 +540,10 @@ impl McpManager {
         let started = futures::future::join_all(servers.iter().map(|(scope, server)| async move {
             let skey = scope_key(*scope, workspace);
             let status = status_key(&skey, &server.name);
-            let transport = match &server.transport {
-                Transport::Http { url, .. } if local_only && !is_loopback_url(url) => {
-                    return Err(
-                        "Local-only mode is on, and this server is on another computer".to_string(),
-                    )
-                }
-                _ => self.launch(server, folder).await?,
-            };
+            if let Some(reason) = remote_refusal(&server.transport, local_only) {
+                return Err(reason.to_string());
+            }
+            let transport = self.launch(server, folder).await?;
             let key = connection_key(&skey, &server.name, &transport);
             let live = self.live(key, &status, &transport).await?;
             Ok((key, status, transport, live))
@@ -630,6 +688,76 @@ mod tests {
         assert!(is_loopback_url("http://[::1]:80/"));
         assert!(!is_loopback_url("https://mcp.example.com/mcp"));
         assert!(!is_loopback_url("http://10.0.0.2/"));
+    }
+
+    #[test]
+    fn only_a_server_on_another_computer_is_refused_and_only_in_local_only() {
+        let http = |url: &str| Transport::Http {
+            url: url.into(),
+            headers: Default::default(),
+        };
+        let stdio = Transport::Stdio {
+            command: "npx".into(),
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+        };
+        let remote = http("https://mcp.example.com/mcp");
+        assert_eq!(remote_refusal(&remote, true), Some(REMOTE_IN_LOCAL_ONLY));
+        assert_eq!(remote_refusal(&remote, false), None);
+        assert_eq!(
+            remote_refusal(&http("http://10.0.0.2:9000/mcp"), true),
+            Some(REMOTE_IN_LOCAL_ONLY)
+        );
+        assert_eq!(
+            remote_refusal(&http("http://127.0.0.1:9000/mcp"), true),
+            None
+        );
+        assert_eq!(remote_refusal(&stdio, true), None);
+    }
+
+    /// Testing a server and every use of a pooled one re-read the policy: a server
+    /// on another computer is never contacted while Local-only mode is on.
+    #[tokio::test]
+    async fn local_only_refuses_testing_and_using_a_server_on_another_computer() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::app_settings::SettingsStore::in_dir(dir.path())
+            .update(|s| {
+                s.policy.local_only = true;
+                Ok(())
+            })
+            .unwrap();
+        let manager = McpManager::new(dir.path().to_path_buf());
+        manager
+            .edit(None, |doc| {
+                config::add_servers(
+                    doc,
+                    vec![(
+                        "remote".into(),
+                        json!({"url": "https://mcp.example.invalid/mcp"}),
+                    )],
+                )
+            })
+            .await
+            .unwrap();
+        let (_, config) = manager.read(None).unwrap();
+        let server = &config.servers[0];
+        let status = manager.test(None, Scope::Global, server, None).await;
+        assert_eq!(status.state, "error");
+        assert_eq!(status.error.as_deref(), Some(REMOTE_IN_LOCAL_ONLY));
+        assert_eq!(
+            manager
+                .status_of(None, Scope::Global, "remote")
+                .error
+                .as_deref(),
+            Some(REMOTE_IN_LOCAL_ONLY)
+        );
+        let refused = manager
+            .live(1, "global/remote", &server.transport)
+            .await
+            .err();
+        assert_eq!(refused.as_deref(), Some(REMOTE_IN_LOCAL_ONLY));
+        assert!(manager.pool.is_empty(), "nothing was started");
     }
 
     #[tokio::test]

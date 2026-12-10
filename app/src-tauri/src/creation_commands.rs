@@ -389,6 +389,10 @@ pub(crate) async fn show_preview(
 ) -> CreationResult<PreviewInfo> {
     let id = checked_id(id)?.to_string();
     let data_dir = data_dir(app)?;
+    if let Some(reason) = network_refusal(network, || crate::app_settings::local_only_at(&data_dir))
+    {
+        return Err(reason.into());
+    }
     let root = root(app)?;
     let store = CreationStore::in_dir(&data_dir);
     let creation = {
@@ -467,6 +471,28 @@ pub(crate) async fn show_preview(
         network,
         page: "index.html",
     })
+}
+
+/// What a preview that may reach the internet is refused with in Local-only mode.
+const PREVIEW_NETWORK_LOCAL_ONLY: &str = "Local-only mode is on, so a preview cannot reach \
+     the internet. Preview it offline, or turn off Local-only mode in Settings → Privacy.";
+
+/// Why a preview with `network` may not open, if it may not: the internet in
+/// Local-only mode (`local_only` is read only for a preview that asks for it).
+fn network_refusal(network: bool, local_only: impl FnOnce() -> bool) -> Option<&'static str> {
+    (network && local_only()).then_some(PREVIEW_NETWORK_LOCAL_ONLY)
+}
+
+/// After a settings change: Local-only mode on closes a preview that may reach
+/// the internet.
+pub fn settings_changed(app: &AppHandle, settings: &crate::app_settings::AppSettings) {
+    if !settings.policy.local_only {
+        return;
+    }
+    if let Some(shown) = preview_window::shown().filter(|s| s.network) {
+        preview_window::close(app, Some(&shown.label));
+        tracing::info!(target: "shodh::creations", "a preview with internet access closed: Local-only mode was turned on");
+    }
 }
 
 /// The preview open now, if any: which creation, version and switch.
@@ -640,4 +666,22 @@ pub fn preview_protocol<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || {
         responder.respond(preview::response(&webview, &request));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_preview_reaches_the_internet_only_outside_local_only() {
+        assert_eq!(
+            network_refusal(true, || true),
+            Some(PREVIEW_NETWORK_LOCAL_ONLY)
+        );
+        assert_eq!(network_refusal(true, || false), None);
+        assert_eq!(
+            network_refusal(false, || panic!("an offline preview reads no settings")),
+            None
+        );
+    }
 }

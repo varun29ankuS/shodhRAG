@@ -285,13 +285,43 @@ fn lmstudio_address(
         .unwrap_or_else(|| LM_STUDIO_DEFAULT_BASE_URL.to_string())
 }
 
-/// Detect LM Studio and Ollama on this computer (loopback only).
+/// Whether a local server at `address` may be asked what it runs: always outside
+/// Local-only mode; in it, only at an address on this computer (an address in
+/// Advanced or the environment can name another one).
+fn local_probe_allowed(local_only: bool, address: &str) -> bool {
+    !local_only || shodh_rag::harness::model::server_address_on_device(address)
+}
+
+/// Detect LM Studio and Ollama. In Local-only mode a server whose address is on
+/// another computer is not contacted, and counts as not running.
 pub async fn refresh_local(app: &AppHandle, state: &ConnectState, ollama_host: &str) {
     let lm_url = lmstudio_url(app);
     let token = lmstudio_token().await;
+    // Without the data folder the settings cannot be read: Local-only counts as on.
+    let local_only = data_dir(app)
+        .ok()
+        .is_none_or(|dir| crate::app_settings::local_only_at(&dir));
+    let ask_lm = local_probe_allowed(local_only, &lm_url);
+    let ask_ollama = local_probe_allowed(local_only, ollama_host);
     let (lm, ol) = tokio::join!(
-        lmstudio::detect(&lm_url, token.as_deref()),
-        fetch_ollama(ollama_host)
+        async {
+            if ask_lm {
+                lmstudio::detect(&lm_url, token.as_deref()).await
+            } else {
+                lmstudio::LmStudioDetection {
+                    state: LmStudioState::NotRunning,
+                    models: Vec::new(),
+                    address: lm_url.clone(),
+                }
+            }
+        },
+        async {
+            if ask_ollama {
+                fetch_ollama(ollama_host).await.ok()
+            } else {
+                None
+            }
+        }
     );
     *lock(&state.lmstudio) = LocalServer {
         running: matches!(
@@ -304,17 +334,20 @@ pub async fn refresh_local(app: &AppHandle, state: &ConnectState, ollama_host: &
         has_token: token.is_some(),
     };
     *lock(&state.ollama) = match ol {
-        Ok(models) => LocalServer {
+        Some(models) => LocalServer {
             running: true,
             models,
             ..LocalServer::default()
         },
-        Err(_) => LocalServer::default(),
+        None => LocalServer::default(),
     };
 }
 
 /// Check every subscription with omp's `token` command. Without the
-/// runtime installed, every subscription is signed out.
+/// runtime installed, every subscription is signed out. Not in Local-only mode
+/// (nor with settings that cannot be read): the check may renew a sign-in with
+/// its provider, and every subscription answers from the cloud. The last known
+/// state stays, and the next check after Local-only is turned off runs.
 pub async fn refresh_subscriptions(app: &AppHandle, state: &ConnectState, force: bool) {
     let _one = state.refreshing.lock().await;
     if !force && *lock(&state.checked) {
@@ -323,6 +356,9 @@ pub async fn refresh_subscriptions(app: &AppHandle, state: &ConnectState, force:
     let Ok(dir) = data_dir(app) else {
         return;
     };
+    if crate::app_settings::local_only_at(&dir) {
+        return;
+    }
     let binary = resolve_binary_path(&dir);
     if !binary.is_file() {
         *lock(&state.checked) = true;
@@ -760,6 +796,10 @@ pub async fn connect_save_key(
 ) -> ConnectResult<SavedKey> {
     let key = key.trim().to_string();
     let provider = key_provider(&key, provider)?;
+    // Checking the key sends it to the provider: not in Local-only mode.
+    if crate::app_settings::local_only_at(&data_dir(&app)?) {
+        return Err(local_only_refusal(provider));
+    }
     verify_key(provider, &key).await.map_err(|e| match e {
         KeyCheckError::Rejected(_) => ConnectError::new("rejected", e.to_string()),
         KeyCheckError::Unreachable(..) => ConnectError::new("unreachable", e.to_string()),
@@ -1335,6 +1375,15 @@ pub fn migrate_env_keys_once(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_only_asks_only_a_local_server_on_this_computer() {
+        assert!(local_probe_allowed(true, LM_STUDIO_DEFAULT_BASE_URL));
+        assert!(local_probe_allowed(true, "http://127.0.0.1:11434"));
+        assert!(!local_probe_allowed(true, "http://192.168.1.20:1234/v1"));
+        assert!(!local_probe_allowed(true, "https://studio.example.com/v1"));
+        assert!(local_probe_allowed(false, "http://192.168.1.20:1234/v1"));
+    }
 
     #[test]
     fn lm_studio_is_looked_for_at_the_port_its_own_settings_name() {

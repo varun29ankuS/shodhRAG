@@ -363,6 +363,12 @@ async fn ensure_running(app: &AppHandle) -> Result<Arc<Link<TauriHost>>, String>
         .ok_or("The phone link is still starting. Try again in a moment.")?;
     let devices = state.devices().await?;
     let mut running = state.running.lock().await;
+    // Again under the lock: Local-only mode turned on since the check above may
+    // have found nothing to stop (the link was not running yet); it must not start
+    // now, and a running one is being stopped.
+    if local_only(app) {
+        return Err(LOCAL_ONLY.to_string());
+    }
     if let Some(running) = running.as_ref() {
         return Ok(running.link.clone());
     }

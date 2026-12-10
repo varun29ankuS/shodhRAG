@@ -561,10 +561,12 @@ pub async fn mcp_open_config(
     Ok(shown)
 }
 
-/// Download, verify and register enola (see `mcp::enola`).
+/// Download, verify and register enola (see `mcp::enola`). Not in Local-only
+/// mode: the download contacts GitHub.
 #[tauri::command]
 pub async fn enola_install(app: AppHandle, mcp: State<'_, McpState>) -> CommandResult<String> {
     let manager = mcp.0.clone();
+    refuse_download(manager.data_dir())?;
     let installed = async {
         let binary = enola::install(manager.data_dir()).await?;
         manager
@@ -585,6 +587,9 @@ pub async fn skills_prepare_install(
     installer: State<'_, SkillInstaller>,
 ) -> CommandResult<StagedInstall> {
     let source = SkillSource::parse(&source)?;
+    if source.downloads() {
+        refuse_download(mcp.0.data_dir())?;
+    }
     installer.prepare(mcp.0.data_dir(), source).await
 }
 
@@ -596,6 +601,7 @@ pub async fn skills_prepare_recommended(
     installer: State<'_, SkillInstaller>,
 ) -> CommandResult<StagedInstall> {
     let set = skills::recommended(&id).ok_or_else(|| format!("No recommended skills {id}"))?;
+    refuse_download(mcp.0.data_dir())?;
     installer
         .prepare(mcp.0.data_dir(), SkillSource::Recommended(set))
         .await
@@ -703,6 +709,26 @@ pub async fn tools_for_chat(
         .await
         .map_err(|e| e.message)?;
     Ok(chat.view)
+}
+
+/// Refuses a download (enola, skills from a git repository) in Local-only mode:
+/// it contacts another computer.
+fn refuse_download(data_dir: &Path) -> CommandResult<()> {
+    match crate::app_settings::download_block_reason(data_dir) {
+        Some(reason) => Err(reason.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// After a settings change: Local-only mode on closes every connection to an MCP
+/// server on another computer (each use re-checks the policy as well).
+pub fn settings_changed(app: &AppHandle, settings: &crate::app_settings::AppSettings) {
+    if !settings.policy.local_only {
+        return;
+    }
+    if let Some(state) = app.try_state::<McpState>() {
+        state.0.close_remote();
+    }
 }
 
 /// Forget a deleted workspace's MCP config and skill choices.

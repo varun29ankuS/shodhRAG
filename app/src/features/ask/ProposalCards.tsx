@@ -274,7 +274,7 @@ function ProposalCard({ item, view, state, target, hits, onOpenCitation, onView,
                 disabled={!hit}
                 onClick={e => { if (hit) onOpenCitation(hit, e.currentTarget); }}
                 title={tr('ask.proposalCards.passageTip', { n: citation.n, source: citationWords(citation) })}
-                className={cn('h-5 px-1.5 rounded text-caption font-mono text-shodh-accent-text bg-shodh-raised hover:bg-shodh-pressed disabled:cursor-default', FOCUS_RING)}
+                className={cn('target-24 relative h-5 px-1.5 rounded text-caption font-mono text-shodh-accent-text bg-shodh-raised hover:bg-shodh-pressed disabled:cursor-default', FOCUS_RING)}
               >
                 {`[${citation.n}]`}
               </button>

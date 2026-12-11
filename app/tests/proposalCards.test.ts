@@ -106,9 +106,9 @@ test('the header counts what is left, and says done once all are decided', () =>
 test('a task card says where it lands and when it is due; a saved one names its key', () => {
   try {
     setFormatLocale('en-GB');
-    assert.equal(dueWords('2026-12-12'), 'Fri 12 Dec');
+    assert.equal(dueWords('2026-12-12'), 'Sat 12 Dec');
     const [s] = proposalStepsOf(transcript([step('s1', 'done', ITEMS)]));
-    assert.equal(taskLine(s.items[0].task), 'Thesis · Baselines · Due Fri 12 Dec');
+    assert.equal(taskLine(s.items[0].task), 'Thesis · Baselines · Due Sat 12 Dec');
     assert.equal(taskLine({ workspaceId: null, workspace: null, project: null, due: null, priority: null }), '');
     assert.equal(citationWords(s.items[0].citations[0]), 'splits.pdf p. 4');
     assert.equal(citationWords(s.items[2].citations[0]), 'splits.pdf');

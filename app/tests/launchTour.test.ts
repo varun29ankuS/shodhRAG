@@ -48,7 +48,7 @@ test('after the views, a scene: Ask with the sample conversation, the sidebar fo
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
   // chat check runs with a workspace group in the sidebar, as a user's has.
-  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*write_sample_suggestions\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_code_scene/);
   assert.match(probe, /\.write_turns\(&sample\.id, writes, &\[\], true\)\?/);
   assert.match(probe, /crate::conversation_commands::emit_changed\(app, &sample\.id\);/);

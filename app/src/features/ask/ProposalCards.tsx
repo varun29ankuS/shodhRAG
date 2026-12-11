@@ -44,6 +44,8 @@ const FOCUS_RING =
 const PRIMARY = 'inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-small font-semibold bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-micro';
 const SECONDARY = 'inline-flex items-center gap-1.5 h-7 px-2 rounded-md text-small text-shodh-text-secondary bg-shodh-raised-2 hover:bg-shodh-pressed hover:text-shodh-text disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-micro';
 const ICON_BUTTON = 'inline-flex items-center justify-center h-7 w-7 rounded-md text-shodh-text-muted hover:bg-shodh-pressed hover:text-shodh-text disabled:opacity-60 disabled:cursor-not-allowed transition-colors duration-micro';
+/** A passage's number, drawn as the answer's citations are (`RunPanel.tsx`'s pill). */
+const PILL = 'inline-flex items-center justify-center min-w-6 h-[18px] px-1 rounded-[5px] bg-shodh-pressed text-caption font-bold leading-none tabular-nums text-shodh-text-secondary';
 const FIELD = 'h-8 px-2 rounded-md bg-shodh-surface border border-shodh-border text-small text-shodh-text focus:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 interface ProposalCardsProps {
@@ -266,17 +268,20 @@ function ProposalCard({ item, view, state, target, hits, onOpenCitation, onView,
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           {line && <span className="min-w-0 truncate text-caption text-shodh-text-secondary" title={line}>{line}</span>}
           {item.citations.map(citation => {
+            // The pill the answer cites with: the passage's number, opening it.
             const hit = hits.find(h => h.number === citation.n);
+            const tip = tr('ask.proposalCards.passageTip', { n: citation.n, source: citationWords(citation) });
+            if (!hit) return <span key={citation.n} title={tip} className={PILL}>{citation.n}</span>;
             return (
               <button
                 key={citation.n}
                 type="button"
-                disabled={!hit}
-                onClick={e => { if (hit) onOpenCitation(hit, e.currentTarget); }}
-                title={tr('ask.proposalCards.passageTip', { n: citation.n, source: citationWords(citation) })}
-                className={cn('target-24 relative h-5 px-1.5 rounded text-caption font-mono text-shodh-accent-text bg-shodh-raised hover:bg-shodh-pressed disabled:cursor-default', FOCUS_RING)}
+                onClick={e => onOpenCitation(hit, e.currentTarget)}
+                title={tip}
+                aria-label={tip}
+                className={cn('target-24 relative', PILL, 'hover:bg-shodh-border-strong hover:text-shodh-text', FOCUS_RING)}
               >
-                {`[${citation.n}]`}
+                {citation.n}
               </button>
             );
           })}

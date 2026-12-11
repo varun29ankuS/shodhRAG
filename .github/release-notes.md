@@ -25,10 +25,6 @@
 - A saved address is removed once, with an Inbox notice.
 - For a gateway or your own server, use **Settings → Model → Connect → Your own API** (#227, #229).
 
-**Sarvam** (#233)
-
-- Connected Sarvam with a pre-release build? Press **Refresh models** on its card once. It drops models your key cannot use.
-
 ## What's new in 0.0.12
 
 - **Inbox.** Attention and Info tabs; only what needs you is counted (#202).

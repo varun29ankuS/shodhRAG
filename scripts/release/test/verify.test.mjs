@@ -158,6 +158,18 @@ test('the Android app: missing, unsigned, tampered, empty or too large fails', a
   await assert.rejects(run(r, { maxApkBytes: 5 }), /Shodh_1\.2\.3_android\.apk is larger than the 5 bytes the phone's one-tap update downloads/);
 });
 
+test('a legacy (not prehashed) signature fails, though it matches: phones refuse it', async () => {
+  const r = makeRelease();
+  const apk = r.names['android-apk'];
+  writeFileSync(join(r.dir, `${apk}.sig`), signTauri(r.key, r.contents[apk], { algorithm: 'Ed' }));
+  await assert.rejects(run(r), /Shodh_1\.2\.3_android\.apk: The signature is legacy \(not prehashed\)/);
+
+  const exe = makeRelease();
+  const legacy = signTauri(exe.key, exe.contents[exe.names['windows-installer']], { algorithm: 'Ed' });
+  writeFileSync(join(exe.dir, `${exe.names['windows-installer']}.sig`), legacy);
+  await assert.rejects(run(exe), /Shodh_1\.2\.3_x64-setup\.exe: The signature is legacy \(not prehashed\)/);
+});
+
 test('a release from before the Android app (--no-android) has none, and must have none', async () => {
   const old = makeRelease({ android: false });
   const rows = await run(old, { android: false });

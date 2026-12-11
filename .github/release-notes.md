@@ -1,34 +1,48 @@
-## Before you update from 0.0.10: the library upgrade is one-way
+## Before you update from 0.0.11
 
-The first time 0.0.11 opens your library, it moves it to a new storage format. After that, 0.0.10 cannot open it again, so going back to 0.0.10 means indexing your files again. If you are not sure you will stay on 0.0.11, back up your library first: quit Shodh and copy its data folder (`%APPDATA%\com.shodh.rag-app` on Windows, `~/Library/Application Support/com.shodh.rag-app` on macOS) somewhere safe.
+- **There is no way back to 0.0.11.** 0.0.12 updates the app database and moves your tasks into it. 0.0.11 cannot open it afterwards, so it would show no tasks, Inbox, workspaces or Activity. To keep the option, quit Shodh and copy its data folder first (`%APPDATA%\com.shodh.rag-app` on Windows, `~/Library/Application Support/com.shodh.rag-app` on macOS).
+- **Update the phone too.** The phone and the computer must run the same version. Until both run 0.0.12, the phone shows "Update needed" and keeps its pairing.
 
-After the update, Shodh reads some files again, once, in the background:
+## Changed behaviour
 
-- **Read and indexed again:** Word, PowerPoint, plain text and code files, web pages, emails, e-books, notebooks and spreadsheets. Their passages are now cut to fit what the search model reads, so the end of a long code or data passage is no longer left out of search. Code and data files make more passages than before, so this can take a while on a large library; search keeps working meanwhile.
-- **Kept as they are:** Markdown, LaTeX, images and most PDFs. They are not read again, and scans are not run through OCR again. A PDF with form fields, or one Shodh could not split into sections, is read again like the files above (a scan whose reading was not kept keeps its passages instead).
-- **Removed:** files that may hold passwords or keys (such as `.env` files and key files) that an earlier version indexed. Shodh no longer indexes them at all.
-- A library of more than 20,000 passages gets a new search index once, so large libraries search faster.
+**Local-only mode** (#231)
 
-Your conversations and memories are kept.
+- It blocks every download, including the search models on first run. A new install with Local-only on has no search until you turn it off in **Settings → Privacy**. The OCR model and the agent runtime are not downloaded either. Files already downloaded keep working.
+- Turning it on stops every running answer, on local models too.
+- LM Studio or Ollama at an address other than this computer's own (`localhost`, `127.0.0.1`) counts as cloud, and is refused.
+- MCP servers on another computer are refused. Servers started on this computer still run.
+- Saving an API key and checking sign-ins are refused.
 
-Two other things change on the update:
+**Sign-ins** (#230)
 
-- **Pick a mode for each workspace.** The approval level a workspace had in 0.0.10 (such as Trusted) is replaced by the modes Ask, Accept edits, Plan and Auto, and the saved level is ignored: every workspace starts in **Ask**, which asks before every change, until you choose its mode. The commands you allowed stay allowed, as extra commands Auto runs (#121).
-- **The preview opens in a window of its own.** A page the assistant builds (Artifacts) now opens in a separate, normal window when you click **Preview**, no longer inside the main window, so it cannot reach the app (#124).
+- GitHub Copilot and Google Gemini sign-ins are removed. Their saved sign-ins are deleted.
+- If one of them was your model, Shodh switches once to your backup model, or else the next model you picked that is not billed per token, and says so in the Inbox. Automations that used one now use the chat's model.
+- New: Google Antigravity sign-in. Before it opens, Shodh warns: "Uses Antigravity's own sign-in. Google may restrict your account."
 
-## What's new in 0.0.11
+**Base URLs** (#226)
 
-- **Asking works on Windows however long the instructions are.** The assistant's instructions now reach the agent runtime in a file, so a long set of rules and skills no longer stops a question with "The filename or extension is too long" (#179).
-- **Your saved rules are not dropped on a busy computer.** When the computer was slow, a question could start without the standing rules you saved in memory. They are now always included (#182).
-- **Faster and safer, thanks to John (Portll on GitHub).** Dependencies with security advisories were raised or removed (#164, #172), the library is tidied once per batch of changes instead of after every removal and gets a proper search index past 20,000 passages (#169), passages fit the search model (#170), Core ML on a Mac is faster and loads in the background (#171, #180), and the tests run on macOS (#165). Thank you, John.
-- **Code intelligence.** In Code mode the assistant sees a map of your project, checks designs, compresses long command output and shows the tokens it saved (#156, #158, #159). It can also review a change with fresh eyes (#153).
-- **Recall.** Shodh can index your own Claude Code and Codex sessions, on this computer, so you and the assistant can search what you worked on before. It is off until you set it up in Library, and secrets in the transcripts are redacted (#161).
-- **More file types.** Old Word (`.doc`) and PowerPoint (`.ppt`) files, OpenDocument text and slides, RTF, e-books, emails, notebooks, logs and GIF and WebP images are indexed (#163).
-- **Secret protection.** Files that may hold passwords or keys are never indexed, and passwords or keys inside other files are redacted before they are stored (#163).
-- **The phone link, desktop side.** Settings has a Phone section to pair a phone over an encrypted link, and conversations are saved by the app itself, so an answer is kept even when no window is open (#173, #174). Shodh for Android is in this release too: see "Android: install the APK" below.
-- **Agent modes and more.** Ask, Accept edits, Plan and Auto modes (#121), Creator mode and the Artifacts tab (#122, #124), a GitHub connector with per-repository permissions (#120), a plan checklist and stricter checks before opening links or mentioning people (#166), and the assistant can operate the app where you can see it (#154).
-- **Search and speed.** The search model can run on a graphics card, with pause and cancel for indexing (#119), an opt-in faster search model (int8) on processors that run it exactly (#125), better retrieval on research papers (#111) and table rows kept together in PDFs (#112).
-- **Reliability.** A backup model for every model call (#108), quieter logs, steadier updates and reconnects (#109), the macOS command sandbox (#115), app commands scoped to what each window may do (#123), smoother tab changes (#113) and fixes from testing (#107, #114, #116, #117, #163).
+- The OpenAI and OpenRouter base URL settings are removed. They never took effect: answers, and your key, went to OpenAI or OpenRouter directly, not to your gateway.
+- A saved address is removed once, with an Inbox notice.
+- For a gateway or your own server, use **Settings → Model → Connect → Your own API** (#227, #229).
+
+## What's new in 0.0.12
+
+- **Inbox.** Attention and Info tabs; only what needs you is counted (#202).
+- **What's new.** One Inbox note when files are added to a watched folder (#203).
+- **Paper alerts.** New papers from arXiv, OpenAlex and Semantic Scholar on your topics, with topics suggested from your library. Only the words you approve are sent (#204).
+- **Automations.** Describe one and Shodh drafts it. They run on a schedule, on new files or on new papers. Changes wait for your OK, and chat keeps priority on your model limits. Settings → Model shows today's model calls (#209, #210, #212).
+- **Repeating tasks** on one scheduler, and **Continue** for an answer stopped when Shodh closed (#199, #220).
+- **Issues and projects.** Tasks become Linear-like issues: statuses, priorities, sub-issues, links, labels, history and keyboard shortcuts (#221, #222). The assistant can manage them (#224). On the phone: an issue page for status, priority, due date and checklist (#225).
+- **Live preview while building.** Creator's page shows live in Artifacts, with the chat and voice input floating over it (#198). Ask offers **Build in Creator** when you ask it to build a page (#219). Creator no longer fails its safety check at start (#201).
+- **Composer.** One row of controls and one mode menu (#189, #190, #207). The chat floats bottom-right on every view (#191).
+- **Answers show their work.** Steps fold into one line, with one view for plan, progress and summary. HTML previews inline. Approvals sit above the message box. Mode and model lock while answering (#208, #216).
+- **Desktop UI pass.** One page frame, a reading column, a rail to jump between questions, fast long lists, shorter text, layouts ready for other languages (#214, #215, #217).
+- **Your own API.** Connect Sarvam or any OpenAI-compatible server (vLLM, a gateway) in Settings → Model (#227, #229, #233).
+- **Local-only audit.** Every outbound path is refused in the app itself, not only in the window (#231).
+- **Phone.** Shorter text, placeholders that fit, one connected status (#218, #219).
+- **Fixes.** A change made while saving is paused now says it was not saved. A PDF artifact whose file is not indexed offers **Open in default app** (#232). A task you delete after the update stays deleted (#234).
+- **Thanks, John (Portll on GitHub).** With Core ML turned on (`SHODH_CORE_ML=1`), in-app chat on Apple Silicon keeps the graphics card while it answers (#187).
+- **Release and CI.** Update bundles and the APK are signed in jobs that run no build code, signatures must be prehashed, and caches and tests are steadier (#186, #188, #194, #197, #205, #211, #228, #234). A shorter README and a website (#206, #223).
 
 ## Downloads
 
@@ -38,7 +52,7 @@ Two other things change on the update:
 | macOS 13.3 or later on Apple Silicon (M1 and later) | `Shodh_<version>_aarch64.dmg` |
 | Android 7 or later, 64-bit phones | `Shodh_<version>_android.apk` |
 
-There is no build for Intel Macs yet.
+There is no build for Intel Macs, and no iPhone app in this release.
 
 The installer does not contain the search models (about 620 MB), the OCR model (about 31 MB) or the agent runtime. Shodh downloads each one, checks its SHA-256 hash, and keeps it the first time you need it.
 

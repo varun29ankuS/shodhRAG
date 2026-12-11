@@ -963,6 +963,27 @@ const MIGRATIONS: &[(i64, &str)] = &[
         );
         CREATE INDEX IF NOT EXISTS task_change_task ON task_change (task_id, id);",
     ),
+    (
+        25,
+        // Shodh's suggestions under an answer (`propose_items`, the app's `proposals.rs`):
+        // what the user did with each one, saved (as a task or a memory, `saved_ref`) or
+        // dismissed. A suggestion with no row is still open. One row per suggestion: its
+        // run, its step and its place in the step. Rows go with their conversation.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS chat_proposal (
+            run_id TEXT NOT NULL,
+            step_id TEXT NOT NULL,
+            idx INTEGER NOT NULL CHECK (idx BETWEEN 0 AND 4),
+            conversation_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('task', 'decision', 'fact')),
+            state TEXT NOT NULL CHECK (state IN ('saved', 'dismissed')),
+            saved_ref TEXT NULL,
+            decided_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, step_id, idx)
+        );
+        CREATE INDEX IF NOT EXISTS chat_proposal_conversation ON chat_proposal (conversation_id);",
+    ),
 ];
 
 fn latest_schema_version() -> i64 {
@@ -2913,6 +2934,40 @@ mod tests {
         drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
         let rows: i64 = raw(&dir)
             .query_row("SELECT count(*) FROM engine_cache", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2, "re-applied, the rows stay");
+    }
+
+    #[test]
+    fn migration_25_keeps_one_row_per_suggestion_and_reapplies_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let insert = |idx: i64, state: &str| {
+            conn.execute(
+                "INSERT INTO chat_proposal (run_id, step_id, idx, conversation_id, message_id,
+                     kind, state, saved_ref, decided_at)
+                 VALUES ('r1', 's1', ?1, 'c1', 'm1', 'task', ?2, NULL, 'd')",
+                rusqlite::params![idx, state],
+            )
+        };
+        insert(0, "saved").unwrap();
+        assert!(insert(0, "dismissed").is_err(), "one row per suggestion");
+        assert!(
+            insert(5, "saved").is_err(),
+            "at most five suggestions a step"
+        );
+        assert!(
+            insert(1, "open").is_err(),
+            "only saved or dismissed is stored"
+        );
+        insert(1, "dismissed").unwrap();
+        conn.execute_batch("DELETE FROM schema_version WHERE version >= 25;")
+            .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let rows: i64 = raw(&dir)
+            .query_row("SELECT count(*) FROM chat_proposal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "re-applied, the rows stay");
     }

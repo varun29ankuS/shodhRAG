@@ -249,3 +249,22 @@ export function citedNumbers(answer: string): number[] {
   }
   return seen;
 }
+
+/**
+ * How many suggestions Shodh made under a saved answer (its `propose_items` steps). The
+ * phone only says so: they are saved or dismissed on the computer.
+ */
+export function suggestionCount(transcript: unknown): number {
+  if (!isRecord(transcript) || !isRecord(transcript.steps)) return 0;
+  let count = 0;
+  for (const step of Object.values(transcript.steps)) {
+    if (!isRecord(step) || step.tool !== 'propose_items' || step.status !== 'done' || !isRecord(step.detail)) continue;
+    if (step.detail.kind === 'proposals' && Array.isArray(step.detail.items)) count += step.detail.items.length;
+  }
+  return count;
+}
+
+/** The note under an answer with suggestions: "2 suggestions · Save on computer". */
+export function suggestionsNote(count: number): string {
+  return `${count} ${count === 1 ? 'suggestion' : 'suggestions'} · Save on computer`;
+}

@@ -100,6 +100,7 @@ import { readLibraryKind, starterPrompts } from './starterPrompts';
 import { stripTextMarks } from './visual/marks';
 import type { LibraryKind } from './starterPrompts';
 import { tr } from '../../i18n/tr';
+import { ProposalCards } from './ProposalCards';
 
 // The artifact side panel (editors, previews) loads when an artifact is first opened.
 // The windowed conversation (and its virtualizer) loads with the first
@@ -525,6 +526,15 @@ function AssistantMessageView({
             onCiteInstead={conversationId ? citeInstead : undefined}
             approvalsDocked
           />
+          {conversationId && (
+            <ProposalCards
+              transcript={transcript}
+              conversationId={conversationId}
+              messageId={messageId}
+              hits={hits}
+              onOpenCitation={handleOpen}
+            />
+          )}
         </>
       ) : (
         <>

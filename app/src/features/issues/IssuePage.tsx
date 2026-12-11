@@ -362,11 +362,27 @@ function Checklist({ issue }: { issue: TodoItem }) {
 
 function Provenance({ issue }: { issue: TodoItem }) {
   const { switchConversation } = useChatSession();
-  const fromChat = issue.source === 'agent' && !!issue.sourceRef;
-  const origin = issue.source === 'agent' ? tr('tasks.issuePage.madeByShodh') : issue.source === 'document' ? tr('tasks.issuePage.fromADocument') : tr('tasks.issuePage.madeByYou');
+  const suggested = issue.source === 'suggestion';
+  const fromChat = (issue.source === 'agent' || suggested) && !!issue.sourceRef;
+  const origin = suggested ? tr('tasks.issuePage.suggestedInChat') : issue.source === 'agent' ? tr('tasks.issuePage.madeByShodh') : issue.source === 'document' ? tr('tasks.issuePage.fromADocument') : tr('tasks.issuePage.madeByYou');
+  const passages = suggested ? issue.provenance?.passages ?? [] : [];
   return (
-    <div className="flex items-center gap-2 text-caption text-shodh-text-muted min-w-0">
+    <div className="flex items-center gap-2 flex-wrap text-caption text-shodh-text-muted min-w-0" data-testid="issue-provenance">
       <span className="truncate" title={origin}>{origin}</span>
+      {passages.map((passage, i) => {
+        const file = passage.file ?? passage.path ?? '';
+        const where = passage.page ? tr('tasks.issuePage.filePage', { file, page: passage.page }) : file;
+        return (
+          <span
+            key={`${passage.n ?? i}`}
+            title={tr('tasks.issuePage.citedPassage', { n: passage.n ?? i + 1, source: where })}
+            className="inline-flex items-center gap-1 h-5 px-1.5 rounded bg-shodh-raised text-shodh-text-secondary max-w-56 min-w-0"
+          >
+            <span className="font-mono shrink-0">{`[${passage.n ?? i + 1}]`}</span>
+            <span className="truncate">{where}</span>
+          </span>
+        );
+      })}
       {fromChat && (
         <button
           type="button"

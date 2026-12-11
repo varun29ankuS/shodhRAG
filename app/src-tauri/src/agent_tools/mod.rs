@@ -26,6 +26,7 @@ mod indexing;
 mod issues;
 mod memory;
 mod papers;
+pub(crate) mod proposals;
 mod recall;
 mod research;
 pub(crate) use research::download_into;
@@ -305,6 +306,7 @@ pub fn build_registry(host: Arc<AgentHost>) -> Result<ToolRegistry, RegistryErro
     registry.register(Arc::new(ShowSourceTool::new(rag)))?;
     calendar::register(&mut registry, &host)?;
     issues::register(&mut registry, &host)?;
+    proposals::register(&mut registry, &host)?;
     history::register(&mut registry, &host)?;
     audit::register(&mut registry, &host)?;
     settings::register(&mut registry, &host)?;

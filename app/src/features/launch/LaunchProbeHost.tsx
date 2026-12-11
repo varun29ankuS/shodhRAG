@@ -66,13 +66,19 @@ import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
 
 /** The issue scenes (`launch_probe::ISSUE_SCENES`): Tasks' issue views, the sidebar shown. */
-const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
+const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance']);
+
+/** The `issue-provenance` scene's task: the suggestion the tour saved (`launch_probe::SAMPLE_SUGGESTED_TASK_ID`). */
+const SUGGESTED_TASK = 'prop-28b6958f37239847';
+
+/** The cards of Shodh's suggestions under an answer (`features/ask/ProposalCards.tsx`). */
+const PROPOSAL_CARDS = '[data-testid="proposal-cards"]';
 
 /** The issue page scene's issue (`launch_probe::SAMPLE_ISSUE_ID`), its workspace and the project page's project. */
 const SAMPLE_ISSUE = 'launch-probe-issue-01';
@@ -90,6 +96,7 @@ function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
     case 'issues-my': return { place: mine, layout: 'list', grouping: 'priority', filters: { status: ['pending', 'in_progress'] } };
     case 'issues-board': return { place: workspace, layout: 'board', grouping: 'status', filters: {} };
     case 'issue-page': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SAMPLE_ISSUE };
+    case 'issue-provenance': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SUGGESTED_TASK };
     case 'projects-list': return { place: { kind: 'projects', workspaceId: null }, layout: 'list' };
     case 'issue-status-popover':
     case 'issues-palette': return { place: mine, layout: 'list', grouping: 'status', filters: {} };
@@ -369,6 +376,20 @@ export function LaunchProbeHost(): null {
         // The code map's details, opened by its chip as a click opens them.
         if (payload.view === 'code-map') {
           void whenShownRef.current(`[data-testid="${CODE_MAP_CHIP}"][aria-expanded="false"]`, chip => chip.click());
+        }
+        // The last answer's suggestion cards, brought into view as a scroll brings them.
+        if (payload.view === 'chat-suggestions') {
+          void whenShownRef.current(`${PROPOSAL_CARDS} [data-proposal-state="saved"]`, () => {
+            const all = document.querySelectorAll<HTMLElement>(PROPOSAL_CARDS);
+            all[all.length - 1]?.scrollIntoView({ block: 'center' });
+          });
+        }
+        // The earlier answer's task card in its edit row, as a click on its Edit opens it.
+        if (payload.view === 'chat-suggestion-edit') {
+          void whenShownRef.current(`${PROPOSAL_CARDS} [data-proposal-edit]:not([disabled])`, edit => {
+            edit.click();
+            edit.closest<HTMLElement>(PROPOSAL_CARDS)?.scrollIntoView({ block: 'center' });
+          });
         }
       } else if (payload.kind === 'show' && payload.view === 'task-sheet') {
         // The sample task's sheet, as a click on its card opens it.

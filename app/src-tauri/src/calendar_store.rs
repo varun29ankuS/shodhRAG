@@ -180,6 +180,12 @@ pub struct TodoItem {
     /// Who the task is for; absent means the user.
     #[serde(default, skip_serializing_if = "Owner::is_me")]
     pub owner: Owner,
+    /// Where the task came from, when more than `source` says: for a suggestion saved
+    /// from chat, its conversation, answer, run, step and the passages it cited. Set when
+    /// the task is made and never changed after, so an edit never erases where a task came
+    /// from. Absent for every other task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -913,9 +919,32 @@ impl CalendarData {
             project_id: None,
             parent_id: None,
             owner: Owner::default(),
+            provenance: None,
         };
         self.tasks.push(task.clone());
         Ok(task)
+    }
+
+    /// Records where task `id` came from ([`TodoItem::provenance`]). Only a task made in
+    /// this same change takes it: the task database writes it with the new task and never
+    /// changes it after, so it is refused for a task that already had one.
+    pub fn set_task_provenance(
+        &mut self,
+        id: &str,
+        provenance: serde_json::Value,
+    ) -> CalendarResult<TodoItem> {
+        let task = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(|| CalendarError::TaskNotFound(id.to_string()))?;
+        if task.provenance.is_some() {
+            return Err(CalendarError::Invalid(
+                "where a task came from is kept as it was first recorded".to_string(),
+            ));
+        }
+        task.provenance = Some(provenance);
+        Ok(task.clone())
     }
 
     /// Inserts a task under `id`, with unchecked subtasks titled `subtasks`, unless a task

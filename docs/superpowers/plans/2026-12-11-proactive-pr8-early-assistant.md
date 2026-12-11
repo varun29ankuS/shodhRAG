@@ -672,6 +672,33 @@ Sorted by whether CI can catch them.
      commands.)*
    - C. **Nothing on the phone.** *(Smallest; a phone question's suggestions are seen only on the computer.)*
 
+## Decided (2026-12-11)
+
+All A; the departures and the deferral of "give a task to Shodh → a playbook run" are accepted.
+
+1. **Cards are offered** when the chat holds a commitment, a decision or a fact worth keeping, or the user asks
+   what to do next: at most 5, once per answer.
+2. **The first review runs** at the first launch after the update, then daily at 09:00.
+3. **Mark duplicate** cancels the newer issue and links it as a duplicate of the older; Undo reverses both.
+4. **The phone** shows a one-line note under the answer: "N suggestions · Save on computer".
+
+8a is built first; 8b starts after 8a merges.
+
+## As built in 8a (where it differs from the text above)
+
+- **A task suggestion takes workspace, project, due date and priority**, not an owner: a
+  suggestion is the user's to do.
+- **A fact is saved as a note** in memory, with its words. A decision is a `Decision` with
+  `decisionText` and `decisionStatus` "made". The model gives no class or properties.
+- **The edit row changes the title, the project (one of the task's workspace's) and the due
+  date.** The workspace stays the one the suggestion named.
+- **The issue page names the cited passages** ("[2] splits.pdf p. 4") beside "Suggested in
+  chat" and **Open chat**. The chat is where the passages open.
+- **The phone's note shows in the existing answer shots** (`connected-answer`,
+  `connected-answer-end`): the demo answer has two suggestions. There is no new phone shot.
+- **Save, Dismiss and Undo need the app database.** Without it, Save says so. Tasks kept in
+  the calendar file have no projects to check.
+
 ## Global constraints
 
 - No local cargo or npm builds. CI's jobs verify.

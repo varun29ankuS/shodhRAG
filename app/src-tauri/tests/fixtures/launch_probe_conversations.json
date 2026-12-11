@@ -115,5 +115,243 @@
         }
       }
     ]
+  },
+  {
+    "id": "launch-probe-suggest",
+    "messages": [
+      {
+        "id": "launch-probe-suggest-q1",
+        "role": "user",
+        "content": "Plan the baseline runs for chapter 3.",
+        "timestamp": "2026-11-26T09:00:00.000Z"
+      },
+      {
+        "id": "launch-probe-suggest-a1",
+        "role": "assistant",
+        "content": "Start with HNSW at 1M vectors on SIFT1M [1], then add IVF once the numbers are stable.",
+        "timestamp": "2026-11-26T09:00:06.000Z",
+        "transcript": {
+          "runId": "run-suggest-1",
+          "sessionId": "probe-session",
+          "model": "openrouter/probe-model",
+          "warning": null,
+          "status": "completed",
+          "startedAtMs": 1764147600000,
+          "durationMs": 6000,
+          "error": null,
+          "errorCode": null,
+          "blocks": [
+            {
+              "kind": "step",
+              "stepId": "suggest-early"
+            },
+            {
+              "kind": "text",
+              "id": "m1",
+              "text": "Start with HNSW at 1M vectors on SIFT1M [1], then add IVF once the numbers are stable."
+            }
+          ],
+          "steps": {
+            "suggest-early": {
+              "id": "suggest-early",
+              "parentId": null,
+              "tool": "propose_items",
+              "label": "Suggest",
+              "args": {},
+              "tier": "read",
+              "startedAtMs": 1764147602000,
+              "status": "done",
+              "summary": "Suggested a task",
+              "detail": {
+                "kind": "proposals",
+                "runId": "run-suggest-1",
+                "conversationId": "launch-probe-suggest",
+                "workspaceId": "ws-launch-probe-code",
+                "date": "2026-11-26",
+                "items": [
+                  {
+                    "idx": 0,
+                    "kind": "task",
+                    "text": "Run HNSW baselines at 1M vectors",
+                    "task": {
+                      "workspaceId": "ws-launch-probe-code",
+                      "workspace": "Sample project",
+                      "project": "Baselines",
+                      "due": "2026-12-18",
+                      "priority": "high"
+                    },
+                    "citations": [
+                      {
+                        "n": 1,
+                        "file": "sift1m.pdf",
+                        "path": "C:/papers/sift1m.pdf",
+                        "page": "3",
+                        "web": false
+                      }
+                    ],
+                    "tainted": true
+                  }
+                ]
+              },
+              "durationMs": 40,
+              "progress": null,
+              "approval": null,
+              "children": []
+            }
+          },
+          "plan": null,
+          "usage": null,
+          "passages": [
+            {
+              "n": 1,
+              "file": "sift1m.pdf",
+              "path": "C:/papers/sift1m.pdf",
+              "page": "3",
+              "heading": "2 Datasets",
+              "score": 0.82,
+              "text": "SIFT1M has one million base vectors of 128 dimensions and 10,000 queries.",
+              "web": false,
+              "displayPath": "C:/papers/sift1m.pdf"
+            }
+          ],
+          "groundings": [],
+          "interimIds": [],
+          "agentMode": "research"
+        }
+      },
+      {
+        "id": "launch-probe-suggest-q2",
+        "role": "user",
+        "content": "The split was wrong. What should I keep from this?",
+        "timestamp": "2026-11-26T10:00:00.000Z"
+      },
+      {
+        "id": "launch-probe-suggest-a2",
+        "role": "assistant",
+        "content": "The old split leaked 3% of the queries into the base set [2], so the recall numbers are too high. Re-run the baselines on the fixed split and keep SIFT1M as the main benchmark [1].",
+        "timestamp": "2026-11-26T10:00:06.000Z",
+        "transcript": {
+          "runId": "run-suggest-2",
+          "sessionId": "probe-session",
+          "model": "openrouter/probe-model",
+          "warning": null,
+          "status": "completed",
+          "startedAtMs": 1764151200000,
+          "durationMs": 6000,
+          "error": null,
+          "errorCode": null,
+          "blocks": [
+            {
+              "kind": "step",
+              "stepId": "suggest-1"
+            },
+            {
+              "kind": "text",
+              "id": "m1",
+              "text": "The old split leaked 3% of the queries into the base set [2], so the recall numbers are too high. Re-run the baselines on the fixed split and keep SIFT1M as the main benchmark [1]."
+            }
+          ],
+          "steps": {
+            "suggest-1": {
+              "id": "suggest-1",
+              "parentId": null,
+              "tool": "propose_items",
+              "label": "Suggest",
+              "args": {},
+              "tier": "read",
+              "startedAtMs": 1764151202000,
+              "status": "done",
+              "summary": "Suggested a task, a decision and a fact",
+              "detail": {
+                "kind": "proposals",
+                "runId": "run-suggest-2",
+                "conversationId": "launch-probe-suggest",
+                "workspaceId": "ws-launch-probe-code",
+                "date": "2026-11-26",
+                "items": [
+                  {
+                    "idx": 0,
+                    "kind": "task",
+                    "text": "Re-run baselines with the fixed split",
+                    "task": {
+                      "workspaceId": "ws-launch-probe-code",
+                      "workspace": "Sample project",
+                      "project": "Baselines",
+                      "due": "2026-12-12",
+                      "priority": "high"
+                    },
+                    "citations": [
+                      {
+                        "n": 2,
+                        "file": "splits.pdf",
+                        "path": "C:/papers/splits.pdf",
+                        "page": "4",
+                        "web": false
+                      }
+                    ],
+                    "tainted": true
+                  },
+                  {
+                    "idx": 1,
+                    "kind": "decision",
+                    "text": "Use SIFT1M as the main benchmark",
+                    "citations": [],
+                    "tainted": true
+                  },
+                  {
+                    "idx": 2,
+                    "kind": "fact",
+                    "text": "SIFT1M has 1M base vectors of 128 dimensions",
+                    "citations": [
+                      {
+                        "n": 1,
+                        "file": "sift1m.pdf",
+                        "path": "C:/papers/sift1m.pdf",
+                        "page": "3",
+                        "web": false
+                      }
+                    ],
+                    "tainted": true
+                  }
+                ]
+              },
+              "durationMs": 40,
+              "progress": null,
+              "approval": null,
+              "children": []
+            }
+          },
+          "plan": null,
+          "usage": null,
+          "passages": [
+            {
+              "n": 1,
+              "file": "sift1m.pdf",
+              "path": "C:/papers/sift1m.pdf",
+              "page": "3",
+              "heading": "2 Datasets",
+              "score": 0.82,
+              "text": "SIFT1M has one million base vectors of 128 dimensions and 10,000 queries.",
+              "web": false,
+              "displayPath": "C:/papers/sift1m.pdf"
+            },
+            {
+              "n": 2,
+              "file": "splits.pdf",
+              "path": "C:/papers/splits.pdf",
+              "page": "4",
+              "heading": "3.1 Splits",
+              "score": 0.82,
+              "text": "The earlier split leaked 3% of the queries into the base set; the fixed split removes them.",
+              "web": false,
+              "displayPath": "C:/papers/splits.pdf"
+            }
+          ],
+          "groundings": [],
+          "interimIds": [],
+          "agentMode": "research"
+        }
+      }
+    ]
   }
 ]

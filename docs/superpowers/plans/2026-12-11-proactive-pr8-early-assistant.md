@@ -50,7 +50,11 @@ before anything can make one.
 - **Where.** `app/src-tauri/src/agent_tools/proposals.rs`, registered in `agent_tools/mod.rs`, with a new
   constant `app_tools::PROPOSE_ITEMS` in `harness/profile.rs`.
   - Added to `AUTOMATION_EXCLUDED` (13 to 14): an automation's run has no one to save from its answer.
-  - Every interactive profile has it.
+  - Not given to side-thread sessions (`agent_start` with `parent_conversation_id`, such as the issue page's
+    "Ask about it"). Their turns are never written to `ConversationStore` (`conversation_turns.rs`), so Save
+    could never find the item. A new `SIDE_THREAD_EXCLUDED` list in `harness/profile.rs` is applied where
+    `agent_start` already gives side threads fewer tools.
+  - Every other interactive session has it.
 - **Arguments.** `{ items: [1..5] }`. Each item has:
   - `kind`: `task`, `decision` or `fact`;
   - `text`: 3 to 200 characters;
@@ -151,7 +155,7 @@ chat_proposal  run_id, step_id, idx CHECK (idx BETWEEN 0 AND 4), conversation_id
 ### The phone
 
 `savedAnswer` (`mobile/src/lib/answer.ts`) keeps text blocks only, so cards never show on the phone. Question
-5 decides whether the phone gets a one-line note. Option A adds `suggestionsNote(transcript)` beside
+4 decides whether the phone gets a one-line note. Option A adds `suggestionsNote(transcript)` beside
 `codeWork`, rendered as `CodeNote` is. It also adds one phone tour shot.
 
 ## 8b: the daily review
@@ -194,7 +198,7 @@ them, in `review::prune`. Expired dismissals are deleted at each run.
 - **Its lane.** `launch_kinds` (`engine_commands.rs`) adds `HandlerTicker(review.handler())` after automations.
   The tests' `settle` lane list gains `daily_review`. The one-clock source test
   (`scheduled_work_has_one_clock`) still passes, because there is no interval timer.
-- **First run:** question 3.
+- **First run:** question 2.
 - **A run:**
   1. Read the tasks (`TaskDb::load`), links (`TaskDb::links`), projects (`TaskDb::projects`) and the
      `task_repeat` jobs' active runs (`EngineStore`).
@@ -219,7 +223,7 @@ in this order.
 | 3 | `after_target` | in a project with a target date (not completed, canceled or archived), due after it | due → the target date | "Due after Baselines' target, Fri 5 Dec" | due, project id, target |
 | 4 | `unblocked` | in Backlog, every blocker closed, the last closed within 14 days | status → Todo | "THE-3 is done; nothing blocks this now" | blocker ids |
 | 5 | `due_soon` | Backlog or Todo, due within 0–2 days (`DUE_SOON_DAYS`) | status → In progress | "Due Thu, not started" | due, status |
-| 6 | `duplicate` | another open task in the same project, title similarity ≥ 0.90; the card goes on the newer one, against its best match | status → Canceled, and link `duplicate_of` the older (question 4) | "Looks like THE-4 “Run baselines”" | other id |
+| 6 | `duplicate` | another open task in the same project, title similarity ≥ 0.90; the card goes on the newer one, against its best match | status → Canceled, and link `duplicate_of` the older (question 3) | "Looks like THE-4 “Run baselines”" | other id |
 | 7 | `repeat_waiting` | the task is the latest copy of a series whose run has waited for the user's answer ≥ 3 days (from `engine_run.created_at`, which a fold leaves as it is) | none: the one action is **Answer**, which opens the issue page, where the Repeat row asks | "Waiting on you 4 days" | run id |
 
 - An overdue blocker of another task gets its own `overdue` card, and the blocked task's card does not repeat
@@ -507,7 +511,7 @@ Each scene is added in all four places: `launch_probe.rs` (`TOUR_SCENES`, with s
 - **8c:**
   - `settings-review`: model help on, with the model line;
   - `review-strip-model`: the model's words and a "Model" row.
-- **Phone:** with question 5 A, `connected-answer-suggestions` in `android-screens` and `ios-screens`
+- **Phone:** with question 4 A, `connected-answer-suggestions` in `android-screens` and `ios-screens`
   (`mobile/tests/tour.test.ts`, `ci.yml`'s shot list). With B or C there is no phone shot, because the phone
   shows none of it.
 
@@ -534,6 +538,7 @@ The §13 row 8 requirements, then the rest.
   - `unknown_citations_and_unknown_projects_are_refused_with_the_valid_ones`;
   - `a_second_propose_items_in_one_answer_is_refused`;
   - `automations_are_never_given_propose_items`;
+  - `side_threads_are_not_given_propose_items`;
   - `save_twice_from_two_windows_makes_one_task` (derived id);
   - `a_crash_between_the_task_and_its_row_finishes_on_the_next_save`;
   - `save_reads_the_saved_transcript_not_the_window`;
@@ -621,6 +626,27 @@ The §13 row 8 requirements, then the rest.
     None of that is a proposal or a review, and the user asked for the minimal first version. It becomes its own
     PR after 8c, on PR 4's playbooks. Until then, "assign to Shodh" stays a label, as 7b shipped it.
 
+## Risks
+
+Sorted by whether CI can catch them.
+
+1. **When the model offers cards. No test can catch this, so it is the biggest risk.** Every test uses
+   recorded replies, so how often a real model calls `propose_items` is not measured. Over-offering would put
+   cards under answers that didn't need them, which is what "artifacts only when asked" forbids.
+   - It is bounded by question 1's rule, once per answer, at most 5 items, the tool's description, and no
+     `propose_items` in automations or side threads.
+   - It shows up in real use, and in today's calls when the tool's extra round recurs.
+   - If it is noisy, the fix is the description or option B of question 1, never more cards.
+2. **The duplicate cutoff on multilingual-e5-base.** E5's cosines run high for short unrelated titles (the
+   repo's own cutoffs are 0.75 and 0.80). The labelled fixture runs in CI's E5 step on Linux and macOS. **If it
+   fails, 8b stops** until the user decides from the measured numbers.
+3. **Loading E5 at 09:00.** About a gigabyte, and seconds on the CPU, if it was unloaded while idle. It runs on a
+   blocking thread, the strip says "Checking…", and the check is skipped when the model is not installed.
+4. **The extra round from `propose_items`.** It is counted as chat and shown. It is bounded by the tool's
+   ordering hint.
+5. **Model help's words are untrusted text.** They are shown as plain text, its additions are checked by the
+   rules' validation, and nothing applies without a click.
+
 ## Questions for the user
 
 1. **When does Shodh offer suggestion cards in an answer?**
@@ -631,21 +657,15 @@ The §13 row 8 requirements, then the rest.
      them unless you know to ask.)*
    - C. **After any answer with something actionable.** *(Most help; risks a card under every answer, against
      "artifacts only when asked".)*
-2. **Where does today's review live in Tasks?**
-   - A. **A one-row strip above the list, collapsed by default**, that never appears or reorders while you are
-     looking (it shows the next time Tasks opens). *(Recommended: the approved spec's place; one row is cheap,
-     and the rule keeps the screen still.)*
-   - B. **A rail entry, "Review (4)"**, under Shodh's issues, opening the list in the main column. *(Nothing
-     ever shifts; one more click to see it, and it is easy to miss.)*
-3. **When does the first review run?**
+2. **When does the first review run?**
    - A. **At the first launch after the update, then daily at 09:00.** *(Recommended: you see it the same day,
      on your real tasks.)*
    - B. **At the next 09:00.** *(Simpler; nothing shows on update day.)*
-4. **What does "Mark duplicate" do?**
+3. **What does "Mark duplicate" do?**
    - A. **Cancels the newer issue and links it as a duplicate of the older**, as Linear does. *(Recommended:
      the list gets shorter, and the link keeps the trail; Undo reverses both.)*
    - B. **Only links them**, leaving both open. *(Gentler; the duplicate stays in your lists.)*
-5. **Does the phone show suggestions?**
+4. **Does the phone show suggestions?**
    - A. **A one-line note under the answer: "2 suggestions · Save on computer".** *(Recommended: nothing is
      hidden, and there is no new phone UI to build; follows the Code note.)*
    - B. **Full cards with Save on the phone.** *(Saves away from the desk; needs new phone UI and bridge

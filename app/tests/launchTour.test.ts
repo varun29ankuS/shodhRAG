@@ -57,7 +57,7 @@ test('after the views, a scene: Ask with the sample conversation, the sidebar fo
   // to the next view.
   assert.match(host, /SCENES\.has\(payload\.view\) && typeof payload\.conversation === 'string'/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(true\);\s*const conversationId = payload\.conversation;\s*sessionRef\.current\.switchConversation\(conversationId\);/);
-  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map'\]\);/);
+  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit'\]\);/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(before\.collapsed\);\s*if \(before\.conversationId\) sessionRef\.current\.switchConversation\(before\.conversationId\);/);
 });
 

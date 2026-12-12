@@ -12,7 +12,7 @@ included**, and it must **work for questions asked from the phone**.
 |---|---|
 | The main model was a Claude Max sign-in | **Not on this machine.** All 170 audited questions used OpenRouter (`openrouter/...` in every `question` payload). Every omp start reads `provider env ["OPENROUTER_API_KEY"]`. `models.chosen` = `openrouter / nemotron-3-super-120b-a12b:free`, `retiredSignIns.providers = []`. The hypothesis does hold **in the code** as a latent blocker (see B). |
 | No "memory unavailable in time" warnings | True, but there are **15 × `WARN memory recall timed out; only core injected`** across 27 questions in the log. |
-| `conversations.json` has 67 chats, none with a workspace | The live file now holds **1 conversation** (8 messages), and it has `workspaceId = folder-…-xch1vs` (Research Papers). The `.bak` written 3 s earlier has none. The audit log names ~17 conversation ids. Outside this brief, but chats may have been lost: worth its own look. |
+| `conversations.json` has 67 chats, none with a workspace | The live file now holds **1 conversation** (8 messages), and it has `workspaceId = folder-…-xch1vs` (Research Papers). The `.bak` written 3 s earlier has none. The audit log names ~17 conversation ids. Not found in `ui_state/` or `chat_history.json` (empty legacy file); `shodh.db` has no conversation table. Unexplained, not investigated. |
 | `memory_store/` and `recall/` might be the store | `memory_store/memories.json` is the removed legacy store (118 messages, 9 from the user, none a fact). It was imported once on Oct 7 (`learned-v1`; 6 model calls, 0 proposals). `recall/recall.db` is the **coding-session Recall feature** (`recall_search/scope/open`, `recall-settings.json` tools `["claude_code"]`), not user memory. Those three tools are not memory tools. |
 
 **The live memory store** is the Lance table `lance_data/statements.lance`, with dynamics in `shodh.db` →
@@ -31,7 +31,8 @@ core, `use_count = 0`, and `statement_links` = 0 and `run_memories` = 0. `run_me
 **What the user actually said to Shodh.** 170 questions (143 in Oct, 20 in Nov, 7 in Dec). Almost all are tests
 ("is this working?" ×15, "show me the calendar", "tell me about the papers"). No question contains
 "remember". One contains a real decision: **2026-11-15 10:58, "Yeah do it once. Let's target 1k users for
-now."** It was asked from the phone (uuid conversation id `a12778c4-…`, phone_link events that day). That
+now."** It was asked from the phone: the audit has `phone_link` `agent_send` from device SM-S928B at 10:58:11.237, the
+same moment as the question. That
 decision is the test case used below.
 
 ---
@@ -65,9 +66,17 @@ Two independent reasons:
 - The user asks a few questions with gaps longer than 10 minutes, so the first question of nearly every sitting
   finds the embedder unloaded.
 
-Three timeouts happened with the embedder already loaded (Nov 15 05:59:19, Nov 21 17:58:55, Nov 25 17:18:01).
-Each came while the previous answer's document search and reranking were still running. That is a second cause:
-contention for the embedder or the engine. It is not pinned down further, and Phase 2 must measure it.
+**A second cause, as large as the first.** 6 of the 15 timeouts came with the embedder already loaded and not
+yet unloaded:
+- Nov 15 05:59:19, 10:58:11, 11:02:24 and 11:09:59 (loaded 10:55:50, unloaded 11:20:37);
+- Nov 21 17:58:55;
+- Nov 25 17:18:01.
+
+Nov 15 10:58:11 came 26 s after the previous answer finished, so "a search was still running" does not explain
+it. The cause is not pinned down. One lead, with counts: `statements.lance` has never been compacted. It has 143
+data files, 132 deletion files and 142 versions for 994 rows, so every recall searches ~143 fragments with
+deletion vectors. Other candidates are the engine `RwLock` (`EngineEmbedder` takes `rag.read()`,
+`memory_commands.rs:74-80`) and serialised ONNX sessions. Phase 2 must trace it before changing anything.
 
 **With the real store, would a typical question recall anything?**
 - No. The core needs a Project, a Preference, a self-Person or a user-worded Note (`standing.rs:42-50`), and
@@ -188,8 +197,8 @@ stated a lasting fact in the first person. It is not evidence of a prompt fault.
    ask the user.
 3. **The 0.80 cosine gate has a measured margin of ~0.04** (related 0.81–0.86, unrelated 0.70–0.77,
    `recall.rs:42-46`). A short unrelated question can cross it.
-4. **Scope.** Before Dec 11 every chat was global. Phone workspace questions are global (H). So workspace-specific
-   facts can surface everywhere.
+4. **Scope.** Phone workspace questions run in global scope (H), so what they learn is global and can surface in
+   every chat.
 
 **Confidence:** low that any of these caused the user's report. Ask the user for one concrete example (see
 questions).
@@ -261,9 +270,9 @@ phone question and was dropped by the prefilter.
      Let's target 1k users for now." was never sent to the model).
    - The extractor may not use the answer, where decisions often live.
    - The learner's direct-call path cannot use a subscription sign-in at all (`resolve.rs:259`).
-2. **Recall misses its 1.5 s budget on most first questions.** There were 15 timeouts in 27 questions. The
-   lazily loaded embedder takes 28–50 s cold and is unloaded after 10 idle minutes; a second, unmeasured cause is
-   contention with a running search. Even a full store would mostly not be recalled.
+2. **Recall misses its 1.5 s budget on 15 of 27 questions.** 9 were cold: the lazily loaded embedder takes
+   28–50 s cold and is unloaded after 10 idle minutes. 6 were warm, from a cause not yet traced (lead: the
+   uncompacted table, 143 fragments). Even a full store would mostly not be recalled.
 3. **Decisions and learned facts are recall-only.** They are not core, so they depend on cause 2 plus a 0.80
    cosine gate with a 0.04 margin. 8a saves therefore rarely come back.
 4. **Everything above is silent.** Skipped turns, empty extractions, recall timeouts, "learning available" on a
@@ -272,26 +281,35 @@ phone question and was dropped by the prefilter.
 
 Symptom 2 (wrong recalls) has no supporting evidence here. Nothing was ever injected.
 
-## Smallest fix for each (to be judged against "automatic, any sign-in, phone too")
+## Smallest fix for each, judged against "automatic, any sign-in, phone too"
 
-| # | Change | Where | Proof (test) | What the user sees | Size |
-|---|---|---|---|---|---|
-| 1a | Learn from what the user *agreed to*, not only first-person statements. Drop the `worth_learning` gate for turns that follow an answer (send the user turn with the preceding answer as context), add "let's", "we'll", "go with", "decided" and "agreed" to the cue lists, and let the prompt extract a decision the user ratifies, with the user's ratifying words as evidence. Keep the daily caps. | `learn/extract.rs:182-310`, `extraction_prompt` `:324-370` | Unit: `worth_learning("Yeah do it once. Let's target 1k users for now.")` is true. Engine test with a fake model: the turn yields a Decision proposal citing "Let's target 1k users". | "Remembered · Undo" under that turn, with no "remember" typed | S–M |
-| 1b | **Make the learner work with any sign-in.** When the direct plan has no reachable model, run the extraction as an omp side run on the chat's own model; side runs already accept subscriptions (`Caller::Agent`). Make `memory_learn_status.available` reflect real reachability. | `memory_learn.rs` `AppModels::model` / new side-run `LearnModel`; `memory_learn_status` | Test: a ClaudeSub-only plan → learning uses the agent path (fake session), not `LearnError::Model`. Status test: no reachable direct model and no side path → `available=false` with a reason. | Learning works on Claude Max only; Settings never claims it works when it can't | M–L |
-| 2 | **Recall must be ready before the question, not given more time.** Warm the embedder in the background at `agent_start` (the user opens or continues a chat), and do not idle-unload it while an agent session is live and the store has memories. Measure the warm-contention case before changing anything there. The timeout stays as is. | `agent_session_commands.rs` (`agent_start`), `lazy_model.rs` keep-loaded hook (`keep_loaded` already exists) | Counting-loader test: after `agent_start`, the embedder is loaded before the first `agent_send`. Log check on the user's machine: WARN count goes to 0 for first questions. | "Used N memories" appears on the first question of a sitting | M |
-| 3 | Make current `Decision` memories (status made) core in their scope, newest first, inside the existing 20-item / 1 500-char cap. | `standing.rs:43` + `is_core` | `core_for_run` test: a saved 8a decision is in the next run's block in the same workspace, and absent in another workspace | A decision saved in one chat shows in the next chat's "Used memories" | S |
-| 4 | Make every failure visible. Log skipped and empty extractions at INFO with a reason code and record them in today's rejections, which Settings already shows. Add a "Memory not ready" line under an answer when recall timed out. Make the timeout WARN accurate ("no memories injected" when the core is empty). | `memory_learn.rs:1019-1046`, `memory_commands.rs:544`, `UsedMemoriesChip` | Tests for the reason codes; a UI test for the timed-out line | Settings → Memory says why the last turns saved nothing; answers say when memory was skipped | S–M |
-| 5 | When `SendScope` has no workspace, `agent_send` takes the session's workspace (set by `agent_start`), and the phone always sends `scope.workspaceId`. | `agent_session_commands.rs:3175-3203`; `mobile/src/lib/ask.ts:155`; update `ask.test.ts:53` | Phone e2e: a workspace question recalls that workspace's core and learns into it | Phone answers in a workspace use and save that workspace's memories | S |
-| 6 | "Add memory" in Settings → Memory (`memory_remember` command, `SETTINGS_SOURCE`, so it is core) | `memory_commands.rs`, `MemorySettings.tsx` | Command test; UI test | User can state a fact directly and see it in "Always included" | S |
+Columns: **Auto** = works with no "remember" and no toggle (defaults are already `learnMode: auto` and
+`injectMemories: true`, `app_settings.rs:332-333`). **Any sign-in** = works on a Claude Max-only setup. **Phone**
+= works for a phone question.
 
-Fixes 1a, 2 and 3 alone would have turned the Nov 15 phone decision into a memory, and put it in front of the
-next question. 1b is what makes that true on a Claude Max-only setup. **Without 1b, requirement 1 ("automatic,
-any sign-in") cannot be met**: the learner's current transport cannot reach a subscription.
+| # | Change | Where | Proof (test) | What the user sees | Auto / Any sign-in / Phone | Size |
+|---|---|---|---|---|---|---|
+| 1a | Keep the `worth_learning` gate (it protects the 10-calls-a-day cap and the free quota), but widen its cues: "let's", "we'll", "go with", "decided" and "agreed"; plus "yes", "yeah" or "ok" with "do it" or "go ahead" right after an assistant proposal. Let the prompt extract a decision the user ratifies, citing the user's ratifying words, with the proposal as context. | `learn/extract.rs:182-310`, `extraction_prompt` `:324-370` | Unit: `worth_learning("Yeah do it once. Let's target 1k users for now.")` is true. Engine test with a fake model: the turn yields a Decision proposal quoting "Let's target 1k users". | "Remembered · Undo" (or a suggestion) under that turn, with no "remember" typed | Yes / **No** (direct calls only) / Yes | S |
+| 1b | **Give the learner a path that works with any sign-in.** Option (i): auto-save the answering model's own `propose_items` decisions and facts when `learnMode` is auto, with undo. It runs inside the chat's omp session, so it works with a subscription and costs no extra calls, but free models choose tools poorly (C). Option (ii): when the direct plan has no reachable model, run the extraction as an omp side run on the chat's model (`Caller::Agent` accepts subscriptions); this is one more call per learned turn, with a terms question. Either way, `memory_learn_status.available` must reflect real reachability. | (i) `proposal_commands.rs` save path triggered on the run's end; (ii) `memory_learn.rs` `AppModels::model` + a side-run `LearnModel`; `memory_learn_status` | (i) Test: a completed run with a `propose_items` decision under auto mode leaves a Decision memory and an undo. (ii) Test: a ClaudeSub-only plan learns through the agent path, not `LearnError::Model`. Status test: no reachable path gives `available=false` with a reason. | Learning works on Claude Max only; Settings never claims it works when it can't | Yes / Yes / Yes | (i) S–M, (ii) M–L |
+| 2 | **Recall ready before the question, not given more time** (the 1.5 s timeout stays). Keep the embedder resident while the store holds memories (the `keep_loaded` hook exists, `lazy_model.rs`), loading it at app start in the background. Warming at `agent_start` alone is not enough: desktop gets ~4 s of lead and the phone ~0 s (`ask.ts` sends `agent_start` and `agent_send` back to back), against cold loads of 28–50 s. **Partial:** it covers the 9 cold timeouts, not the 6 warm ones. Those need the Phase 2 trace (compaction of `statements.lance` is the first lead). | `lazy_model.rs`, engine start-up, `memory_commands.rs` | Counting-loader test: with memories present, the embedder is loaded at start and never idle-unloaded. Log check on the user's machine: cold-start timeouts go to 0. | "Used N memories" appears on the first question of a sitting | Yes / Yes / Yes (desktop-side) | M |
+| 3 | Make a saved Decision reachable without the cosine gate, **bounded**: only current decisions of the chat's workspace scope (global decisions stay recall-only), at most the 5 newest, inside the existing 1 500-char core cap. This trades against E1 (core by class causes irrelevant context), so the bound is the point. | `standing.rs:43` + `is_core` | `core_for_run` test: a saved decision is in the next run's block in the same workspace, absent in another, and a sixth decision drops the oldest. | A decision saved in a workspace chat shows in that workspace's next answer ("Used memories") | Yes / Yes / Yes once 5 lands | S |
+| 4 | Make every failure visible. Log skipped and empty extractions at INFO with a reason code and record them in today's rejections, which Settings already shows. Add a "Memory not ready" line under an answer when recall timed out. Make the timeout WARN accurate ("no memories injected" when the core is empty). | `memory_learn.rs:1019-1046`, `memory_commands.rs:544`, `UsedMemoriesChip` | Tests for the reason codes; a UI test for the timed-out line | Settings → Memory says why recent turns saved nothing; answers say when memory was skipped | Saves nothing; required by "nothing silent" | S–M |
+| 5 | When `SendScope` has no workspace, `agent_send` takes the session's workspace (set by `agent_start`), and the phone always sends `scope.workspaceId`. | `agent_session_commands.rs:3175-3203`; `mobile/src/lib/ask.ts:155`; update `ask.test.ts:53` | Phone e2e: a workspace question recalls that workspace's core and learns into it | Phone answers in a workspace use and save that workspace's memories | Yes / Yes / **this is the phone fix** | S |
+| 6 | "Add memory" in Settings → Memory (`memory_remember` command, `SETTINGS_SOURCE`, so it is core) | `memory_commands.rs`, `MemorySettings.tsx` | Command test; UI test | User can state a fact directly and see it in "Always included" | Manual by design; symptom 3 only | S |
+
+**The Nov 15 decision, honestly.** Fix 1a would have *sent* "Let's target 1k users for now." to the learner. Its
+model returned `{"memories": []}` for the previous turn, and `autoMinConfidence` is 0.85
+(`app_settings.json`), so the result might have been a pending suggestion rather than an automatic save.
+Fix 3 would then put a saved decision in front of the next question in that workspace without the embedder. Fix 5 is
+needed because the question came from the phone.
+
+**Requirement 1 ("automatic, any sign-in") cannot be met without 1b.** The learner's current transport cannot reach
+a subscription (`resolve.rs:259`).
 
 ## Not determined
 
-- **The cause of the 3 warm-embedder timeouts** (contention with a running search, or the engine lock). It needs a
-  trace; I did not run the app.
+- **The cause of the 6 warm-embedder timeouts** (an uncompacted table, the engine lock, or ONNX contention). It
+  needs a trace; I did not run the app.
 - **Real cosine scores** of decision phrasings against later questions with multilingual-e5-base. They need the
   model; nothing was run.
 - **Whether Claude subscription terms allow** background extraction calls through omp (`CLAUDE_TERMS_NOTE` exists in

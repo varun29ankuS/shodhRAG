@@ -990,8 +990,9 @@ impl StatementStore {
     }
 
     /// The cosine similarity of `text` to each of the statements `ids` that is not
-    /// forgotten (a forgotten or unknown id is absent): an exact comparison with those
-    /// rows only, for a relevance gate over a known set (the core memories of a question).
+    /// forgotten (a forgotten or unknown id is absent), for a relevance gate over a known
+    /// set (the core memories of a question). Exact: the table has no vector index (only
+    /// the full-text one), so a nearest search prefiltered to those rows compares each.
     pub async fn similarities(
         &self,
         text: &str,
@@ -1009,7 +1010,7 @@ impl StatementStore {
         let predicate = format!("forgotten_at IS NULL AND id IN ({list})");
         Ok(self
             .table
-            .exact_search(&vector, &predicate, ids.len())
+            .vector_search(&vector, Some(&predicate), ids.len())
             .await?
             .into_iter()
             .map(|(row, similarity)| (row.id, similarity))

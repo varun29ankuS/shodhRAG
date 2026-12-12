@@ -48,8 +48,8 @@ pub use guard::{
 };
 pub use recall::{
     render_injection, render_injection_counted, same_topic, without_superseded, RecallMode,
-    RecallRequest, RecalledMemory, DEFAULT_MIN_SIMILARITY, MAX_INJECTION_CHARS,
-    MEMORY_BLOCK_TITLE, SAME_TOPIC_OVERLAP,
+    RecallRequest, RecalledMemory, DEFAULT_MIN_SIMILARITY, MAX_INJECTION_CHARS, MEMORY_BLOCK_TITLE,
+    SAME_TOPIC_OVERLAP,
 };
 pub use standing::{
     is_instruction, render_core_counted, CORE_BLOCK_TITLE, CORE_DECISIONS, CORE_MAX_CHARS,
@@ -1422,7 +1422,10 @@ impl MemoryService {
         Ok(states)
     }
 
-    pub(crate) async fn records(&self, stored: Vec<StoredStatement>) -> MemoryResult<Vec<MemoryRecord>> {
+    pub(crate) async fn records(
+        &self,
+        stored: Vec<StoredStatement>,
+    ) -> MemoryResult<Vec<MemoryRecord>> {
         let states = self.states_of(&stored).await?;
         Ok(stored
             .iter()

@@ -153,7 +153,25 @@ function conversation(id: string) {
     startedAtMs: 0,
     status: 'completed',
     blocks: [{ kind: 'text', id: 'm1', text: ANSWER }],
-    steps: {},
+    // Two suggestions under the answer: the phone says they are saved on the computer.
+    steps: {
+      'suggest-1': {
+        id: 'suggest-1',
+        tool: 'propose_items',
+        label: 'Suggest',
+        status: 'done',
+        args: {},
+        startedAtMs: 2,
+        detail: {
+          kind: 'proposals',
+          runId: `${id}-run`,
+          items: [
+            { idx: 0, kind: 'task', text: 'Compare Self-RAG with CRAG on our eval set', citations: [], tainted: true },
+            { idx: 1, kind: 'decision', text: 'Use reflection tokens in the reranker', citations: [], tainted: true },
+          ],
+        },
+      },
+    },
     passages: PASSAGES,
     groundings: [],
     interimIds: [],

@@ -28,6 +28,9 @@ pub mod app_tools {
     pub const UNLINK_TASKS: &str = "unlink_tasks";
     pub const TASK_HISTORY: &str = "task_history";
     pub const SHOW_TASKS: &str = "show_tasks";
+    /// Shodh's suggestions under an answer (tasks, decisions, facts): shown as cards the
+    /// user saves or dismisses; the tool itself writes nothing.
+    pub const PROPOSE_ITEMS: &str = "propose_items";
     pub const ADD_FOLDER: &str = "add_folder";
     pub const REINDEX_SOURCE: &str = "reindex_source";
     pub const REMOVE_SOURCE: &str = "remove_source";
@@ -106,7 +109,7 @@ pub mod app_tools {
     pub const REVIEW_CODE: &str = "review_code";
 
     /// Every app-layer tool, in registration order.
-    pub const ALL: [&str; 82] = [
+    pub const ALL: [&str; 83] = [
         CREATE_TASK,
         CREATE_EVENT,
         LIST_TASKS,
@@ -125,6 +128,7 @@ pub mod app_tools {
         UNLINK_TASKS,
         TASK_HISTORY,
         SHOW_TASKS,
+        PROPOSE_ITEMS,
         ADD_FOLDER,
         REINDEX_SOURCE,
         REMOVE_SOURCE,
@@ -443,10 +447,12 @@ pub const AUTOMATION_MAX_TOOL_CALLS: u32 = 3;
 
 /// Tools an automation's agent is never given, though the assistant has them: what runs
 /// code or reaches out on the user's behalf (downloads, GitHub writes), the settings, the
-/// mode suggestion (nobody is there to pick it), Code mode's own tools, and the
-/// automation tools that would make, change or start automations.
-pub const AUTOMATION_EXCLUDED: [&str; 13] = [
+/// mode suggestion (nobody is there to pick it), Code mode's own tools, the automation
+/// tools that would make, change or start automations, and suggestion cards (nobody is
+/// there to save them).
+pub const AUTOMATION_EXCLUDED: [&str; 14] = [
     mode::SUGGEST_MODE,
+    app_tools::PROPOSE_ITEMS,
     app_tools::DOWNLOAD_FILE,
     app_tools::UPDATE_SETTING,
     app_tools::OPEN_CODE,
@@ -460,6 +466,11 @@ pub const AUTOMATION_EXCLUDED: [&str; 13] = [
     app_tools::RESUME_AUTOMATION,
     app_tools::RUN_AUTOMATION,
 ];
+
+/// Tools a side thread (a summary, a refinement, "Ask about it" on an issue) is never
+/// given: its answers are kept by its window, not in the conversation store, so a
+/// suggestion made there could never be saved.
+pub const SIDE_THREAD_EXCLUDED: [&str; 1] = [app_tools::PROPOSE_ITEMS];
 
 /// What an automation's agent is told on top of the assistant's rules.
 const AUTOMATION_NOTE: &str = "\n\nYou are running an automation the user saved: nobody is \
@@ -670,6 +681,7 @@ mod tests {
             "run_command",
             "create_automation",
             "run_automation",
+            "propose_items",
         ] {
             assert!(!p.allows(tool), "{tool}");
         }

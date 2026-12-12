@@ -111,6 +111,7 @@ fn issue(id: &str, status: &str, due: Option<&str>) -> TodoItem {
         project_id: None,
         parent_id: None,
         owner: Owner::default(),
+        provenance: None,
     }
 }
 

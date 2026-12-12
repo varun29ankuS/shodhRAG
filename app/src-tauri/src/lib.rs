@@ -34,6 +34,7 @@ mod paper_alerts;
 mod pdf_export;
 mod phone_link;
 mod profile;
+mod proposal_commands;
 mod rag_commands;
 mod recall_commands;
 mod reminders;
@@ -1108,6 +1109,11 @@ pub fn run() {
             calendar_commands::update_task,
             calendar_commands::delete_task,
             calendar_commands::task_history,
+            // Shodh's suggestions under an answer: the user's Save and Dismiss
+            proposal_commands::proposal_states,
+            proposal_commands::proposal_save,
+            proposal_commands::proposal_dismiss,
+            proposal_commands::proposal_undismiss,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

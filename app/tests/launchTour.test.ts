@@ -43,12 +43,12 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
   // chat check runs with a workspace group in the sidebar, as a user's has.
-  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.match(tour, /let run = sample_run\(\)\?;\s*write_sample_conversations\(app, data_dir, &run\)\?;[\s\S]*?write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*write_sample_suggestions\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_code_scene/);
   assert.match(probe, /\.write_turns\(&sample\.id, writes, &\[\], true\)\?/);
   assert.match(probe, /crate::conversation_commands::emit_changed\(app, &sample\.id\);/);
@@ -57,7 +57,7 @@ test('after the views, a scene: Ask with the sample conversation, the sidebar fo
   // to the next view.
   assert.match(host, /SCENES\.has\(payload\.view\) && typeof payload\.conversation === 'string'/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(true\);\s*const conversationId = payload\.conversation;\s*sessionRef\.current\.switchConversation\(conversationId\);/);
-  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map'\]\);/);
+  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit'\]\);/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(before\.collapsed\);\s*if \(before\.conversationId\) sessionRef\.current\.switchConversation\(before\.conversationId\);/);
 });
 
@@ -116,12 +116,12 @@ test("a task's sheet has its scene, with its id and History", () => {
   // Made and then changed, so its History has rows.
   assert.match(probe, /status: Some\("in_progress"\.to_string\(\)\),/);
   // Written once before the first view, so its id is the same in both themes.
-  assert.match(probe, /write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*let mut clipped_total/);
+  assert.match(probe, /write_code_scene\(app, data_dir\)\.await\?;\s*write_sample_task\(data_dir\)\?;\s*write_sample_issues\(data_dir\)\?;\s*write_sample_suggestions\(data_dir\)\?;\s*let mut clipped_total/);
   assert.doesNotMatch(probe, /remove_sample_task/);
 });
 
 test('the issue views have their scenes, on sample issues written once, with the sidebar checked', () => {
-  const scenes = ["issues-my","issues-board","issue-page","projects-list","project-page","issue-status-popover","issues-palette","workspace-issue-key","issues-shodh-empty"];
+  const scenes = ["issues-my","issues-board","issue-page","projects-list","project-page","issue-status-popover","issues-palette","workspace-issue-key","issues-shodh-empty","issue-provenance"];
   assert.deepEqual(list('ISSUE_SCENES'), scenes);
   for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
   // None opens a conversation, and each keeps the sidebar, whose chats are checked.
@@ -140,4 +140,20 @@ test('the issue views have their scenes, on sample issues written once, with the
   assert.match(host, /requestIssues\(/);
   assert.match(host, /new KeyboardEvent\('keydown', \{ key: 's', code: 'KeyS', bubbles: true \}\)/);
   assert.match(host, /new KeyboardEvent\('keydown', \{ key: 'k', code: 'KeyK', ctrlKey: !IS_MAC_PLATFORM, metaKey: IS_MAC_PLATFORM, bubbles: true \}\)/);
+});
+
+test('Shodh\'s suggestions have their scenes: the cards, a card in edit, and the saved task\'s page', () => {
+  assert.deepEqual(list('SUGGEST_SCENES'), ['chat-suggestions', 'chat-suggestion-edit']);
+  for (const scene of [...list('SUGGEST_SCENES'), 'issue-provenance']) assert.ok(list('TOUR_SCENES').includes(scene), scene);
+  // Ask on the suggestion conversation, as the other conversation scenes open theirs.
+  assert.match(probe, /else if SUGGEST_SCENES\.contains\(&view\) \{\s*Some\(SUGGEST_CONVERSATION_ID\)/);
+  assert.match(host, /const SCENES = new Set\(\[[^\]]*'chat-suggestions', 'chat-suggestion-edit'\]\);/);
+  // The task is saved by Save's own code, so its card and its page are the real ones.
+  assert.match(probe, /let task = save_task\(&store, &item, None\)/);
+  // The page the scene opens is that task's: the same id on both sides.
+  const id = /pub const SAMPLE_SUGGESTED_TASK_ID: &str = "([^"]+)";/.exec(probe);
+  assert.ok(id);
+  assert.match(host, new RegExp(`const SUGGESTED_TASK = '${id[1]}';`));
+  // The edit row is opened by a click on Edit, as a person opens it.
+  assert.match(host, /\[data-proposal-edit\]:not\(\[disabled\]\)`, edit => \{\s*edit\.click\(\);/);
 });

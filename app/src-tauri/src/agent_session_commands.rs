@@ -29,7 +29,7 @@ use shodh_rag::harness::model::EnvValue;
 use shodh_rag::harness::model_catalog::{ProviderId, ProviderKind};
 use shodh_rag::harness::model_choice::base_url_var;
 use shodh_rag::harness::modes::AgentMode;
-use shodh_rag::harness::profile::{app_tools, is_valid_slug};
+use shodh_rag::harness::profile::{app_tools, is_valid_slug, SIDE_THREAD_EXCLUDED};
 use shodh_rag::harness::run_command::{self, ContainedExecutor};
 use shodh_rag::harness::tools::creation::FINISH_CREATION;
 use shodh_rag::harness::tools::mode::{SuggestModeTool, SUGGEST_MODE};
@@ -1989,6 +1989,9 @@ async fn start_attempt(
         None => session_mode(agent_mode, parent_mode, parent_conversation_id.is_some()),
     };
     profile.mode = agent_mode;
+    if parent_conversation_id.is_some() {
+        leave_out_of_side_thread(&mut profile);
+    }
     let instructions = instructions
         .map(|i| i.trim().to_string())
         .filter(|i| !i.is_empty())
@@ -4372,6 +4375,15 @@ fn session_registry(
     (Arc::new(registry), profile)
 }
 
+/// A side thread's profile: without the tools whose results only the conversation store
+/// keeps ([`SIDE_THREAD_EXCLUDED`]): a side thread's answers are kept by its window, so a
+/// suggestion made there could never be saved.
+fn leave_out_of_side_thread(profile: &mut AgentProfile) {
+    profile
+        .allowed_tools
+        .retain(|tool| !SIDE_THREAD_EXCLUDED.contains(&tool.as_str()));
+}
+
 /// Whether the agent runtime binary is present. Its checksum is verified at
 /// every launch, not here.
 #[derive(Debug, Clone, Serialize)]
@@ -4492,6 +4504,26 @@ mod tests {
     use super::*;
     use crate::conversation_commands::{ConversationMessage, ConversationStore, TurnWrite};
     use crate::memory_commands::recall_for_run_unhurried;
+
+    #[test]
+    fn side_threads_are_not_given_propose_items() {
+        let mut profile = AgentProfile::assistant();
+        assert!(
+            profile.allows(app_tools::PROPOSE_ITEMS),
+            "a chat may suggest"
+        );
+        let before = profile.allowed_tools.len();
+        leave_out_of_side_thread(&mut profile);
+        assert!(!profile.allows(app_tools::PROPOSE_ITEMS));
+        assert_eq!(
+            profile.allowed_tools.len(),
+            before - SIDE_THREAD_EXCLUDED.len()
+        );
+        assert!(
+            profile.allows(app_tools::CREATE_TASK),
+            "only the excluded tools go"
+        );
+    }
 
     #[test]
     fn each_answered_message_is_one_chat_call() {

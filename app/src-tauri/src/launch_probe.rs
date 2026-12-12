@@ -451,6 +451,11 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// ([`write_sample_issues`]): My issues grouped by priority with a filter chip, the board,
 /// an issue's page, the projects list, a project's page, the status popover `S` opens, the
 /// command palette's issue commands, the workspace's issue key, and Shodh's issues empty.
+/// `chat-suggestions` is the suggestion conversation ([`SUGGEST_CONVERSATION_ID`]) at its
+/// last answer's cards: a task saved, a decision, and a fact from a document;
+/// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
+/// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
+/// and names the passage it cited ([`write_sample_suggestions`]).
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -476,6 +481,9 @@ pub const TOUR_SCENES: &[&str] = &[
     "issues-palette",
     "workspace-issue-key",
     "issues-shodh-empty",
+    "chat-suggestions",
+    "chat-suggestion-edit",
+    "issue-provenance",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -497,7 +505,18 @@ pub const ISSUE_SCENES: &[&str] = &[
     "issues-palette",
     "workspace-issue-key",
     "issues-shodh-empty",
+    "issue-provenance",
 ];
+/// The suggestion scenes' conversation: two answers with Shodh's suggestions under them.
+pub const SUGGEST_CONVERSATION_ID: &str = "launch-probe-suggest";
+/// The suggestion scenes: Ask on [`SUGGEST_CONVERSATION_ID`].
+pub const SUGGEST_SCENES: &[&str] = &["chat-suggestions", "chat-suggestion-edit"];
+/// The suggestion the tour saves, as the user's Save saves it: the last answer's task.
+const SAMPLE_SUGGESTION: (&str, &str, &str, u32) =
+    ("launch-probe-suggest-a2", "run-suggest-2", "suggest-1", 0);
+/// The `issue-provenance` scene's task: [`SAMPLE_SUGGESTION`] saved
+/// (`proposal_commands::proposal_task_id`; `features/launch/LaunchProbeHost.tsx` opens it).
+pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 /// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
@@ -793,6 +812,8 @@ fn scene_conversation<'a>(
         Some(CODE_CONVERSATION_ID)
     } else if view == "build-card" {
         Some(BUILD_CONVERSATION_ID)
+    } else if SUGGEST_SCENES.contains(&view) {
+        Some(SUGGEST_CONVERSATION_ID)
     } else if run_state.is_null() {
         Some(SAMPLE_CONVERSATION_ID)
     } else {
@@ -1033,6 +1054,43 @@ fn write_sample_issues(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Saves the suggestion scenes' task as the user's Save saves it (the last answer's first
+/// card), so its card says it was saved and its page says where it came from. Written once,
+/// before the first view; a second save finds the same task.
+fn write_sample_suggestions(data_dir: &Path) -> Result<(), String> {
+    use crate::calendar_store::CalendarStore;
+    use crate::conversation_commands::ConversationStore;
+    use crate::proposal_commands::{find_item, save_task};
+    use crate::task_db::ProposalRow;
+    let (message_id, run_id, step_id, idx) = SAMPLE_SUGGESTION;
+    let item = find_item(
+        &ConversationStore::in_dir(data_dir),
+        SUGGEST_CONVERSATION_ID,
+        message_id,
+        step_id,
+        idx,
+    )
+    .map_err(|e| format!("the sample suggestion: {e}"))?;
+    let store = CalendarStore::in_dir(data_dir);
+    let task = save_task(&store, &item, None).map_err(|e| format!("the sample suggestion: {e}"))?;
+    let db = store
+        .task_db()
+        .cloned()
+        .ok_or_else(|| "the sample suggestion needs the app database".to_string())?;
+    db.decide_proposal(&ProposalRow {
+        run_id: run_id.to_string(),
+        step_id: step_id.to_string(),
+        idx,
+        conversation_id: SUGGEST_CONVERSATION_ID.to_string(),
+        message_id: message_id.to_string(),
+        kind: item.kind,
+        state: "saved".to_string(),
+        saved_ref: Some(task.id),
+        decided_at: chrono::Utc::now().to_rfc3339(),
+    })?;
+    Ok(())
+}
+
 /// Writes the sample conversations and the sample run's into the profile, as a
 /// window saves one, and tells the windows, which list them.
 fn write_sample_conversations(
@@ -1084,6 +1142,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     write_code_scene(app, data_dir).await?;
     write_sample_task(data_dir)?;
     write_sample_issues(data_dir)?;
+    write_sample_suggestions(data_dir)?;
     let mut clipped_total: u32 = 0;
     let mut chats_short: u32 = 0;
     for theme in TOUR_THEMES {
@@ -1656,7 +1715,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 66, "9 views and 24 scenes, in 2 themes");
+        assert_eq!(count, 72, "9 views and 27 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }
@@ -1833,5 +1892,46 @@ mod tests {
         for scene in ISSUE_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
         }
+    }
+
+    #[test]
+    fn the_suggestion_scenes_save_a_real_suggestion_and_open_its_task() {
+        use crate::conversation_commands::{ConversationStore, TurnWrite};
+        let (message_id, run_id, step_id, idx) = SAMPLE_SUGGESTION;
+        assert_eq!(
+            crate::proposal_commands::proposal_task_id(run_id, step_id, idx),
+            SAMPLE_SUGGESTED_TASK_ID,
+            "the page the issue-provenance scene opens is the saved suggestion's"
+        );
+        for scene in SUGGEST_SCENES {
+            assert!(TOUR_SCENES.contains(scene) && !without_conversation(scene));
+        }
+        // The fixture's suggestion is found as Save finds it.
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::in_dir(dir.path());
+        let sample = sample_conversations()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == SUGGEST_CONVERSATION_ID)
+            .expect("the suggestion conversation");
+        store
+            .write_turns(
+                &sample.id,
+                sample.messages.into_iter().map(TurnWrite::Whole).collect(),
+                &[],
+                true,
+            )
+            .unwrap();
+        let item = crate::proposal_commands::find_item(
+            &store,
+            SUGGEST_CONVERSATION_ID,
+            message_id,
+            step_id,
+            idx,
+        )
+        .unwrap();
+        assert_eq!(item.kind, "task");
+        assert_eq!(item.run_id, run_id);
+        assert_eq!(item.citations.len(), 1);
     }
 }

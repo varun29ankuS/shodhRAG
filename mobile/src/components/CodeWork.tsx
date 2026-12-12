@@ -4,8 +4,8 @@
  * read only: nothing here approves or runs anything; a step still waiting is
  * approved on the computer.
  */
-import { Check, FilePenLine, Laptop, Sparkles, SquareTerminal, X } from 'lucide-react';
-import { fileName } from '../lib/answer';
+import { Check, FilePenLine, Laptop, Lightbulb, Sparkles, SquareTerminal, X } from 'lucide-react';
+import { fileName, suggestionsNote } from '../lib/answer';
 import { commandEndWords, commandOk, type CodeWork } from '../lib/code';
 
 /** The note at the top of a Code conversation. */
@@ -19,6 +19,17 @@ export function CodeNote() {
     <p className="code-note" role="note">
       <Laptop aria-hidden="true" className="icon-small" />
       <span>{CODE_NOTE}</span>
+    </p>
+  );
+}
+
+/** Under an answer with Shodh's suggestions: they are saved on the computer. */
+export function SuggestionsNote({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <p className="code-note suggestions-note" role="note">
+      <Lightbulb aria-hidden="true" className="icon-small" />
+      <span>{suggestionsNote(count)}</span>
     </p>
   );
 }

@@ -21,13 +21,16 @@ fn store(app: &AppHandle) -> Result<CalendarStore, String> {
     Ok(CalendarStore::in_dir(&dir))
 }
 
-fn report(app: &AppHandle, change: CalendarChange) {
+pub(crate) fn report(app: &AppHandle, change: CalendarChange) {
     TauriEffects::new(app.clone()).calendar_changed(change);
 }
 
 /// Fails unless `id` (when given) names an existing workspace, so a task is
 /// never filed under a workspace that does not exist.
-async fn check_workspace(workspaces: &WorkspaceState, id: Option<&str>) -> Result<(), String> {
+pub(crate) async fn check_workspace(
+    workspaces: &WorkspaceState,
+    id: Option<&str>,
+) -> Result<(), String> {
     let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) else {
         return Ok(());
     };

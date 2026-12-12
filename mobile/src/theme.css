@@ -1991,6 +1991,11 @@ html.scanning #root {
   color: var(--c-info);
 }
 
+/* Under an answer: its suggestions are saved on the computer. */
+.suggestions-note {
+  margin-top: 12px;
+}
+
 .code-work {
   display: flex;
   flex-direction: column;

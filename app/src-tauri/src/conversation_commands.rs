@@ -654,6 +654,12 @@ pub async fn delete_conversation(app: AppHandle, conversation_id: String) -> Res
             {
                 tracing::warn!(error = %e, "a deleted conversation's tokens-saved record was not removed");
             }
+            // What was done with its suggestions goes; tasks and memories saved from them stay.
+            if let Some(db) = crate::task_db::database_of(&dir) {
+                if let Err(e) = db.delete_conversation_proposals(&conversation_id) {
+                    tracing::warn!(error = %e, "a deleted conversation's suggestions were not removed");
+                }
+            }
             shodh_rag::harness::run_command::remove_scratch(&dir, &conversation_id)
         })
         .await;

@@ -19,7 +19,7 @@ export interface TodoItem {
   project?: string | null;
   /** The workspace the task belongs to. It may name a workspace that is no longer listed. */
   workspaceId?: string | null;
-  /** `user`, `agent` or `document`. */
+  /** `user`, `agent`, `document` or `suggestion` (saved from Shodh's suggestion in chat). */
   source: string;
   sourceRef?: string | null;
   createdAt: string;
@@ -39,6 +39,18 @@ export interface TodoItem {
   parentId?: string | null;
   /** Who it is for; absent means you. */
   owner?: { kind: 'me' | 'person' | 'shodh'; ref?: string | null } | null;
+  /** Where a task saved from Shodh's suggestion came from; absent for every other task. */
+  provenance?: TaskProvenance | null;
+}
+
+/** Where a task saved from a suggestion in chat came from (`proposal_commands.rs`). */
+export interface TaskProvenance {
+  kind?: string;
+  conversationId?: string;
+  messageId?: string;
+  runId?: string;
+  /** The passages the suggestion cited. */
+  passages?: Array<{ n?: number; file?: string; path?: string; page?: string | null; web?: boolean }>;
 }
 
 /** One recorded change of a task (`task_db.rs::TaskChange`). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerText, citedNumbers, foldAnswer, passagesFromDetail, savedAnswer, startingAnswer, type AnswerState } from '../src/lib/answer';
+import { answerText, citedNumbers, foldAnswer, passagesFromDetail, savedAnswer, startingAnswer, suggestionCount, suggestionsNote, type AnswerState } from '../src/lib/answer';
 import { parseAnswer, parseInline, snippet } from '../src/lib/markdown';
 
 const fold = (events: unknown[], state: AnswerState = startingAnswer()) => events.reduce<AnswerState>(foldAnswer, state);
@@ -122,5 +122,17 @@ describe("the answer's structure", () => {
     expect(snippet('It decides itself [1].\n\n## How it works\n\n- **Retrieve token.** Only when needed [1].', 140)).toBe('It decides itself.');
     expect(snippet('## Steps\n\n- First do this.\n- Then that.', 140)).toBe('First do this.');
     expect(snippet('a'.repeat(200), 20)).toHaveLength(20);
+  });
+});
+
+describe('suggestions under a saved answer', () => {
+  it('counts the finished propose_items steps\' suggestions and says they are saved on the computer', () => {
+    const step = (status: string, items: unknown[]) => ({ tool: 'propose_items', status, detail: { kind: 'proposals', runId: 'r1', items } });
+    expect(suggestionCount({ steps: { a: step('done', [{ kind: 'task' }, { kind: 'decision' }]) } })).toBe(2);
+    expect(suggestionCount({ steps: { a: step('running', [{ kind: 'task' }]) } })).toBe(0);
+    expect(suggestionCount({ steps: { a: { tool: 'search_documents', status: 'done', detail: {} } } })).toBe(0);
+    expect(suggestionCount(undefined)).toBe(0);
+    expect(suggestionsNote(1)).toBe('1 suggestion · Save on computer');
+    expect(suggestionsNote(2)).toBe('2 suggestions · Save on computer');
   });
 });

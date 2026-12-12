@@ -126,7 +126,9 @@ export function IssueBoard(props: IssueBoardProps) {
                   <span className="shrink-0 text-caption font-normal text-shodh-text-muted tabular-nums">{group.issues.length}</span>
                 </span>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-2 flex flex-col gap-2">
+              {/* Relative: the cards' screen-reader labels (absolutely placed) scroll and clip with
+                  the column, instead of hanging below it in the board's own hidden overflow. */}
+              <div className="relative flex-1 min-h-0 overflow-y-auto px-2 pb-2 flex flex-col gap-2">
                 {group.issues.map(issue => <Card key={issue.id} issue={issue} column={column} props={props} />)}
               </div>
             </div>

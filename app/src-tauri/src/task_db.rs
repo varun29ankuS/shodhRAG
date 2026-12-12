@@ -179,6 +179,15 @@ pub fn check_key(key: &str) -> Result<String, String> {
     Ok(key)
 }
 
+/// A stored `provenance_json`: `None` for the empty object every other task has.
+fn provenance_of(stored: &str) -> Option<Value> {
+    match serde_json::from_str::<Value>(stored) {
+        Ok(Value::Object(map)) if map.is_empty() => None,
+        Ok(value @ Value::Object(_)) => Some(value),
+        _ => None,
+    }
+}
+
 fn label_color(name: &str) -> &'static str {
     let sum: usize = name.bytes().map(usize::from).sum();
     LABEL_COLORS[sum % LABEL_COLORS.len()]
@@ -187,7 +196,7 @@ fn label_color(name: &str) -> &'static str {
 const TASK_COLS: &str = "id, issue_key, number, title, description, status, priority, due, \
      reminder, reminder_fired_at, snoozed_until, owner_kind, owner_ref, workspace_id, \
      project_id, project_name, parent_id, subtasks_json, source, source_ref, created_at, \
-     updated_at, completed_at";
+     updated_at, completed_at, provenance_json";
 
 /// What a save records of a task: the fields people change, by name, as `FieldChange`
 /// names them.
@@ -307,6 +316,7 @@ impl TaskDb {
                     updated_at: r.get(21)?,
                     completed_at: r.get(22)?,
                     tags: Vec::new(),
+                    provenance: provenance_of(&r.get::<_, String>(23)?),
                 })
             })
             .map_err(db_error)?;
@@ -788,7 +798,7 @@ fn store_task(
         &format!(
             "INSERT INTO task (position, {TASK_COLS})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
              ON CONFLICT (id) DO UPDATE SET position = ?1, title = ?5, description = ?6,
                  status = ?7, priority = ?8, due = ?9, reminder = ?10, reminder_fired_at = ?11,
                  snoozed_until = ?12, owner_kind = ?13, owner_ref = ?14, workspace_id = ?15,
@@ -821,6 +831,10 @@ fn store_task(
             task.created_at,
             task.updated_at,
             task.completed_at,
+            // Written with a new task only: the update above leaves it as it was.
+            task.provenance
+                .as_ref()
+                .map_or_else(|| "{}".to_string(), Value::to_string),
         ],
     )?;
     tx.execute(
@@ -1409,6 +1423,154 @@ impl TaskDb {
             })
             .map_err(db_error)?;
         rows.collect::<Result<_, _>>().map_err(db_error)
+    }
+}
+
+// ── Suggestions saved from chat (`chat_proposal`, migration 25) ──────────────
+
+/// What the user did with one of Shodh's suggestions under an answer: `saved` (as a
+/// task or a memory, `saved_ref`) or `dismissed`. A suggestion with no row is open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalRow {
+    pub run_id: String,
+    pub step_id: String,
+    pub idx: u32,
+    pub conversation_id: String,
+    pub message_id: String,
+    /// `task`, `decision` or `fact`.
+    pub kind: String,
+    /// `saved` or `dismissed`.
+    pub state: String,
+    /// The task's or the memory's id, once saved.
+    pub saved_ref: Option<String>,
+    pub decided_at: String,
+}
+
+const PROPOSAL_COLS: &str =
+    "run_id, step_id, idx, conversation_id, message_id, kind, state, saved_ref, decided_at";
+
+fn proposal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProposalRow> {
+    Ok(ProposalRow {
+        run_id: r.get(0)?,
+        step_id: r.get(1)?,
+        idx: r.get(2)?,
+        conversation_id: r.get(3)?,
+        message_id: r.get(4)?,
+        kind: r.get(5)?,
+        state: r.get(6)?,
+        saved_ref: r.get(7)?,
+        decided_at: r.get(8)?,
+    })
+}
+
+impl TaskDb {
+    /// What the user did with the suggestions of `conversation_id`, in the order they
+    /// were shown.
+    pub fn proposals(&self, conversation_id: &str) -> Result<Vec<ProposalRow>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {PROPOSAL_COLS} FROM chat_proposal WHERE conversation_id = ?1
+                  ORDER BY run_id, step_id, idx"
+            ))
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map(params![conversation_id], proposal_row)
+            .map_err(db_error)?;
+        rows.collect::<Result<_, _>>().map_err(db_error)
+    }
+
+    /// What the user did with one suggestion, if anything.
+    pub fn proposal(
+        &self,
+        run_id: &str,
+        step_id: &str,
+        idx: u32,
+    ) -> Result<Option<ProposalRow>, String> {
+        let conn = self.conn.read().map_err(db_error)?;
+        conn.query_row(
+            &format!(
+                "SELECT {PROPOSAL_COLS} FROM chat_proposal
+                  WHERE run_id = ?1 AND step_id = ?2 AND idx = ?3"
+            ),
+            params![run_id, step_id, idx],
+            proposal_row,
+        )
+        .optional()
+        .map_err(db_error)
+    }
+
+    /// Records what the user did with a suggestion, and returns it as stored. A saved
+    /// suggestion stays saved: a later dismissal or a second save (another window, a
+    /// retry) changes nothing, and the first save's row is returned.
+    pub fn decide_proposal(&self, row: &ProposalRow) -> Result<ProposalRow, String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<ProposalRow> {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO chat_proposal ({PROPOSAL_COLS})
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT (run_id, step_id, idx) DO UPDATE SET
+                             state = excluded.state, saved_ref = excluded.saved_ref,
+                             decided_at = excluded.decided_at
+                           WHERE chat_proposal.state = 'dismissed'"
+                    ),
+                    params![
+                        row.run_id,
+                        row.step_id,
+                        row.idx,
+                        row.conversation_id,
+                        row.message_id,
+                        row.kind,
+                        row.state,
+                        row.saved_ref,
+                        row.decided_at
+                    ],
+                )?;
+                tx.query_row(
+                    &format!(
+                        "SELECT {PROPOSAL_COLS} FROM chat_proposal
+                          WHERE run_id = ?1 AND step_id = ?2 AND idx = ?3"
+                    ),
+                    params![row.run_id, row.step_id, row.idx],
+                    proposal_row,
+                )
+            })
+            .map_err(db_error)
+    }
+
+    /// Brings a dismissed suggestion back (open again). A saved one stays saved. True
+    /// when it was dismissed.
+    pub fn undismiss_proposal(
+        &self,
+        run_id: &str,
+        step_id: &str,
+        idx: u32,
+    ) -> Result<bool, String> {
+        self.conn
+            .write(|tx| {
+                tx.execute(
+                    "DELETE FROM chat_proposal
+                      WHERE run_id = ?1 AND step_id = ?2 AND idx = ?3 AND state = 'dismissed'",
+                    params![run_id, step_id, idx],
+                )
+            })
+            .map(|n| n > 0)
+            .map_err(db_error)
+    }
+
+    /// Forgets what the user did with a deleted conversation's suggestions (the tasks and
+    /// memories saved from it stay). Returns how many rows went.
+    pub fn delete_conversation_proposals(&self, conversation_id: &str) -> Result<usize, String> {
+        self.conn
+            .write(|tx| {
+                tx.execute(
+                    "DELETE FROM chat_proposal WHERE conversation_id = ?1",
+                    params![conversation_id],
+                )
+            })
+            .map_err(db_error)
     }
 }
 

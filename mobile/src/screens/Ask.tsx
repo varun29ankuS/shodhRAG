@@ -17,10 +17,10 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowUp, Camera, LibraryBig, Square, TriangleAlert } from 'lucide-react';
 import { AnswerBlocks, AnswerSources, whereOf, type CiteHandler } from '../components/AnswerView';
 import { BackBar } from '../components/Bars';
-import { CodeNote, CodeWorkView, CreatorPreview } from '../components/CodeWork';
+import { CodeNote, CodeWorkView, CreatorPreview, SuggestionsNote } from '../components/CodeWork';
 import { connectionWords, Dot, NotConnected } from '../components/Connection';
 import { Sheet } from '../components/Sheet';
-import { answerText, citedNumbers, isLive, savedAnswer, startingAnswer, type AnswerState, type Passage } from '../lib/answer';
+import { answerText, citedNumbers, isLive, savedAnswer, startingAnswer, suggestionCount, type AnswerState, type Passage } from '../lib/answer';
 import { ask, asPassage, AskStopped, historyOf } from '../lib/ask';
 import type { AskContext } from '../lib/nav';
 import { isPhotoPath, photoIdOf } from '../lib/photo';
@@ -42,6 +42,8 @@ interface Turn {
   answer: AnswerState;
   /** What the answer changed and ran (Code and Creator), from its transcript. */
   work: CodeWork;
+  /** How many suggestions Shodh made under it (saved on the computer). */
+  suggestions: number;
 }
 
 /** The saved conversation as question and answer pairs. */
@@ -49,15 +51,17 @@ export function savedTurns(conversation: SavedConversation | null | undefined): 
   const turns: Turn[] = [];
   for (const message of conversation?.messages ?? []) {
     if (message.role === 'user') {
-      turns.push({ id: message.id, question: message.content, answer: { ...startingAnswer(), status: 'completed' }, work: NO_WORK });
+      turns.push({ id: message.id, question: message.content, answer: { ...startingAnswer(), status: 'completed' }, work: NO_WORK, suggestions: 0 });
     } else if (message.role === 'assistant') {
       const answer = savedAnswer(message.content, message.transcript);
       const work = codeWork(message.transcript);
+      const suggestions = suggestionCount(message.transcript);
       const last = turns[turns.length - 1];
       if (last && answerText(last.answer) === '' && last.answer.passages.length === 0 && last.work === NO_WORK) {
         last.answer = answer;
         last.work = work;
-      } else turns.push({ id: message.id, question: '', answer, work });
+        last.suggestions = suggestions;
+      } else turns.push({ id: message.id, question: '', answer, work, suggestions });
     }
   }
   return turns;
@@ -260,6 +264,7 @@ export function Ask({
             <AnswerBlocks answer={turn.answer} onCite={onCite} />
             {kind === 'code' && <CodeWorkView work={turn.work} />}
             <AnswerSources answer={turn.answer} onCite={onCite} />
+            <SuggestionsNote count={turn.suggestions} />
             <ReadAloud answer={turn.answer} />
           </section>
         ))}

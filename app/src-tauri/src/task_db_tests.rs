@@ -623,3 +623,68 @@ fn a_phone_edit_is_recorded_as_the_phone_and_a_tick_sent_twice_counts_once() {
         .update_as(&phone, |d| d.set_subtask(&id, "missing", true))
         .is_err());
 }
+
+#[test]
+fn provenance_survives_an_edit_and_a_reload() {
+    let e = env_with_file();
+    let store = e.store();
+    let came_from = serde_json::json!({
+        "kind": "chat",
+        "conversationId": "c-7",
+        "runId": "r-1",
+        "passages": [{"n": 3, "file": "splits.pdf", "page": "4"}],
+    });
+    let id = store
+        .update(|d| {
+            let made = d.insert_task(NewTask {
+                title: "Re-run baselines".into(),
+                workspace_id: Some("ws-thesis".into()),
+                source: Some("suggestion".into()),
+                ..NewTask::default()
+            })?;
+            d.set_task_provenance(&made.id, came_from.clone())
+                .map(|t| t.id)
+        })
+        .unwrap();
+    store
+        .update(|d| {
+            d.patch_task(
+                &id,
+                &TaskPatch {
+                    title: Some("Re-run baselines on the fixed split".into()),
+                    ..TaskPatch::default()
+                },
+            )
+        })
+        .unwrap();
+    let reopened = CalendarStore::with_tasks(
+        e.dir.path(),
+        Arc::new(TaskDb::open(&e.dir.path().join("shodh.db"), None).unwrap()),
+    );
+    let task = reopened.load().unwrap().task(&id).unwrap().clone();
+    assert_eq!(task.title, "Re-run baselines on the fixed split");
+    assert_eq!(
+        task.provenance,
+        Some(came_from.clone()),
+        "an edit never erases it"
+    );
+    // Kept as first recorded: it cannot be set again.
+    assert!(store
+        .update(|d| d.set_task_provenance(&id, serde_json::json!({"kind": "other"})))
+        .is_err());
+    // Every other task has none, and its JSON for the phone has no such field.
+    let other = store
+        .update(|d| {
+            d.insert_task(NewTask {
+                title: "Plain".into(),
+                ..NewTask::default()
+            })
+        })
+        .unwrap();
+    let plain = store.load().unwrap().task(&other.id).unwrap().clone();
+    assert_eq!(plain.provenance, None);
+    assert!(serde_json::to_value(&plain)
+        .unwrap()
+        .get("provenance")
+        .is_none());
+}

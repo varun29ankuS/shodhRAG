@@ -132,7 +132,7 @@ export const en = {
   "settings.memorySettings.memoryAdded": "Memory added",
   "settings.memorySettings.memoryNotAdded": "The memory was not added",
   "settings.memorySettings.addedInSettings": "Added in Settings",
-  "settings.memorySettings.askInAConversationFor": "Say “Remember that …” in a chat. Shodh saves it only if you approve.",
+  "settings.memorySettings.askInAConversationFor": "Add one above, or say “Remember that …” in a chat.",
   "settings.memorySettings.cancel": "Cancel",
   "settings.memorySettings.edit": " Edit",
   "settings.memorySettings.expires": "Expires ",

@@ -18,7 +18,7 @@
 //! - **What was done** is kept in `chat_proposal` (migration 25). A saved suggestion stays
 //!   saved; a dismissed one can be brought back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use chrono::Utc;
@@ -28,15 +28,17 @@ use sha2::{Digest, Sha256};
 use shodh_ontology::{ExtractorKind, RawValue};
 use shodh_rag::statements::{PutOutcome, Scope};
 use shodh_rag::user_memory::{Actor as MemoryActor, MemoryContent, MemoryService, Origin};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::agent_tools::proposals::{DETAIL_KIND, KINDS};
 use crate::agent_tools::CalendarChange;
 use crate::calendar_store::{parse_moment, CalendarStore, NewTask, TodoItem};
 use crate::conversation_commands::ConversationStore;
 use crate::memory_commands::{MemoryState, APP_VERSION};
+use crate::memory_learn::LearnState;
 use crate::task_db::{Actor, ProposalRow, TaskDb};
 use crate::workspace_commands::WorkspaceState;
+use shodh_rag::user_memory::learn::SuggestionOutcome;
 
 /// Emitted with `{ conversationId }` when a suggestion was saved, dismissed or brought
 /// back, so every window's cards follow.
@@ -102,7 +104,10 @@ pub struct ProposalView {
     pub gone: bool,
 }
 
-fn view(row: ProposalRow, tasks: &[TodoItem]) -> ProposalView {
+/// `row` as the cards show it: a saved task with its key while it exists, and "gone" for a
+/// saved task deleted since or a saved memory forgotten or undone since (its id is in
+/// `forgotten`).
+fn view(row: ProposalRow, tasks: &[TodoItem], forgotten: &HashSet<String>) -> ProposalView {
     let task = (row.kind == "task")
         .then(|| {
             row.saved_ref
@@ -110,7 +115,14 @@ fn view(row: ProposalRow, tasks: &[TodoItem]) -> ProposalView {
                 .and_then(|id| tasks.iter().find(|t| t.id == id))
         })
         .flatten();
-    let gone = row.state == "saved" && row.kind == "task" && task.is_none();
+    let gone = row.state == "saved"
+        && if row.kind == "task" {
+            task.is_none()
+        } else {
+            row.saved_ref
+                .as_deref()
+                .is_some_and(|id| forgotten.contains(id))
+        };
     ProposalView {
         task_key: task.and_then(|t| t.key.clone()),
         gone,
@@ -402,19 +414,56 @@ static SAVING: std::sync::LazyLock<tokio::sync::Mutex<()>> =
 #[tauri::command]
 pub async fn proposal_states(
     app: AppHandle,
+    memory: State<'_, MemoryState>,
     conversation_id: String,
 ) -> Result<Vec<ProposalView>, String> {
     let dir = data_dir(&app)?;
     let Some(db) = crate::task_db::database_of(&dir) else {
         return Ok(Vec::new());
     };
+    let rows = {
+        let db = db.clone();
+        tokio::task::spawn_blocking(move || db.proposals(&conversation_id))
+            .await
+            .map_err(|e| e.to_string())??
+    };
+    let forgotten = forgotten_memories(&memory, &rows).await?;
     tokio::task::spawn_blocking(move || -> Result<Vec<ProposalView>, String> {
-        let rows = db.proposals(&conversation_id)?;
         let tasks = tasks_of(&dir);
-        Ok(rows.into_iter().map(|row| view(row, &tasks)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|row| view(row, &tasks, &forgotten))
+            .collect())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The memories saved from `rows` (decisions and facts) that are gone now: forgotten, or
+/// undone where they were saved automatically.
+async fn forgotten_memories(
+    memory: &MemoryState,
+    rows: &[ProposalRow],
+) -> Result<HashSet<String>, String> {
+    let ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r.state == "saved" && r.kind != "task")
+        .filter_map(|r| r.saved_ref.clone())
+        .collect();
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let service = memory.service().await?;
+    let found = service
+        .lookup(&ids)
+        .await
+        .map_err(crate::memory_commands::error_text)?;
+    Ok(ids
+        .into_iter()
+        .zip(found)
+        .filter(|(_, record)| record.is_none())
+        .map(|(id, _)| id)
+        .collect())
 }
 
 /// Saves a suggestion: a task in Tasks, or a decision or fact in memory. The user's
@@ -443,7 +492,7 @@ pub async fn proposal_save(
     )?;
     if let Some(row) = db.proposal(&item.run_id, &item.step_id, idx)? {
         if row.state == "saved" {
-            return Ok(view(row, &tasks_of(&dir)));
+            return Ok(view(row, &tasks_of(&dir), &HashSet::new()));
         }
     }
     let saved_ref = if item.kind == "task" {
@@ -473,7 +522,7 @@ pub async fn proposal_save(
         decided_at: now(),
     })?;
     changed(&app, &conversation_id);
-    Ok(view(row, &tasks_of(&dir)))
+    Ok(view(row, &tasks_of(&dir), &HashSet::new()))
 }
 
 /// Sets a suggestion aside. A saved one stays saved.
@@ -506,7 +555,7 @@ pub async fn proposal_dismiss(
         decided_at: now(),
     })?;
     changed(&app, &conversation_id);
-    Ok(view(row, &tasks_of(&dir)))
+    Ok(view(row, &tasks_of(&dir), &HashSet::new()))
 }
 
 /// Brings a dismissed suggestion back. True when it was dismissed.
@@ -530,6 +579,183 @@ pub async fn proposal_undismiss(
     let back = db.undismiss_proposal(&item.run_id, &item.step_id, idx)?;
     changed(&app, &conversation_id);
     Ok(back)
+}
+
+/// The suggestions of answer `run_id` (`propose_items`) as the conversation keeps them:
+/// the answer's message id, and each step's id with its items.
+fn suggestions_of(
+    store: &ConversationStore,
+    conversation_id: &str,
+    run_id: &str,
+) -> Result<Option<(String, Vec<(String, Vec<Value>)>)>, String> {
+    let Some(conversation) = store.get(conversation_id)? else {
+        return Ok(None);
+    };
+    let Some(message) = conversation.messages.iter().find(|m| {
+        m.role == "assistant"
+            && m.transcript
+                .as_ref()
+                .and_then(|t| t.get("runId"))
+                .and_then(Value::as_str)
+                == Some(run_id)
+    }) else {
+        return Ok(None);
+    };
+    let steps = message
+        .transcript
+        .as_ref()
+        .and_then(|t| t.get("steps"))
+        .and_then(Value::as_object)
+        .map(|steps| {
+            steps
+                .iter()
+                .filter(|(_, step)| {
+                    step.get("tool").and_then(Value::as_str) == Some("propose_items")
+                        && step.get("status").and_then(Value::as_str) == Some("done")
+                })
+                .filter_map(|(id, step)| {
+                    let items = step
+                        .get("detail")
+                        .filter(|d| d.get("kind").and_then(Value::as_str) == Some(DETAIL_KIND))?
+                        .get("items")?
+                        .as_array()?
+                        .clone();
+                    Some((id.clone(), items))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Some((message.id.clone(), steps)))
+}
+
+/// Under automatic learning, saves the decisions and facts answer `run_id` suggested
+/// (`propose_items`) once the answer is saved: each one the user's typed words of that
+/// turn back is kept as a learned memory, undoable under the turn ("Remembered · Undo")
+/// and shown saved on its card; the rest wait for Save, with the reason kept. Any sign-in
+/// can make them: they come from the answer itself, with no model call of their own.
+/// Nothing happens for a run that was not the user's typed question.
+pub async fn auto_save_suggestions(app: &AppHandle, conversation_id: &str, run_id: &str) {
+    let learn = app.state::<LearnState>();
+    let Some(turn) = learn.take_finished_turn(run_id) else {
+        return;
+    };
+    let Ok(dir) = data_dir(app) else {
+        return;
+    };
+    if !crate::memory_learn::learning_is_automatic(&dir) {
+        return;
+    }
+    let store = ConversationStore::in_dir(&dir);
+    let found = {
+        let (store, conversation, run) = (
+            store.clone(),
+            conversation_id.to_string(),
+            run_id.to_string(),
+        );
+        tokio::task::spawn_blocking(move || suggestions_of(&store, &conversation, &run)).await
+    };
+    let (message_id, steps) = match found {
+        Ok(Ok(Some(found))) => found,
+        Ok(Ok(None)) => return,
+        Ok(Err(e)) => {
+            tracing::warn!(target: "shodh::memory", error = %e, "the answer's suggestions could not be read; none saved");
+            return;
+        }
+        Err(e) => {
+            tracing::warn!(target: "shodh::memory", error = %e, "reading the answer's suggestions did not finish; none saved");
+            return;
+        }
+    };
+    if steps.iter().all(|(_, items)| {
+        items
+            .iter()
+            .all(|i| i.get("kind").and_then(Value::as_str) == Some("task"))
+    }) {
+        return;
+    }
+    let Some(db) = crate::task_db::database_of(&dir) else {
+        tracing::warn!(target: "shodh::memory", "{NO_DATABASE} The answer's suggestions wait for Save.");
+        return;
+    };
+    let learner = match learn.learner().await {
+        Ok(learner) => learner,
+        Err(e) => {
+            tracing::warn!(target: "shodh::memory", error = %e, "the answer's suggestions wait for Save: memory is unavailable");
+            return;
+        }
+    };
+    let _one_at_a_time = SAVING.lock().await;
+    let mut saved: Vec<String> = Vec::new();
+    let mut left = 0usize;
+    for (step_id, items) in &steps {
+        for (at, raw) in items.iter().enumerate() {
+            let Ok(idx) = u32::try_from(at) else {
+                continue;
+            };
+            let item = match find_item(&store, conversation_id, &message_id, step_id, idx) {
+                Ok(item) if item.kind != "task" => item,
+                Ok(_) => continue,
+                Err(e) => {
+                    tracing::warn!(target: "shodh::memory", error = %e, "a suggestion of the answer could not be read; it waits for Save");
+                    continue;
+                }
+            };
+            match db.proposal(&item.run_id, &item.step_id, idx) {
+                Ok(None) => {}
+                // The user saved or dismissed it already.
+                Ok(Some(_)) => continue,
+                Err(e) => {
+                    tracing::warn!(target: "shodh::memory", error = %e, "a suggestion's state could not be read; it waits for Save");
+                    continue;
+                }
+            }
+            let suggested = shodh_rag::user_memory::learn::SuggestedItem {
+                decision: item.kind == "decision",
+                text: item.text.clone(),
+                conversation_id: item.conversation_id.clone(),
+                run_id: item.run_id.clone(),
+                step_id: item.step_id.clone(),
+                user_words: turn.user_text.clone(),
+                tainted: raw.get("tainted").and_then(Value::as_bool).unwrap_or(true),
+                scope: Scope::for_workspace(item.chat_workspace.as_deref()),
+                at: turn.at,
+            };
+            match learner.file_suggestion(&suggested).await {
+                Ok(SuggestionOutcome::Saved { proposal, memory }) => {
+                    let row = ProposalRow {
+                        run_id: item.run_id.clone(),
+                        step_id: item.step_id.clone(),
+                        idx,
+                        conversation_id: conversation_id.to_string(),
+                        message_id: message_id.clone(),
+                        kind: item.kind.clone(),
+                        state: "saved".to_string(),
+                        saved_ref: Some(memory),
+                        decided_at: now(),
+                    };
+                    if let Err(e) = db.decide_proposal(&row) {
+                        tracing::warn!(target: "shodh::memory", error = %e, "a saved suggestion's card was not marked saved");
+                    }
+                    saved.push(proposal);
+                }
+                Ok(SuggestionOutcome::Left(reason)) => {
+                    left += 1;
+                    tracing::info!(target: "shodh::memory", reason, "a suggestion waits for Save");
+                }
+                Ok(SuggestionOutcome::Waiting(_) | SuggestionOutcome::AlreadyKept) => left += 1,
+                Err(e) => {
+                    left += 1;
+                    tracing::warn!(target: "shodh::memory", error = %e, "a suggestion was not saved; it waits for Save");
+                }
+            }
+        }
+    }
+    tracing::info!(target: "shodh::memory", saved = saved.len(), left, "the answer's suggested decisions and facts were looked at");
+    if !saved.is_empty() {
+        let ids: Vec<&str> = saved.iter().map(String::as_str).collect();
+        learn.announce_saved(&learner, conversation_id, run_id, &ids);
+        changed(app, conversation_id);
+    }
 }
 
 #[cfg(test)]

@@ -196,6 +196,12 @@ impl PolicySource for SettingsPolicy {
     }
 }
 
+/// Whether learning is automatic now (the settings' mode, unless the kill switch is on):
+/// what the answer's suggested decisions and facts are saved under without a click.
+pub fn learning_is_automatic(data_dir: &Path) -> bool {
+    SettingsPolicy(data_dir.to_path_buf()).policy().mode == LearnMode::Auto
+}
+
 /// Which model learning would use, or why none.
 #[derive(Debug, Clone)]
 enum ModelChoice {
@@ -663,6 +669,16 @@ struct PendingRun {
     at: DateTime<Utc>,
 }
 
+/// A completed turn of the user's own words: what saving the answer's suggestions
+/// automatically checks them against ([`LearnState::take_finished_turn`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedTurn {
+    pub conversation_id: String,
+    pub workspace: Option<String>,
+    pub user_text: String,
+    pub at: DateTime<Utc>,
+}
+
 /// Completed turns of one conversation waiting for the debounce.
 #[derive(Default)]
 struct Batch {
@@ -686,6 +702,9 @@ struct Inner {
     /// The latest completed answer of each conversation (at most [`MAX_TRACKED_RUNS`]):
     /// what the next question may agree to ("Yeah, do it").
     last_answers: DashMap<String, String>,
+    /// Completed turns, by run, until their answer's suggestions are looked at (at most
+    /// [`MAX_TRACKED_RUNS`]).
+    finished: DashMap<String, FinishedTurn>,
     batches: DashMap<String, Batch>,
     generation: AtomicU64,
     last_activity_ms: AtomicI64,
@@ -716,6 +735,7 @@ impl LearnState {
                 learner: OnceCell::new(),
                 runs: DashMap::new(),
                 last_answers: DashMap::new(),
+                finished: DashMap::new(),
                 batches: DashMap::new(),
                 generation: AtomicU64::new(0),
                 last_activity_ms: AtomicI64::new(Utc::now().timestamp_millis()),
@@ -873,6 +893,15 @@ impl LearnState {
                 if let Some(answer) = &answer {
                     self.keep_last_answer(&run.conversation_id, answer);
                 }
+                self.keep_finished(
+                    run_id,
+                    FinishedTurn {
+                        conversation_id: run.conversation_id.clone(),
+                        workspace: run.workspace.clone(),
+                        user_text: run.user_text.clone(),
+                        at: run.at,
+                    },
+                );
                 self.enqueue(TurnInput {
                     conversation_id: run.conversation_id,
                     turn_id: run_id.clone(),
@@ -993,6 +1022,39 @@ impl LearnState {
             }
         }
         answers.insert(conversation_id.to_string(), answer.to_string());
+    }
+
+    /// Keeps the completed turn of run `run_id` until its suggestions are looked at.
+    fn keep_finished(&self, run_id: &str, turn: FinishedTurn) {
+        let finished = &self.inner.finished;
+        if finished.len() >= MAX_TRACKED_RUNS {
+            let oldest = finished
+                .iter()
+                .min_by_key(|t| t.at)
+                .map(|t| t.key().clone());
+            if let Some(oldest) = oldest {
+                finished.remove(&oldest);
+            }
+        }
+        finished.insert(run_id.to_string(), turn);
+    }
+
+    /// The completed turn of run `run_id` (the user's own words), once: `None` when the
+    /// run was not the user's typed question, did not complete, or was taken already.
+    pub fn take_finished_turn(&self, run_id: &str) -> Option<FinishedTurn> {
+        self.inner.finished.remove(run_id).map(|(_, turn)| turn)
+    }
+
+    /// Tells the windows that suggestions `proposal_ids` were saved for turn `run_id` of
+    /// `conversation_id`, so the chat shows "Remembered" with Undo under it.
+    pub fn announce_saved(
+        &self,
+        learner: &Learner,
+        conversation_id: &str,
+        run_id: &str,
+        proposal_ids: &[&str],
+    ) {
+        self.notify_turns(learner, conversation_id, &[run_id], proposal_ids);
     }
 
     fn touch(&self) {

@@ -2657,6 +2657,28 @@ async fn start_attempt(
                 save_turn(&forward_app, |sink| {
                     turns.observe(sink, &forward_id, &envelope.event)
                 });
+                // Then, under automatic learning, the decisions and facts it suggested
+                // that the user's words back are saved (read from the answer just saved).
+                if let shodh_rag::harness::AgentEvent::RunFinished {
+                    run_id,
+                    status: shodh_rag::harness::RunStatus::Completed,
+                    ..
+                } = &envelope.event
+                {
+                    if forward_automation.is_none() {
+                        let app = forward_app.clone();
+                        let conversation = forward_conversation.clone();
+                        let run = run_id.clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::proposal_commands::auto_save_suggestions(
+                                &app,
+                                &conversation,
+                                &run,
+                            )
+                            .await;
+                        });
+                    }
+                }
             }
         }
         // A run still open never finishes now: its answer is saved as interrupted.

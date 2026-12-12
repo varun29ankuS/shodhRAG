@@ -87,6 +87,78 @@ pub const NOTHING_TYPED: &str = "nothing_typed";
 /// The "model" a turn the filter skipped is recorded under: no model saw it.
 pub const FILTER: &str = "filter";
 
+/// What the answering model suggested keeping (a `propose_items` decision or fact),
+/// with the turn it was suggested in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SuggestedItem {
+    /// A decision (else a fact, kept as a note).
+    pub decision: bool,
+    /// The decision or fact, in the model's one sentence.
+    pub text: String,
+    pub conversation_id: String,
+    /// The answer's run (the turn).
+    pub run_id: String,
+    /// The `propose_items` step.
+    pub step_id: String,
+    /// What the user typed in that turn.
+    pub user_words: String,
+    /// The answer read documents or web pages.
+    pub tainted: bool,
+    /// The chat's workspace, or global.
+    pub scope: Scope,
+    /// When the user asked.
+    pub at: DateTime<Utc>,
+}
+
+impl SuggestedItem {
+    /// The memory it is kept as: a `Decision` made, or a note.
+    pub fn content(&self) -> MemoryContent {
+        if self.decision {
+            let mut properties = BTreeMap::new();
+            properties.insert(
+                "decisionText".to_string(),
+                shodh_ontology::RawValue::Text(self.text.clone()),
+            );
+            properties.insert(
+                "decisionStatus".to_string(),
+                shodh_ontology::RawValue::Text("made".to_string()),
+            );
+            MemoryContent::Fact {
+                class: "Decision".to_string(),
+                subject: None,
+                properties,
+                valid_from: None,
+            }
+        } else {
+            MemoryContent::Note {
+                text: self.text.clone(),
+            }
+        }
+    }
+}
+
+/// What became of a suggested decision or fact under automatic learning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SuggestionOutcome {
+    /// Saved as a learned memory (undoable): the suggestion and the memory.
+    Saved { proposal: String, memory: String },
+    /// Filed, waiting for the user (the memory service refused to save it as learned).
+    Waiting(String),
+    /// The same memory is kept already, or was suggested and turned down recently.
+    AlreadyKept,
+    /// Left to the user's Save on the card, for this reason code.
+    Left(&'static str),
+}
+
+/// The "model" suggestions saved from an answer's cards are filed under.
+pub const SUGGESTION_MODEL: &str = "propose_items";
+/// Reason code: learning is not automatic, so suggestions wait for Save.
+pub const SUGGESTION_NOT_AUTOMATIC: &str = "not_automatic";
+/// Reason code: the user's typed words of the turn do not back the suggestion.
+pub const AUTO_SAVE_NOT_GROUNDED: &str = "auto_save_not_grounded";
+/// Reason code: the suggestion looks sensitive.
+pub const AUTO_SAVE_SENSITIVE: &str = "auto_save_sensitive";
+
 /// The learning pipeline over one memory service.
 pub struct Learner {
     pub(crate) service: Arc<MemoryService>,
@@ -537,6 +609,81 @@ impl Learner {
                 }
             }
         }
+    }
+
+    /// Saves a decision or fact the answering model suggested under its answer
+    /// (`propose_items`) as a memory learned from that turn, under automatic learning: any
+    /// sign-in can make it, since it comes from the answer itself, and it is undone like
+    /// anything learned. It is saved only when the user's own typed words of that turn back
+    /// it ([`extract::backs_suggestion`]: a document cannot type for the user) and nothing in
+    /// it is sensitive; otherwise it is left to the user's Save, with the reason kept.
+    pub async fn file_suggestion(&self, item: &SuggestedItem) -> LearnResult<SuggestionOutcome> {
+        let policy = self.policy();
+        if policy.mode != LearnMode::Auto {
+            return Ok(SuggestionOutcome::Left(SUGGESTION_NOT_AUTOMATIC));
+        }
+        let content = item.content();
+        let source = crate::user_memory::conversation_source(&item.conversation_id, &item.run_id);
+        let origin = llm_origin(&source, SUGGESTION_MODEL, 1.0, &item.step_id);
+        let text = self.service.preview(content.clone(), &origin)?;
+        let mut sensitive = sensitivity::classify_text(&item.text);
+        sensitive.sort();
+        sensitive.dedup();
+        let reason = if !sensitive.is_empty() {
+            Some(AUTO_SAVE_SENSITIVE)
+        } else if !extract::backs_suggestion(&item.user_words, &item.text, item.tainted) {
+            Some(AUTO_SAVE_NOT_GROUNDED)
+        } else {
+            None
+        };
+        if let Some(code) = reason {
+            self.log_rejections(
+                SUGGESTION_MODEL,
+                &[
+                    Rejection::with_app_detail(code, super::inbox::rejection_reason(code), "")
+                        .about(Some(&item.run_id)),
+                ],
+            );
+            return Ok(SuggestionOutcome::Left(code));
+        }
+        let class = if item.decision { "Decision" } else { "Note" };
+        let new = NewProposal {
+            origin: ProposalOrigin::Turn,
+            fingerprint: remember_fingerprint(&item.scope, class, &text),
+            scope: item.scope.clone(),
+            conversation_id: Some(item.conversation_id.clone()),
+            turn_id: Some(item.run_id.clone()),
+            action: ProposalAction::Remember {
+                content,
+                text,
+                decision: Decision::Add,
+                decided_by: DecidedBy::Rule,
+                target_text: None,
+                evidence: item.user_words.clone(),
+                model: SUGGESTION_MODEL.to_string(),
+                at: item.at,
+                source,
+                by_user: false,
+            },
+            confidence: 1.0,
+            sensitive,
+        };
+        let Some(proposal) = self.inbox.insert(new, &policy.caps, self.now())? else {
+            return Ok(SuggestionOutcome::AlreadyKept);
+        };
+        if !self.apply_automatically(&proposal).await? {
+            // Refused by the memory service: it waits for the user like any suggestion.
+            return Ok(SuggestionOutcome::Waiting(proposal.id));
+        }
+        let view: ProposalView = self.inbox.get(&proposal.id)?.into();
+        let memory = view.outcome.as_ref().and_then(|o| o.memory_id.clone());
+        Ok(match memory {
+            Some(memory) => SuggestionOutcome::Saved {
+                proposal: proposal.id,
+                memory,
+            },
+            None => SuggestionOutcome::AlreadyKept,
+        })
     }
 
     /// Stores a suggestion and applies it automatically when eligible.

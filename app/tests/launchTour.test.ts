@@ -76,7 +76,7 @@ test('the Background part of Settings and the code map details have their scenes
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"task-sheet",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-memory-add",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"task-sheet",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);

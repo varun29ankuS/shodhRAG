@@ -324,6 +324,7 @@ impl Learner {
                         key: format!("E{}", i + 1),
                         text: episode.text.clone(),
                         context: None,
+                        before: None,
                         source: episode
                             .statement
                             .provenance
@@ -491,6 +492,7 @@ impl Learner {
                 key: "P1".to_string(),
                 text: source_text.clone(),
                 context: None,
+                before: None,
                 source: crate::user_memory::conversation_source(
                     &sequence.latest.0,
                     &sequence.latest.1,

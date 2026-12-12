@@ -79,6 +79,13 @@ pub enum CallBudget {
 pub const TRUNCATED: &str = "truncated";
 /// Reason code of a judgement that is not a decision on a memory shown.
 pub const INVALID_JUDGEMENT: &str = "invalid_judgement";
+/// Reason code of turns not sent to the model: nothing in them is about the user, a
+/// decision, or an agreement to what the answer before proposed.
+pub const NOT_ABOUT_USER: &str = "not_about_user";
+/// Reason code of turns with no words the user typed.
+pub const NOTHING_TYPED: &str = "nothing_typed";
+/// The "model" a turn the filter skipped is recorded under: no model saw it.
+pub const FILTER: &str = "filter";
 
 /// The learning pipeline over one memory service.
 pub struct Learner {
@@ -223,7 +230,9 @@ impl Learner {
                 continue;
             }
             wrote = true;
-            if !extract::worth_learning(&source.text) {
+            // About the user, or agreeing to what the answer before proposed.
+            let agrees = source.before.is_some() && extract::ratifies(&source.text);
+            if !extract::worth_learning(&source.text) && !agrees {
                 continue;
             }
             let len = source.text.chars().count();
@@ -235,14 +244,18 @@ impl Learner {
         }
         sources.reverse();
         if sources.is_empty() {
-            report.skipped = Some(
-                if wrote {
-                    "nothing the user said was about themselves"
-                } else {
-                    "nothing the user wrote"
-                }
-                .to_string(),
+            let (code, why) = if wrote {
+                (NOT_ABOUT_USER, "nothing the user said was about themselves")
+            } else {
+                (NOTHING_TYPED, "nothing the user wrote")
+            };
+            // Kept with today's reasons (Settings → Memory), without the user's words.
+            let newest = turns.last().map(|t| t.turn_id.as_str());
+            self.log_rejections(
+                FILTER,
+                &[Rejection::with_app_detail(code, why, "").about(newest)],
             );
+            report.skipped = Some(why.to_string());
             return Ok(report);
         }
         let ontology = self.service.store().ontology();

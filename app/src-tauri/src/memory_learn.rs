@@ -89,6 +89,7 @@ fn legacy_turns(json: &str) -> Result<Vec<TurnInput>, serde_json::Error> {
             turn_id: m.id,
             user_text: m.experience.content.trim().to_string(),
             assistant_context: None,
+            previous_answer: None,
             at: m.created_at,
             scope: learned_scope(None),
         })
@@ -138,8 +139,9 @@ pub const KILL_SWITCH_VAR: &str = "SHODH_MEMORY_LEARNING";
 pub const DEBOUNCE: Duration = Duration::from_secs(20);
 /// Turns learned from in one extraction.
 pub const MAX_BATCH_TURNS: usize = 4;
-/// Answer text kept per run as context.
-const MAX_ANSWER_CONTEXT: usize = 4_000;
+/// Answer text kept per run: its start is the turn's context, its end what the next turn may
+/// agree to (a proposal closes an answer), each cut to the extractor's context size.
+const MAX_ANSWER_CONTEXT: usize = 24_000;
 /// Runs awaiting completion that are tracked at once.
 const MAX_TRACKED_RUNS: usize = 64;
 /// How often the background loop checks whether to consolidate.
@@ -656,6 +658,8 @@ struct PendingRun {
     /// Text blocks that are the model's working notes before its tool calls, not answer.
     interim: HashSet<String>,
     answer_len: usize,
+    /// The conversation's answer before this question, which it may agree to.
+    previous_answer: Option<String>,
     at: DateTime<Utc>,
 }
 
@@ -679,6 +683,9 @@ struct Inner {
     models: Arc<AppModels>,
     learner: OnceCell<Arc<Learner>>,
     runs: DashMap<String, PendingRun>,
+    /// The latest completed answer of each conversation (at most [`MAX_TRACKED_RUNS`]):
+    /// what the next question may agree to ("Yeah, do it").
+    last_answers: DashMap<String, String>,
     batches: DashMap<String, Batch>,
     generation: AtomicU64,
     last_activity_ms: AtomicI64,
@@ -708,6 +715,7 @@ impl LearnState {
                 }),
                 learner: OnceCell::new(),
                 runs: DashMap::new(),
+                last_answers: DashMap::new(),
                 batches: DashMap::new(),
                 generation: AtomicU64::new(0),
                 last_activity_ms: AtomicI64::new(Utc::now().timestamp_millis()),
@@ -789,6 +797,11 @@ impl LearnState {
                 self.inner.runs.remove(&oldest);
             }
         }
+        let previous_answer = self
+            .inner
+            .last_answers
+            .get(conversation_id)
+            .map(|a| a.value().clone());
         self.inner.runs.insert(
             run_id.to_string(),
             PendingRun {
@@ -798,6 +811,7 @@ impl LearnState {
                 answer: Vec::new(),
                 interim: HashSet::new(),
                 answer_len: 0,
+                previous_answer,
                 at: Utc::now(),
             },
         );
@@ -848,23 +862,23 @@ impl LearnState {
                 if *status != RunStatus::Completed {
                     return;
                 }
+                let answer = run
+                    .answer
+                    .into_iter()
+                    .filter(|(id, _)| !run.interim.contains(id))
+                    .map(|(_, text)| text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let answer = Some(answer).filter(|a| !a.trim().is_empty());
+                if let Some(answer) = &answer {
+                    self.keep_last_answer(&run.conversation_id, answer);
+                }
                 self.enqueue(TurnInput {
                     conversation_id: run.conversation_id,
                     turn_id: run_id.clone(),
                     user_text: run.user_text,
-                    assistant_context: Some(
-                        run.answer
-                            .into_iter()
-                            .filter(|(id, _)| !run.interim.contains(id))
-                            .map(|(_, text)| text)
-                            .collect::<Vec<_>>()
-                            .join(
-                                "
-
-",
-                            ),
-                    )
-                    .filter(|a| !a.trim().is_empty()),
+                    assistant_context: answer,
+                    previous_answer: run.previous_answer,
                     at: run.at,
                     scope: learned_scope(run.workspace.as_deref()),
                 });
@@ -957,6 +971,7 @@ impl LearnState {
             turn_id: turn_id.to_string(),
             user_text: user_text.trim().to_string(),
             assistant_context: Some(context).filter(|a| !a.is_empty()),
+            previous_answer: None,
             at,
             scope: learned_scope(None),
         });
@@ -965,6 +980,19 @@ impl LearnState {
     /// Forgets a registered run whose prompt failed.
     pub fn forget_run(&self, run_id: &str) {
         self.inner.runs.remove(run_id);
+    }
+
+    /// Keeps `answer` as `conversation_id`'s latest; at most [`MAX_TRACKED_RUNS`]
+    /// conversations are kept (another one is dropped first).
+    fn keep_last_answer(&self, conversation_id: &str, answer: &str) {
+        let answers = &self.inner.last_answers;
+        if !answers.contains_key(conversation_id) && answers.len() >= MAX_TRACKED_RUNS {
+            let other = answers.iter().next().map(|a| a.key().clone());
+            if let Some(other) = other {
+                answers.remove(&other);
+            }
+        }
+        answers.insert(conversation_id.to_string(), answer.to_string());
     }
 
     fn touch(&self) {
@@ -1018,6 +1046,9 @@ impl LearnState {
         };
         match learner.learn_from_turns(&turns).await {
             Ok(report) => {
+                if let Some(skipped) = &report.skipped {
+                    tracing::info!(target: "shodh::memory", turns = turns.len(), reason = %skipped, "learning skipped a conversation's turns");
+                }
                 if !report.proposed.is_empty() {
                     tracing::info!(
                         target: "shodh::memory",

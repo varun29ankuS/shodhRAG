@@ -137,6 +137,7 @@ impl Env {
             turn_id: "r1".to_string(),
             user_text: text.to_string(),
             assistant_context: None,
+            previous_answer: None,
             at: self.f.store.now(),
             scope: Scope::Global,
         }
@@ -2634,10 +2635,56 @@ async fn learning_falls_back_when_its_model_is_unavailable() {
         turn_id: "r1".to_string(),
         user_text: "I moved to Pune last month.".to_string(),
         assistant_context: None,
+        previous_answer: None,
         at: f.store.now(),
         scope: Scope::Global,
     };
     let report = learner.learn_from_turns(&[turn]).await.unwrap();
     assert_eq!(*models.calls.lock().unwrap(), [NEMOTRON, GEMMA]);
     assert_eq!(report.proposed.len(), 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn an_agreement_to_the_answer_before_is_learned_as_the_users_decision() {
+    let e = env().await;
+    e.model.answer(json!({"memories": [
+        {"turn": "T1", "class": "Decision", "subject": null,
+         "properties": {"decisionText": "Size the architecture for 1k concurrent users", "decisionStatus": "made"},
+         "confidence": 0.9, "evidence": "Yeah do it once"}
+    ]}));
+    let turn = TurnInput {
+        previous_answer: Some(
+            "The design holds at 1k users. Shall I size the architecture for 1k concurrent users?"
+                .to_string(),
+        ),
+        ..e.turn("Yeah do it once.")
+    };
+    let report = e.learner.learn_from_turns(&[turn]).await.unwrap();
+    assert_eq!(e.model.calls(), 1);
+    assert!(
+        e.model
+            .last_prompt()
+            .contains("ASSISTANT BEFORE (context only, never a source): The design holds"),
+        "{}",
+        e.model.last_prompt()
+    );
+    assert_eq!(report.proposed.len(), 1, "{report:?}");
+
+    // The same words with no answer before agree to nothing: no call, and a reason kept
+    // without the words.
+    let report = e.learn("Yeah do it once.").await;
+    assert_eq!(e.model.calls(), 1);
+    assert_eq!(
+        report.skipped.as_deref(),
+        Some("nothing the user said was about themselves")
+    );
+    let today = e.learner.inbox().rejections_today(e.f.store.now()).unwrap();
+    let skipped = today
+        .iter()
+        .find(|r| r.code == engine::NOT_ABOUT_USER)
+        .unwrap();
+    assert_eq!(skipped.count, 1);
+    assert!(rejection_rows(&e)
+        .iter()
+        .all(|r| !r.3.contains("Yeah do it once")));
 }

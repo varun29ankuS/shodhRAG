@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'chat-memory', 'settings-memory-add']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -57,7 +57,7 @@ test('after the views, a scene: Ask with the sample conversation, the sidebar fo
   // to the next view.
   assert.match(host, /SCENES\.has\(payload\.view\) && typeof payload\.conversation === 'string'/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(true\);\s*const conversationId = payload\.conversation;\s*sessionRef\.current\.switchConversation\(conversationId\);/);
-  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit'\]\);/);
+  assert.match(host, /const SCENES = new Set\(\['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit', 'chat-memory'\]\);/);
   assert.match(host, /sidebarRef\.current\.setSidebarCollapsed\(before\.collapsed\);\s*if \(before\.conversationId\) sessionRef\.current\.switchConversation\(before\.conversationId\);/);
 });
 
@@ -147,7 +147,7 @@ test('Shodh\'s suggestions have their scenes: the cards, a card in edit, and the
   for (const scene of [...list('SUGGEST_SCENES'), 'issue-provenance']) assert.ok(list('TOUR_SCENES').includes(scene), scene);
   // Ask on the suggestion conversation, as the other conversation scenes open theirs.
   assert.match(probe, /else if SUGGEST_SCENES\.contains\(&view\) \{\s*Some\(SUGGEST_CONVERSATION_ID\)/);
-  assert.match(host, /const SCENES = new Set\(\[[^\]]*'chat-suggestions', 'chat-suggestion-edit'\]\);/);
+  assert.match(host, /const SCENES = new Set\(\[[^\]]*'chat-suggestions', 'chat-suggestion-edit', 'chat-memory'\]\);/);
   // The task is saved by Save's own code, so its card and its page are the real ones.
   assert.match(probe, /let task = save_task\(&store, &item, None\)/);
   // The page the scene opens is that task's: the same id on both sides.

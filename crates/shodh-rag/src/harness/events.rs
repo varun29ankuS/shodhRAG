@@ -555,8 +555,15 @@ pub enum AgentEvent {
     },
     /// Memories from the user's long-term memory put in front of this run's question,
     /// by id (the UI reads their words live, so a forgotten memory's never stay in a
-    /// conversation). Sent before the run starts; not sent when none were.
-    MemoriesUsed { run_id: String, ids: Vec<String> },
+    /// conversation). Sent before the run starts; not sent when none were, unless memory
+    /// was not ready (`not_ready`: it could not be read, or the search models were
+    /// missing or late), which the answer shows.
+    MemoriesUsed {
+        run_id: String,
+        ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_ready: bool,
+    },
     /// A command of a Code session started in its own process; `step_id` is
     /// its `run_command` call.
     CommandStarted {
@@ -827,9 +834,19 @@ mod tests {
                 AgentEvent::MemoriesUsed {
                     run_id: "r".into(),
                     ids: vec!["mem-1".into()],
+                    not_ready: false,
                 },
                 "memories_used",
                 vec!["runId", "ids"],
+            ),
+            (
+                AgentEvent::MemoriesUsed {
+                    run_id: "r".into(),
+                    ids: Vec::new(),
+                    not_ready: true,
+                },
+                "memories_used",
+                vec!["runId", "ids", "notReady"],
             ),
             (
                 AgentEvent::CommandStarted {

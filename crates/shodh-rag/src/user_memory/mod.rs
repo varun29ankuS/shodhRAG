@@ -579,6 +579,11 @@ impl MemoryService {
         };
         let service = Arc::clone(self);
         runtime.spawn(async move {
+            // A table written many times without an erase was never compacted: each write
+            // left a data file every search reads.
+            if let Err(e) = service.store.compact_if_fragmented().await {
+                tracing::warn!(target: "shodh::memory", error = %e, "the memory table was not compacted; the next start retries");
+            }
             match service.maintain().await {
                 Ok(done) => {
                     tracing::info!(target: "shodh::memory", legacy_erased = done.legacy_erased, suggestions_cleared = done.suggestions_cleared, approvals_renamed = done.approvals_renamed, purged = done.purged, "memory maintenance done")

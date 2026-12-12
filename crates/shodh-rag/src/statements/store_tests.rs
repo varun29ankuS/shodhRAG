@@ -3,6 +3,7 @@
 use chrono::Duration;
 use shodh_ontology::{EntityRef, PropertyChange, RawValue};
 
+use super::store::COMPACT_AFTER_VERSIONS;
 use super::testing::{files_containing, fixture, note, preference, statement, t0};
 use super::{PropertyFilter, PutIntent, PutOutcome, Scope, StatementError, StatementQuery};
 
@@ -941,4 +942,27 @@ async fn statements_forgotten_before_are_erased_by_source_or_class() {
         0
     );
     assert!(f.store.get("n3").await.is_ok());
+}
+
+#[tokio::test]
+async fn a_table_written_many_times_is_compacted_at_start_and_keeps_its_rows() {
+    let f = fixture().await;
+    for i in 0..=COMPACT_AFTER_VERSIONS {
+        f.store
+            .put(
+                note(&format!("n{i}"), &format!("Reading note {i}"), t0()),
+                Scope::Global,
+                PutIntent::Auto,
+            )
+            .await
+            .unwrap();
+    }
+    assert!(f.store.table_versions().await.unwrap().len() > COMPACT_AFTER_VERSIONS);
+    assert!(f.store.compact_if_fragmented().await.unwrap());
+    assert_eq!(f.store.table_versions().await.unwrap().len(), 1);
+    // Every row is still there, and a table with few versions is left alone.
+    for i in 0..=COMPACT_AFTER_VERSIONS {
+        assert!(f.store.get(&format!("n{i}")).await.is_ok(), "n{i}");
+    }
+    assert!(!f.store.compact_if_fragmented().await.unwrap());
 }

@@ -32,6 +32,7 @@ import { SuggestionsBadge } from '../memory/SuggestionsBadge';
 import { requestSettingsSection } from '../memory/navigation';
 import { TurnMemoryLines } from '../memory/TurnMemoryLines';
 import { UsedMemoriesChip } from '../memory/UsedMemoriesChip';
+import { MemoryNotReady } from '../memory/MemoryNotReady';
 import { linesOfRuns, runIdsOf, turnIdsOf } from '../memory/turnMemories';
 import { useTurnMemories } from '../memory/useTurnMemories';
 import { Transcript } from '../agent/Transcript';
@@ -592,6 +593,8 @@ function AssistantMessageView({
       )}
 
       {!running && <SourceChips groups={groups} activeFile={activeFile} onOpen={handleOpen} />}
+
+      {!running && transcript?.memoryNotReady && <MemoryNotReady />}
 
       {!running && transcript?.memoryIds && transcript.memoryIds.length > 0 && (
         <UsedMemoriesChip

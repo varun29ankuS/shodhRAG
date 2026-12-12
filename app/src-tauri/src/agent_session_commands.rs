@@ -57,7 +57,7 @@ use crate::conversation_commands::ConversationMode;
 use crate::conversation_turns::{SendTurn, SteerTurn, StoreSink, TurnRecorder, TurnSink};
 use crate::inbox_commands;
 use crate::llm_commands::LLMState;
-use crate::memory_commands::{recall_for_run, with_memories, MemoryState, RunMemories};
+use crate::memory_commands::{recall_for_run_checked, with_memories, MemoryState, RunMemories};
 use crate::memory_learn::{LearnState, RequestHandled, TextOrigin};
 use crate::model_picker_commands::{override_mode, ModelOverride};
 use crate::rag_commands::RagState;
@@ -3256,7 +3256,14 @@ async fn send_question(
             &entry.profile_id,
             &request_id,
         );
-        let recalled = recall_for_run(&memory, &text, scope.workspace.as_deref(), &actor).await;
+        // Held loaded from now on when memories exist (a memory saved since start).
+        {
+            let memory = memory.clone();
+            tauri::async_runtime::spawn(async move { memory.keep_ready().await });
+        }
+        let outcome =
+            recall_for_run_checked(&memory, &text, scope.workspace.as_deref(), &actor).await;
+        let recalled = outcome.memories;
         // Registered before prompting, so the run's answer is followed from its first
         // event: when it completes, the memories it used are reinforced.
         if let Some(recalled) = &recalled {
@@ -3275,7 +3282,17 @@ async fn send_question(
             // The chat shows which memories the answer was given ("Used 2 memories"), by
             // id; the run id is `request_id`. Sent before the prompt so it reaches the chat
             // before the run's own events; a prompt that fails clears it there.
-            emit_memories_used(app, &sessions.turns, session_id, request_id, &recalled.ids);
+            emit_memories_used(
+                app,
+                &sessions.turns,
+                session_id,
+                request_id,
+                &recalled.ids,
+                outcome.ready,
+            );
+        } else if !outcome.ready {
+            // Nothing went in, and memory was not ready: the answer says so.
+            emit_memories_used(app, &sessions.turns, session_id, request_id, &[], false);
         }
         recalled
     } else {
@@ -3591,12 +3608,14 @@ fn emit_memories_used(
     session_id: &str,
     run_id: &str,
     ids: &[String],
+    ready: bool,
 ) {
     let envelope = AgentEventEnvelope {
         session_id: session_id.to_string(),
         event: AgentEvent::MemoriesUsed {
             run_id: run_id.to_string(),
             ids: ids.to_vec(),
+            not_ready: !ready,
         },
     };
     if let Err(e) = app.emit(AGENT_EVENT, &envelope) {

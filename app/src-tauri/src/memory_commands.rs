@@ -103,6 +103,8 @@ struct Inner {
     /// Runs memories were put in front of, by run id, until they end
     /// ([`MemoryState::observe`]).
     runs: DashMap<String, TrackedRun>,
+    /// The search embedder is held loaded for the memories ([`MemoryState::keep_ready`]).
+    embedder_held: std::sync::atomic::AtomicBool,
 }
 
 /// A run memories were injected into, and its answer so far.
@@ -189,6 +191,7 @@ impl MemoryState {
                 }),
                 on_change: std::sync::OnceLock::new(),
                 runs: DashMap::new(),
+                embedder_held: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
@@ -202,6 +205,7 @@ impl MemoryState {
                 deps: None,
                 on_change: std::sync::OnceLock::new(),
                 runs: DashMap::new(),
+                embedder_held: std::sync::atomic::AtomicBool::new(false),
             }),
         }
     }
@@ -367,6 +371,62 @@ impl MemoryState {
         }
     }
 
+    /// Keeps the search embedder loaded while there are memories, so recall at the start of
+    /// an answer never waits for the model to load (28 to 50 s cold on a laptop GPU, far
+    /// past [`RECALL_TIMEOUT`]): once at least one memory exists, the engine holds the
+    /// embedder (it is not unloaded when idle) and it is loaded in the background now.
+    /// Called at start and before each answer; does nothing once held, and tries again
+    /// next time while the search models are not installed. Costs the model's memory
+    /// (about 300 MB) for as long as memories exist.
+    pub async fn keep_ready(&self) {
+        use std::sync::atomic::Ordering;
+        if self.inner.embedder_held.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(deps) = self.inner.deps.as_ref() else {
+            return;
+        };
+        let any = match self.service().await {
+            Ok(service) => service
+                .list(&ListRequest {
+                    limit: Some(1),
+                    ..Default::default()
+                })
+                .await
+                .map(|found| !found.is_empty()),
+            Err(e) => Err(MemoryError::InvalidInput(e)),
+        };
+        match any {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!(target: "shodh::memory", error = %e, "whether memories exist could not be read; the search model is not held");
+                return;
+            }
+        }
+        let load = {
+            let engine = deps.rag.read().await;
+            engine.hold_embedder(true);
+            engine.embedder_loader()
+        };
+        self.inner.embedder_held.store(true, Ordering::SeqCst);
+        let started = Instant::now();
+        match tokio::task::spawn_blocking(load).await {
+            Ok(true) => {
+                tracing::info!(target: "shodh::memory", ms = started.elapsed().as_millis() as u64, "the search model is held loaded for memory recall")
+            }
+            Ok(false) => {
+                // Not installed yet: let it go and try again before the next answer.
+                deps.rag.read().await.hold_embedder(false);
+                self.inner.embedder_held.store(false, Ordering::SeqCst);
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::memory", error = %e, "loading the search model for memory recall did not finish");
+                self.inner.embedder_held.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
     /// The memory service, opening it if needed. Fails (and retries on the next call)
     /// while the audit database is unavailable or the store cannot open.
     pub async fn service(&self) -> Result<Arc<MemoryService>, String> {
@@ -472,8 +532,35 @@ pub async fn recall_for_run(
     workspace: Option<&str>,
     actor: &Actor,
 ) -> Option<RunMemories> {
+    recall_for_run_checked(memory, text, workspace, actor)
+        .await
+        .memories
+}
+
+/// What [`recall_for_run_checked`] put in front of a question, and whether memory was
+/// ready: `ready` is false when the memory could not be opened, or the search models
+/// were missing, failed or not ready within [`RECALL_TIMEOUT`], so relevant memories
+/// may be missing from the answer (its rules are there all the same).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecallOutcome {
+    pub memories: Option<RunMemories>,
+    pub ready: bool,
+}
+
+/// [`recall_for_run`], saying whether memory was ready ([`RecallOutcome`]).
+pub async fn recall_for_run_checked(
+    memory: &MemoryState,
+    text: &str,
+    workspace: Option<&str>,
+    actor: &Actor,
+) -> RecallOutcome {
     let deadline = tokio::time::Instant::now() + RECALL_TIMEOUT;
-    recall_for_run_until(memory, text, workspace, actor, deadline).await
+    let started = Instant::now();
+    let outcome = recall_outcome_until(memory, text, workspace, actor, deadline).await;
+    if !outcome.ready {
+        tracing::info!(target: "shodh::memory", waited_ms = started.elapsed().as_millis() as u64, "memory was not ready for an answer");
+    }
+    outcome
 }
 
 /// [`recall_for_run`] with no deadline that a test could reach, for tests of what a run is
@@ -500,18 +587,36 @@ async fn recall_for_run_until(
     actor: &Actor,
     deadline: tokio::time::Instant,
 ) -> Option<RunMemories> {
+    recall_outcome_until(memory, text, workspace, actor, deadline)
+        .await
+        .memories
+}
+
+/// [`recall_for_run_until`], saying whether memory was ready.
+async fn recall_outcome_until(
+    memory: &MemoryState,
+    text: &str,
+    workspace: Option<&str>,
+    actor: &Actor,
+    deadline: tokio::time::Instant,
+) -> RecallOutcome {
+    let not_ready = RecallOutcome {
+        memories: None,
+        ready: false,
+    };
     let scope = Scope::for_workspace(workspace);
     let service = match tokio::time::timeout_at(deadline, memory.service()).await {
         Ok(Ok(service)) => service,
         Ok(Err(e)) => {
-            tracing::debug!(target: "shodh::memory", error = %e, "memory unavailable; nothing injected");
-            return None;
+            tracing::warn!(target: "shodh::memory", error = %e, "memory unavailable; nothing injected");
+            return not_ready;
         }
         Err(_) => {
             tracing::warn!(target: "shodh::memory", "memory unavailable in time; nothing injected");
-            return None;
+            return not_ready;
         }
     };
+    let mut ready = true;
     // The core needs no search models and never waits for the engine (its reads wait only
     // while a purge deletes old table files), so the recall deadline does not bound it: it
     // fails open on its own, and so does recall.
@@ -542,12 +647,15 @@ async fn recall_for_run_until(
             core.extend(relevant.into_iter().filter(|m| !ids.contains(&m.memory.id)));
         }
         Ok(Err(MemoryError::Statement(StatementError::EmbeddingUnavailable(_)))) => {
-            tracing::debug!(target: "shodh::memory", "search models not installed; no core facts included");
+            ready = false;
+            tracing::info!(target: "shodh::memory", "search models not installed; no core facts included");
         }
         Ok(Err(e)) => {
+            ready = false;
             tracing::warn!(target: "shodh::memory", error = %e, "core facts not checked for relevance; none included");
         }
         Err(_) => {
+            ready = false;
             tracing::warn!(target: "shodh::memory", "core facts not checked for relevance in time; none included");
         }
     }
@@ -556,19 +664,25 @@ async fn recall_for_run_until(
     let recalled = match recalled {
         Ok(Ok(recalled)) => recalled,
         Ok(Err(MemoryError::Statement(StatementError::EmbeddingUnavailable(_)))) => {
-            tracing::debug!(target: "shodh::memory", "search models not installed; no memories recalled");
+            ready = false;
+            tracing::info!(target: "shodh::memory", "search models not installed; no memories recalled");
             Vec::new()
         }
         Ok(Err(e)) => {
-            tracing::warn!(target: "shodh::memory", error = %e, "memory recall failed; only core injected");
+            ready = false;
+            tracing::warn!(target: "shodh::memory", error = %e, "memory recall failed; only the always-included memories go in");
             Vec::new()
         }
         Err(_) => {
-            tracing::warn!(target: "shodh::memory", "memory recall timed out; only core injected");
+            ready = false;
+            tracing::warn!(target: "shodh::memory", "memory recall timed out; only the always-included memories go in");
             Vec::new()
         }
     };
-    compose_run_memories(&core, core_block, recalled)
+    RecallOutcome {
+        memories: compose_run_memories(&core, core_block, recalled),
+        ready,
+    }
 }
 
 /// The run's blocks from the selected core memories (`core`, whose rendered block holds
@@ -627,6 +741,45 @@ pub fn with_memories(block: Option<&str>, message: &str) -> String {
         Some(block) => format!("{block}\n\nCurrent message:\n{message}"),
         None => message.to_string(),
     }
+}
+
+/// Longest memory typed in Settings, in characters.
+const MAX_ADDED_CHARS: usize = 2_000;
+
+/// "Add memory" in Settings → Memory: `text`, in the user's own words, kept as a note for
+/// every chat, or for `workspace`'s chats. An instruction ("Keep answers short") goes in
+/// front of every question there; a fact when a question is about it. Audited as
+/// `memory_write`. The search model is then held loaded for recall.
+#[tauri::command]
+pub async fn memory_add(
+    text: String,
+    workspace: Option<String>,
+    memory: State<'_, MemoryState>,
+) -> Result<MemoryRecord, String> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("Type what Shodh should remember.".to_string());
+    }
+    if text.chars().count() > MAX_ADDED_CHARS {
+        return Err(format!("Keep it under {MAX_ADDED_CHARS} characters."));
+    }
+    let workspace = workspace.filter(|w| !w.trim().is_empty());
+    let service = memory.service().await?;
+    let outcome = service
+        .remember(
+            MemoryContent::Note { text },
+            Scope::for_workspace(workspace.as_deref()),
+            &Origin::user_interface(APP_VERSION),
+            &Actor::ui(),
+        )
+        .await
+        .map_err(error_text)?;
+    let record = outcome
+        .memory
+        .ok_or_else(|| "It conflicts with a memory you have; edit that one instead.".to_string())?;
+    memory.changed();
+    memory.keep_ready().await;
+    Ok(record)
 }
 
 /// Memories for Settings → Memory: current ones (and history on request), optionally

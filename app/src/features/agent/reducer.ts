@@ -151,6 +151,8 @@ export interface TranscriptState {
    * memory's never stay in the conversation. Absent when none were.
    */
   memoryIds?: string[];
+  /** Memory was not ready for this answer (unreadable, or the search models missing or late). */
+  memoryNotReady?: boolean;
   sessionId: string | null;
   model: string | null;
   /**
@@ -732,7 +734,8 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
 
     case 'memories_used': {
       const memoryIds = memoryIdsOf(action.ids);
-      return memoryIds.length > 0 ? { ...state, memoryIds } : state;
+      const withIds = memoryIds.length > 0 ? { ...state, memoryIds } : state;
+      return action.notReady === true ? { ...withIds, memoryNotReady: true } : withIds;
     }
 
     case 'usage':
@@ -788,6 +791,7 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
         ...state,
         // The request failed before the model got the question: no memory went into it.
         memoryIds: undefined,
+        memoryNotReady: undefined,
         status: 'error',
         error: action.error,
         errorCode: action.code,
@@ -968,6 +972,7 @@ export function fromPersisted(value: unknown): TranscriptState | null {
     reasoning: storedReasoning,
     savedWhileChecking,
     memoryIds: storedMemoryIds,
+    memoryNotReady: storedNotReady,
     stoppedByClose: storedStopped,
     interruptedStepIds: storedInterrupted,
     continuesRunId: storedContinues,
@@ -985,6 +990,7 @@ export function fromPersisted(value: unknown): TranscriptState | null {
     interimIds: Array.isArray(state.interimIds) ? state.interimIds.filter(id => typeof id === 'string') : [],
     ...(Array.isArray(state.priorRunIds) ? { priorRunIds: state.priorRunIds.filter(id => typeof id === 'string') } : {}),
     ...(memoryIds.length > 0 ? { memoryIds } : {}),
+    ...(storedNotReady === true ? { memoryNotReady: true } : {}),
     ...(typeof storedContinues === 'string' && storedContinues.length > 0 ? { continuesRunId: storedContinues } : {}),
     checking: false,
     thinking: '',

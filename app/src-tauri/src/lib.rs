@@ -561,6 +561,12 @@ pub fn run() {
                 rag_engine.clone(),
                 &app.state::<audit_commands::AuditState>(),
             );
+            // With memories, the search model is held loaded from the start, so the first
+            // question's recall never waits for it to load.
+            {
+                let memory = memory_state.clone();
+                tauri::async_runtime::spawn(async move { memory.keep_ready().await });
+            }
             // Snippets and Result statements share the memory's statement store; images,
             // extraction reports and rejections live in shodh.db. Opens on first use.
             app.manage(research_commands::ResearchState::new(
@@ -947,6 +953,7 @@ pub fn run() {
             memory_commands::memory_export,
             memory_commands::memory_used_lookup,
             memory_commands::memory_core_list,
+            memory_commands::memory_add,
             memory_commands::memory_mark_not_relevant,
             memory_learn::memory_learn_status,
             memory_learn::memory_suggestions_list,

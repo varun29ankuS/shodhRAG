@@ -407,6 +407,9 @@ impl Transcript {
                 if !ids.is_empty() {
                     s.insert("memoryIds".into(), json!(ids));
                 }
+                if action.get("notReady") == Some(&Value::Bool(true)) {
+                    s.insert("memoryNotReady".into(), json!(true));
+                }
             }
             "usage" => {
                 s.insert(
@@ -488,6 +491,7 @@ impl Transcript {
                 let at = number(action.get("atMs"));
                 // The request failed before the model got the question: no memory went into it.
                 s.remove("memoryIds");
+                s.remove("memoryNotReady");
                 s.insert("status".into(), json!("error"));
                 s.insert("error".into(), field(action, "error"));
                 s.insert("errorCode".into(), field(action, "code"));

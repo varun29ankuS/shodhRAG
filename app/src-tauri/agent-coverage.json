@@ -108,6 +108,7 @@
     "set_memory_preferences": { "excluded": "Whether remembered facts about the user are shared with the model is the user's privacy decision." },
 
     "memory_list": { "tool": "recall" },
+    "memory_add": { "tool": "remember" },
     "memory_history": { "tool": "recall" },
     "memory_update": { "tool": "update_memory" },
     "memory_forget": { "tool": "forget" },

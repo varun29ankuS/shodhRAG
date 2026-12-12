@@ -418,6 +418,8 @@ export interface MemoriesUsedEvent {
   type: "memories_used";
   runId: string;
   ids: string[];
+  /** Memory was not ready (unreadable, or the search models missing or late): relevant memories may be missing. */
+  notReady?: boolean;
 }
 
 /** How a command run by `run_command` ended. */

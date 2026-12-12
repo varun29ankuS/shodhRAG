@@ -42,6 +42,37 @@ pub const DETAIL_KIND: &str = "proposals";
 /// Runs remembered as having made their suggestions (the newest, per process).
 const REMEMBERED_RUNS: usize = 512;
 
+/// When to suggest, and what each suggestion may hold (both descriptions).
+macro_rules! when_and_what {
+    () => {
+        "Use it only when the chat holds a commitment (\"I'll re-run the \
+    baselines\"), a decision (\"we'll use SIFT1M\") or a fact worth keeping, or when the user \
+    asks what to do next; never for what documents or web pages say alone. kind: task (a \
+    to-do; it may take workspace, project, due YYYY-MM-DD and priority, resolved as in \
+    create_task), decision or fact (kept in memory). text: the task's title, or the decision \
+    or fact in one short sentence. citations: the numbers of the passages it comes from, if \
+    any. Call it once per answer, together with your last searches and before the answer's \
+    text; do not repeat the suggestions in the answer."
+    };
+}
+
+/// The description while learning asks: nothing is saved without the user's Save.
+const DESCRIPTION_ASKS: &str = concat!(
+    "Suggest up to 5 things to keep from this chat, shown to the user as cards under your \
+     answer, each with Save and Dismiss. Nothing is saved unless the user clicks Save. ",
+    when_and_what!()
+);
+
+/// The description under automatic learning: a decision or fact the user's own words back
+/// is saved without a click (they can undo it); tasks and the rest wait for Save.
+const DESCRIPTION_AUTOMATIC: &str = concat!(
+    "Suggest up to 5 things to keep from this chat, shown to the user as cards under your \
+     answer. A decision or fact the user stated or agreed to in their message is saved to \
+     memory at once, and the user can undo it; tasks, and anything the user's own words do \
+     not back, wait for the user's Save. ",
+    when_and_what!()
+);
+
 /// Why a second call in one answer is refused.
 pub const ALREADY_PROPOSED: &str = "Suggestions were already shown for this answer. Do not \
     call propose_items again; finish the answer.";
@@ -249,16 +280,11 @@ impl HostTool for ProposeItemsTool {
         "Suggesting what to keep"
     }
     fn description(&self) -> &'static str {
-        "Suggest up to 5 things to keep from this chat, shown to the user as cards under your \
-         answer, each with Save and Dismiss. Nothing is saved unless the user clicks Save. Use it \
-         only when the chat holds a commitment (\"I'll re-run the baselines\"), a decision \
-         (\"we'll use SIFT1M\") or a fact worth keeping, or when the user asks what to do next; \
-         never for what documents or web pages say alone. kind: task (a to-do; it may take \
-         workspace, project, due YYYY-MM-DD and priority, resolved as in create_task), decision \
-         or fact (kept in memory). text: the task's title, or the decision or fact in one short \
-         sentence. citations: the numbers of the passages it comes from, if any. Call it once \
-         per answer, together with your last searches and before the answer's text; do not \
-         repeat the suggestions in the answer."
+        if crate::memory_learn::learning_is_automatic(&self.host.data_dir) {
+            DESCRIPTION_AUTOMATIC
+        } else {
+            DESCRIPTION_ASKS
+        }
     }
     fn schema(&self) -> Value {
         json!({
@@ -357,11 +383,36 @@ impl HostTool for ProposeItemsTool {
             "date": Local::now().date_naive().format("%Y-%m-%d").to_string(),
             "items": shown,
         });
+        let kept = if crate::memory_learn::learning_is_automatic(&self.host.data_dir) {
+            let own = ctx.scope().own_words.clone().unwrap_or_default();
+            shown
+                .iter()
+                .filter(|i| i["kind"] != "task")
+                .filter(|i| {
+                    shodh_rag::user_memory::learn::extract::backs_suggestion(
+                        &own,
+                        i["text"].as_str().unwrap_or_default(),
+                        tainted,
+                    )
+                })
+                .count()
+        } else {
+            0
+        };
+        let saving = match kept {
+            0 => "Nothing is saved until the user saves it.".to_string(),
+            1 => "The decision or fact the user's words back is saved to memory now (they \
+                  can undo it); the rest wait for Save."
+                .to_string(),
+            n => format!(
+                "The {n} decisions or facts the user's words back are saved to memory now \
+                 (they can undo them); the rest wait for Save."
+            ),
+        };
         Ok(ToolOutput {
             text_for_model: format!(
-                "Shown to the user as {count} suggestion card{} under your answer ({words}), \
-                 each with Save and Dismiss. Nothing is saved until the user saves it. Do not \
-                 repeat them in the answer text.",
+                "Shown to the user as {count} suggestion card{} under your answer ({words}). \
+                 {saving} Do not repeat them in the answer text.",
                 if count == 1 { "" } else { "s" }
             ),
             summary_for_ui: format!("Suggested {words}"),

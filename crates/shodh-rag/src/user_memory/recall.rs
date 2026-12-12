@@ -25,7 +25,7 @@
 //! wins. The constants follow shodh-memory (`ACTIVATION_BONUS_SCALE = 0.3`,
 //! `src/constants.rs`; spreading in `src/memory/graph_retrieval.rs`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -244,7 +244,163 @@ pub(super) async fn rank(
             .then_with(|| a.0.memory.id.cmp(&b.0.memory.id))
     });
     let ranked = prefer_workspace(ranked, &request.scope);
-    Ok(ranked.into_iter().take(request.limit).collect())
+    // A memory a later one on the same topic supersedes stays out, whether or not the
+    // later one was recalled too.
+    let later = keyless_current(service, &request.scope, &ranked).await?;
+    Ok(without_superseded(ranked, &later)
+        .into_iter()
+        .filter(|m| injectable(&m.memory))
+        .take(request.limit)
+        .collect())
+}
+
+/// The current memories visible from `scope` of the classes without identity among
+/// `memories` ([`TOPIC_PROPERTIES`]): what one of them may be superseded by.
+pub(super) async fn keyless_current(
+    service: &MemoryService,
+    scope: &Scope,
+    memories: &[RecalledMemory],
+) -> MemoryResult<Vec<RecalledMemory>> {
+    let classes: BTreeSet<String> = memories
+        .iter()
+        .map(|m| m.memory.class.clone())
+        .filter(|class| TOPIC_PROPERTIES.iter().any(|(c, _)| c == class))
+        .collect();
+    if classes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let store = service.store();
+    let now = store.now();
+    let stored: Vec<StoredStatement> = store
+        .query_all(&StatementQuery {
+            classes: classes.into_iter().collect(),
+            scopes: scope.visible(),
+            source_prefixes: memory_source_prefixes(),
+            ..Default::default()
+        })
+        .await?
+        .into_iter()
+        .filter(|s| s.is_current_at(now))
+        .collect();
+    Ok(service
+        .records(stored)
+        .await?
+        .into_iter()
+        .map(|memory| RecalledMemory {
+            score: 0.0,
+            relevance: 0.0,
+            activation: memory.strength,
+            association: 0.0,
+            memory,
+        })
+        .collect())
+}
+
+/// Whether `memory` may be put in front of a question: a decision only when it was made
+/// (or states no status), never one only proposed or reversed.
+pub(super) fn injectable(memory: &MemoryRecord) -> bool {
+    if memory.class != DECISION_CLASS {
+        return true;
+    }
+    memory
+        .values
+        .get("decisionStatus")
+        .is_none_or(|status| status.iter().all(|s| s.eq_ignore_ascii_case("made")))
+}
+
+/// Classes whose memories have no identity (nothing names the fact they state) and are
+/// superseded at read by a later one on the same topic ([`same_topic`]), with the
+/// property that says what each is about. Only decisions: a later decision on the same
+/// choice replaces an earlier one, while two free-text notes that share words are as
+/// often two facts (items of a list) as one fact changed, so a note is replaced only by
+/// its own edit (a new version).
+const TOPIC_PROPERTIES: [(&str, &str); 1] = [(DECISION_CLASS, "decisionText")];
+
+const DECISION_CLASS: &str = "Decision";
+
+/// Words that say nothing of a topic.
+const TOPIC_FILLER: [&str; 24] = [
+    "the", "a", "an", "and", "or", "for", "with", "to", "of", "in", "on", "at", "by", "from", "is",
+    "are", "be", "we", "our", "it", "this", "that", "will", "use",
+];
+
+/// Least share of their topic words (Jaccard) two memories of a class without identity
+/// have in common to be about the same thing: "Target 1k concurrent users" and "Target
+/// 10k concurrent users" share 3 of 5, "Use SIFT1M for the baselines" and "Use DiskANN for
+/// the index" none.
+pub const SAME_TOPIC_OVERLAP: f64 = 0.5;
+
+/// The words `memory` is about: its topic property for a class without identity.
+fn topic_words(memory: &MemoryRecord) -> Option<BTreeSet<String>> {
+    let (_, property) = TOPIC_PROPERTIES
+        .iter()
+        .find(|(class, _)| *class == memory.class)?;
+    let text = memory.values.get(*property)?.join(" ");
+    Some(
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !TOPIC_FILLER.contains(w))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Whether `a` and `b` state the same thing in a class without identity: the same class,
+/// and at least [`SAME_TOPIC_OVERLAP`] of their topic words in common.
+pub fn same_topic(a: &MemoryRecord, b: &MemoryRecord) -> bool {
+    if a.class != b.class || a.id == b.id {
+        return false;
+    }
+    let (Some(a), Some(b)) = (topic_words(a), topic_words(b)) else {
+        return false;
+    };
+    let union = a.union(&b).count();
+    union > 0 && a.intersection(&b).count() as f64 / union as f64 >= SAME_TOPIC_OVERLAP
+}
+
+/// Whether `memory` is a decision only proposed: it supersedes nothing.
+fn proposed(memory: &MemoryRecord) -> bool {
+    memory.class == DECISION_CLASS
+        && memory
+            .values
+            .get("decisionStatus")
+            .is_some_and(|status| status.iter().any(|s| s.eq_ignore_ascii_case("proposed")))
+}
+
+/// Whether `newer` is later than `older`: by when it became true, then when it was stored,
+/// then by id (so of two, exactly one wins).
+fn later(newer: &MemoryRecord, older: &MemoryRecord) -> bool {
+    (newer.valid_from, newer.created_at, &newer.id)
+        > (older.valid_from, older.created_at, &older.id)
+}
+
+/// `memories` without those superseded by a later memory on the same topic
+/// ([`same_topic`]) among them or in `also` (memories already put in front of the same
+/// question), in their order. The rule for decisions (which have no identity): the latest
+/// stated wins (a decision only proposed replaces nothing), so "Target 10k
+/// users" replaces "Target 1k users" in an answer, and a decision reversed later is not
+/// given as made.
+/// (Facts with an identity are superseded when they are stored, and by
+/// [`prefer_workspace`].)
+pub fn without_superseded(
+    memories: Vec<RecalledMemory>,
+    also: &[RecalledMemory],
+) -> Vec<RecalledMemory> {
+    let keep: Vec<bool> = memories
+        .iter()
+        .map(|m| {
+            !memories.iter().chain(also).any(|n| {
+                same_topic(&m.memory, &n.memory)
+                    && later(&n.memory, &m.memory)
+                    && !proposed(&n.memory)
+            })
+        })
+        .collect();
+    memories
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(m, k)| k.then_some(m))
+        .collect()
 }
 
 /// Drops a memory when another current memory states the same fact (shares an identity

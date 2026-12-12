@@ -89,6 +89,7 @@ fn legacy_turns(json: &str) -> Result<Vec<TurnInput>, serde_json::Error> {
             turn_id: m.id,
             user_text: m.experience.content.trim().to_string(),
             assistant_context: None,
+            previous_answer: None,
             at: m.created_at,
             scope: learned_scope(None),
         })
@@ -138,8 +139,9 @@ pub const KILL_SWITCH_VAR: &str = "SHODH_MEMORY_LEARNING";
 pub const DEBOUNCE: Duration = Duration::from_secs(20);
 /// Turns learned from in one extraction.
 pub const MAX_BATCH_TURNS: usize = 4;
-/// Answer text kept per run as context.
-const MAX_ANSWER_CONTEXT: usize = 4_000;
+/// Answer text kept per run: its start is the turn's context, its end what the next turn may
+/// agree to (a proposal closes an answer), each cut to the extractor's context size.
+const MAX_ANSWER_CONTEXT: usize = 24_000;
 /// Runs awaiting completion that are tracked at once.
 const MAX_TRACKED_RUNS: usize = 64;
 /// How often the background loop checks whether to consolidate.
@@ -192,6 +194,12 @@ impl PolicySource for SettingsPolicy {
             }
         }
     }
+}
+
+/// Whether learning is automatic now (the settings' mode, unless the kill switch is on):
+/// what the answer's suggested decisions and facts are saved under without a click.
+pub fn learning_is_automatic(data_dir: &Path) -> bool {
+    SettingsPolicy(data_dir.to_path_buf()).policy().mode == LearnMode::Auto
 }
 
 /// Which model learning would use, or why none.
@@ -628,6 +636,11 @@ impl ModelSource for AppModels {
             settings.policy.local_only,
         )?;
         if let Some(requested) = fallback_target(&choice) {
+            // Said before any call, so a sign-in alone never fails every turn (and never
+            // raises "Learning memories failed" for what cannot work).
+            if !crate::model_fallback::direct_reachable(&self.app, &requested)? {
+                return Err(NO_DIRECT_MODEL.to_string());
+            }
             return Ok(Arc::new(crate::model_fallback::fallback_text_model(
                 &self.app,
                 requested,
@@ -645,6 +658,11 @@ impl ModelSource for AppModels {
     }
 }
 
+/// Why learning from what the user writes cannot run: no model a direct call reaches (a
+/// subscription sign-in answers chats only). The answer's suggested decisions and facts
+/// are saved all the same (`proposal_commands::auto_save_suggestions`).
+pub const NO_DIRECT_MODEL: &str = "reading your messages needs an API-key or local model (a sign-in answers chats only); decisions Shodh suggests are still saved";
+
 /// A run whose answer is streaming.
 struct PendingRun {
     conversation_id: String,
@@ -656,7 +674,19 @@ struct PendingRun {
     /// Text blocks that are the model's working notes before its tool calls, not answer.
     interim: HashSet<String>,
     answer_len: usize,
+    /// The conversation's answer before this question, which it may agree to.
+    previous_answer: Option<String>,
     at: DateTime<Utc>,
+}
+
+/// A completed turn of the user's own words: what saving the answer's suggestions
+/// automatically checks them against ([`LearnState::take_finished_turn`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedTurn {
+    pub conversation_id: String,
+    pub workspace: Option<String>,
+    pub user_text: String,
+    pub at: DateTime<Utc>,
 }
 
 /// Completed turns of one conversation waiting for the debounce.
@@ -679,6 +709,12 @@ struct Inner {
     models: Arc<AppModels>,
     learner: OnceCell<Arc<Learner>>,
     runs: DashMap<String, PendingRun>,
+    /// The latest completed answer of each conversation (at most [`MAX_TRACKED_RUNS`]):
+    /// what the next question may agree to ("Yeah, do it").
+    last_answers: DashMap<String, String>,
+    /// Completed turns, by run, until their answer's suggestions are looked at (at most
+    /// [`MAX_TRACKED_RUNS`]).
+    finished: DashMap<String, FinishedTurn>,
     batches: DashMap<String, Batch>,
     generation: AtomicU64,
     last_activity_ms: AtomicI64,
@@ -708,6 +744,8 @@ impl LearnState {
                 }),
                 learner: OnceCell::new(),
                 runs: DashMap::new(),
+                last_answers: DashMap::new(),
+                finished: DashMap::new(),
                 batches: DashMap::new(),
                 generation: AtomicU64::new(0),
                 last_activity_ms: AtomicI64::new(Utc::now().timestamp_millis()),
@@ -789,6 +827,11 @@ impl LearnState {
                 self.inner.runs.remove(&oldest);
             }
         }
+        let previous_answer = self
+            .inner
+            .last_answers
+            .get(conversation_id)
+            .map(|a| a.value().clone());
         self.inner.runs.insert(
             run_id.to_string(),
             PendingRun {
@@ -798,6 +841,7 @@ impl LearnState {
                 answer: Vec::new(),
                 interim: HashSet::new(),
                 answer_len: 0,
+                previous_answer,
                 at: Utc::now(),
             },
         );
@@ -848,23 +892,32 @@ impl LearnState {
                 if *status != RunStatus::Completed {
                     return;
                 }
+                let answer = run
+                    .answer
+                    .into_iter()
+                    .filter(|(id, _)| !run.interim.contains(id))
+                    .map(|(_, text)| text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                let answer = Some(answer).filter(|a| !a.trim().is_empty());
+                if let Some(answer) = &answer {
+                    self.keep_last_answer(&run.conversation_id, answer);
+                }
+                self.keep_finished(
+                    run_id,
+                    FinishedTurn {
+                        conversation_id: run.conversation_id.clone(),
+                        workspace: run.workspace.clone(),
+                        user_text: run.user_text.clone(),
+                        at: run.at,
+                    },
+                );
                 self.enqueue(TurnInput {
                     conversation_id: run.conversation_id,
                     turn_id: run_id.clone(),
                     user_text: run.user_text,
-                    assistant_context: Some(
-                        run.answer
-                            .into_iter()
-                            .filter(|(id, _)| !run.interim.contains(id))
-                            .map(|(_, text)| text)
-                            .collect::<Vec<_>>()
-                            .join(
-                                "
-
-",
-                            ),
-                    )
-                    .filter(|a| !a.trim().is_empty()),
+                    assistant_context: answer,
+                    previous_answer: run.previous_answer,
                     at: run.at,
                     scope: learned_scope(run.workspace.as_deref()),
                 });
@@ -957,6 +1010,7 @@ impl LearnState {
             turn_id: turn_id.to_string(),
             user_text: user_text.trim().to_string(),
             assistant_context: Some(context).filter(|a| !a.is_empty()),
+            previous_answer: None,
             at,
             scope: learned_scope(None),
         });
@@ -965,6 +1019,52 @@ impl LearnState {
     /// Forgets a registered run whose prompt failed.
     pub fn forget_run(&self, run_id: &str) {
         self.inner.runs.remove(run_id);
+    }
+
+    /// Keeps `answer` as `conversation_id`'s latest; at most [`MAX_TRACKED_RUNS`]
+    /// conversations are kept (another one is dropped first).
+    fn keep_last_answer(&self, conversation_id: &str, answer: &str) {
+        let answers = &self.inner.last_answers;
+        if !answers.contains_key(conversation_id) && answers.len() >= MAX_TRACKED_RUNS {
+            let other = answers.iter().next().map(|a| a.key().clone());
+            if let Some(other) = other {
+                answers.remove(&other);
+            }
+        }
+        answers.insert(conversation_id.to_string(), answer.to_string());
+    }
+
+    /// Keeps the completed turn of run `run_id` until its suggestions are looked at.
+    fn keep_finished(&self, run_id: &str, turn: FinishedTurn) {
+        let finished = &self.inner.finished;
+        if finished.len() >= MAX_TRACKED_RUNS {
+            let oldest = finished
+                .iter()
+                .min_by_key(|t| t.at)
+                .map(|t| t.key().clone());
+            if let Some(oldest) = oldest {
+                finished.remove(&oldest);
+            }
+        }
+        finished.insert(run_id.to_string(), turn);
+    }
+
+    /// The completed turn of run `run_id` (the user's own words), once: `None` when the
+    /// run was not the user's typed question, did not complete, or was taken already.
+    pub fn take_finished_turn(&self, run_id: &str) -> Option<FinishedTurn> {
+        self.inner.finished.remove(run_id).map(|(_, turn)| turn)
+    }
+
+    /// Tells the windows that suggestions `proposal_ids` were saved for turn `run_id` of
+    /// `conversation_id`, so the chat shows "Remembered" with Undo under it.
+    pub fn announce_saved(
+        &self,
+        learner: &Learner,
+        conversation_id: &str,
+        run_id: &str,
+        proposal_ids: &[&str],
+    ) {
+        self.notify_turns(learner, conversation_id, &[run_id], proposal_ids);
     }
 
     fn touch(&self) {
@@ -1018,6 +1118,9 @@ impl LearnState {
         };
         match learner.learn_from_turns(&turns).await {
             Ok(report) => {
+                if let Some(skipped) = &report.skipped {
+                    tracing::info!(target: "shodh::memory", turns = turns.len(), reason = %skipped, "learning skipped a conversation's turns");
+                }
                 if !report.proposed.is_empty() {
                     tracing::info!(
                         target: "shodh::memory",

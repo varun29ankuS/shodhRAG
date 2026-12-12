@@ -925,18 +925,7 @@ impl StatementStore {
         if k == 0 || text.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let embedder = self.embedder.embedder().await?;
-        if embedder.dimension() != self.table.dimension() {
-            return Err(StatementError::DimensionMismatch {
-                expected: self.table.dimension(),
-                found: embedder.dimension(),
-            });
-        }
-        let to_embed = text.to_string();
-        let vector = tokio::task::spawn_blocking(move || embedder.embed_query(&to_embed))
-            .await
-            .map_err(|e| StatementError::Task(e.to_string()))?
-            .map_err(|e| StatementError::Embedding(format!("{e:#}")))?;
+        let vector = self.query_vector(text).await?;
         let predicate = self.predicate(query);
         let candidates = (k * 3).max(20);
         let by_vector = self
@@ -982,6 +971,50 @@ impl StatementStore {
         });
         hits.truncate(k);
         Ok(hits)
+    }
+
+    /// The query embedding of `text`, with the table's dimension.
+    async fn query_vector(&self, text: &str) -> StatementResult<Vec<f32>> {
+        let embedder = self.embedder.embedder().await?;
+        if embedder.dimension() != self.table.dimension() {
+            return Err(StatementError::DimensionMismatch {
+                expected: self.table.dimension(),
+                found: embedder.dimension(),
+            });
+        }
+        let to_embed = text.to_string();
+        tokio::task::spawn_blocking(move || embedder.embed_query(&to_embed))
+            .await
+            .map_err(|e| StatementError::Task(e.to_string()))?
+            .map_err(|e| StatementError::Embedding(format!("{e:#}")))
+    }
+
+    /// The cosine similarity of `text` to each of the statements `ids` that is not
+    /// forgotten (a forgotten or unknown id is absent), for a relevance gate over a known
+    /// set (the core memories of a question). Exact: the table has no vector index (only
+    /// the full-text one), so a nearest search prefiltered to those rows compares each.
+    pub async fn similarities(
+        &self,
+        text: &str,
+        ids: &[String],
+    ) -> StatementResult<HashMap<String, f64>> {
+        if ids.is_empty() || text.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        let vector = self.query_vector(text).await?;
+        let list = ids
+            .iter()
+            .map(|id| quote(id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let predicate = format!("forgotten_at IS NULL AND id IN ({list})");
+        Ok(self
+            .table
+            .vector_search(&vector, Some(&predicate), ids.len())
+            .await?
+            .into_iter()
+            .map(|(row, similarity)| (row.id, similarity))
+            .collect())
     }
 
     /// Every version of the fact `id` belongs to (same scope, same subject or identity key,

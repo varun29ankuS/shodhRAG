@@ -23,9 +23,10 @@ use shodh_rag::statements::{
 };
 use shodh_rag::user_memory::learn::Inbox;
 use shodh_rag::user_memory::{
-    render_core_counted, render_injection_counted, Actor, Feedback, ListRequest, MemoryContent,
-    MemoryError, MemoryRecord, MemoryService, Origin, RecallMode, RecallRequest, RecalledMemory,
-    RememberOutcome, CORE_MAX_CHARS, MAX_INJECTION_CHARS,
+    render_core_counted, render_injection_counted, without_superseded, Actor, Feedback,
+    ListRequest, MemoryContent, MemoryError, MemoryRecord, MemoryService, Origin, RecallMode,
+    RecallRequest, RecalledMemory, RememberOutcome, CORE_MAX_CHARS, CORE_MAX_ITEMS,
+    MAX_INJECTION_CHARS,
 };
 use shodh_rag::RAGEngine;
 use tauri::State;
@@ -514,24 +515,45 @@ async fn recall_for_run_until(
     // The core needs no search models and never waits for the engine (its reads wait only
     // while a purge deletes old table files), so the recall deadline does not bound it: it
     // fails open on its own, and so does recall.
-    let core = match service.core_for_run(&scope).await {
+    let mut core = match service.core_for_run(&scope).await {
         Ok(core) => core,
         Err(e) => {
             tracing::warn!(target: "shodh::memory", error = %e, "core memories not read; none injected");
             Vec::new()
         }
     };
-    let core_block = render_core_counted(&core);
-    let in_core = core_block.as_ref().map_or(0, |(_, n)| *n);
     // As many more as the core may take back, so the recalled block is not left short
     // by memories that are in the core block already.
     let request = RecallRequest::new(
         text,
         scope.clone(),
-        INJECTED_MEMORIES + in_core,
+        INJECTED_MEMORIES + CORE_MAX_ITEMS,
         RecallMode::Inspect,
     );
-    let recalled = match tokio::time::timeout_at(deadline, service.recall(&request, actor)).await {
+    // The core's facts (projects, the user's own facts) go in only when relevant to the
+    // question, and recall: both need the search models, within the deadline.
+    let (relevant, recalled) = tokio::join!(
+        tokio::time::timeout_at(deadline, service.core_when_relevant(&scope, text)),
+        tokio::time::timeout_at(deadline, service.recall(&request, actor)),
+    );
+    match relevant {
+        Ok(Ok(relevant)) => {
+            let ids: HashSet<String> = core.iter().map(|m| m.memory.id.clone()).collect();
+            core.extend(relevant.into_iter().filter(|m| !ids.contains(&m.memory.id)));
+        }
+        Ok(Err(MemoryError::Statement(StatementError::EmbeddingUnavailable(_)))) => {
+            tracing::debug!(target: "shodh::memory", "search models not installed; no core facts included");
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(target: "shodh::memory", error = %e, "core facts not checked for relevance; none included");
+        }
+        Err(_) => {
+            tracing::warn!(target: "shodh::memory", "core facts not checked for relevance in time; none included");
+        }
+    }
+    let core = without_superseded(core, &[]);
+    let core_block = render_core_counted(&core);
+    let recalled = match recalled {
         Ok(Ok(recalled)) => recalled,
         Ok(Err(MemoryError::Statement(StatementError::EmbeddingUnavailable(_)))) => {
             tracing::debug!(target: "shodh::memory", "search models not installed; no memories recalled");
@@ -562,9 +584,14 @@ fn compose_run_memories(
         .as_ref()
         .map(|(_, n)| core[..*n].iter().map(|m| m.memory.id.clone()).collect())
         .unwrap_or_default();
+    // Not those in the core block, nor those a memory there supersedes (an older decision
+    // on the same topic).
     let recalled: Vec<RecalledMemory> = recalled
         .into_iter()
         .filter(|m| !core_ids.contains(&m.memory.id))
+        .collect();
+    let recalled: Vec<RecalledMemory> = without_superseded(recalled, core)
+        .into_iter()
         .take(INJECTED_MEMORIES)
         .collect();
     let core_chars = core_block
@@ -1167,7 +1194,9 @@ mod tests {
     async fn a_workspace_chat_never_gets_another_workspaces_core() {
         let dir = tempfile::tempdir().unwrap();
         let (memory, _audit, _, _) = two_notes(dir.path()).await;
-        let mine = own_note(&memory, "This workspace cites in IEEE style", Some("a")).await;
+        // An instruction, so it is always included in the workspace's questions (a fact is
+        // included only when relevant: `the_users_facts_go_in_front_only_of_questions_about_them`).
+        let mine = own_note(&memory, "Cite in IEEE style in this workspace", Some("a")).await;
         let actor = Actor::agent("local-owner", "conv-1", "assistant", "run-1");
         let in_a = recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
             .await
@@ -1181,6 +1210,203 @@ mod tests {
                 "{other:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_users_facts_go_in_front_only_of_questions_about_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (memory, _audit, _, _) = two_notes(dir.path()).await;
+        let rule = own_note(&memory, "Keep answers short", None).await;
+        let fact = own_note(&memory, "My advisor is Doctor Rao", None).await;
+        let actor = Actor::agent("local-owner", "conv-1", "assistant", "run-1");
+        let unrelated = recall_for_run_unhurried(&memory, "Explain gradient descent", None, &actor)
+            .await
+            .unwrap();
+        assert_eq!(unrelated.core_ids, vec![rule.clone()]);
+        assert!(!unrelated.block.contains("Rao"), "{}", unrelated.block);
+        let about = recall_for_run_unhurried(&memory, "My advisor is Doctor Rao?", None, &actor)
+            .await
+            .unwrap();
+        assert_eq!(about.core_ids, vec![rule, fact]);
+        // Without the search models the fact is left out; the rule stays.
+        let other = dir.path().join("b");
+        std::fs::create_dir_all(&other).unwrap();
+        let (memory, switch) =
+            crate::agent_tools::testing::memory_state_switched(&other, None).await;
+        let rule = own_note(&memory, "Keep answers short", None).await;
+        own_note(&memory, "My advisor is Doctor Rao", None).await;
+        switch.set(crate::agent_tools::testing::Embedder::Missing);
+        let given = recall_for_run_unhurried(&memory, "My advisor is Doctor Rao?", None, &actor)
+            .await
+            .unwrap();
+        assert_eq!(given.core_ids, vec![rule]);
+    }
+
+    /// A decision stated at `at` in `workspace`'s chats (as a suggestion saved from an
+    /// answer, or the learner, keeps one).
+    async fn decision(
+        memory: &MemoryState,
+        text: &str,
+        status: &str,
+        workspace: Option<&str>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> String {
+        let mut properties = std::collections::BTreeMap::new();
+        properties.insert(
+            "decisionText".to_string(),
+            shodh_ontology::RawValue::Text(text.to_string()),
+        );
+        properties.insert(
+            "decisionStatus".to_string(),
+            shodh_ontology::RawValue::Text(status.to_string()),
+        );
+        memory
+            .service()
+            .await
+            .unwrap()
+            .remember(
+                MemoryContent::Fact {
+                    class: "Decision".to_string(),
+                    subject: None,
+                    properties,
+                    valid_from: Some(at),
+                },
+                Scope::for_workspace(workspace),
+                &learned(),
+                &Actor::ui(),
+            )
+            .await
+            .unwrap()
+            .memory
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test]
+    async fn a_workspaces_five_newest_decisions_go_in_front_of_its_questions_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = crate::agent_tools::testing::memory_state(dir.path(), None).await;
+        let start = chrono::Utc::now() - chrono::Duration::days(30);
+        let day = |n: i64| start + chrono::Duration::days(n);
+        let mut made = Vec::new();
+        for (n, text) in [
+            "Use SIFT1M for the baselines",
+            "Write the thesis in LaTeX",
+            "Benchmark on an Intel laptop",
+            "Cite with IEEE style",
+            "Publish the code under MIT",
+            "Report recall at ten",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            made.push(decision(&memory, text, "made", Some("a"), day(n as i64)).await);
+        }
+        decision(
+            &memory,
+            "Move the repository to GitLab",
+            "proposed",
+            Some("a"),
+            day(10),
+        )
+        .await;
+        decision(&memory, "Keep weekly notes", "made", None, day(11)).await;
+        let actor = Actor::agent("local-owner", "conv-1", "assistant", "run-1");
+        let given =
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .unwrap();
+        // The five newest made, newest first: not the oldest, the proposed one, or a
+        // global decision (recalled when relevant, never always included).
+        let newest: Vec<String> = made[1..].iter().rev().cloned().collect();
+        assert_eq!(given.core_ids, newest);
+        for absent in ["SIFT1M", "GitLab", "weekly notes"] {
+            assert!(!given.block.contains(absent), "{absent}: {}", given.block);
+        }
+        // Another workspace's chats and the main Ask never get them.
+        for other in [Some("b"), None] {
+            let given =
+                recall_for_run_unhurried(&memory, "Explain gradient descent", other, &actor).await;
+            assert!(
+                given.as_ref().is_none_or(|g| !g.block.contains("LaTeX")),
+                "{other:?}: {given:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_decision_on_the_same_choice_replaces_the_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = crate::agent_tools::testing::memory_state(dir.path(), None).await;
+        let start = chrono::Utc::now() - chrono::Duration::days(3);
+        let first = decision(
+            &memory,
+            "Target 1k concurrent users",
+            "made",
+            Some("a"),
+            start,
+        )
+        .await;
+        let actor = Actor::agent("local-owner", "conv-1", "assistant", "run-1");
+        let given =
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .unwrap();
+        assert_eq!(given.core_ids, vec![first.clone()]);
+        let second = decision(
+            &memory,
+            "Target 10k concurrent users",
+            "made",
+            Some("a"),
+            start + chrono::Duration::days(1),
+        )
+        .await;
+        let given =
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .unwrap();
+        assert_eq!(given.core_ids, vec![second]);
+        // Reversed later, it is no longer given as made.
+        decision(
+            &memory,
+            "Target 10k concurrent users",
+            "reversed",
+            Some("a"),
+            start + chrono::Duration::days(2),
+        )
+        .await;
+        assert!(
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .is_none()
+        );
+        // A later global decision on the same choice replaces a workspace's earlier one too.
+        let kept = decision(
+            &memory,
+            "Store vectors on NVMe disks",
+            "made",
+            Some("a"),
+            start,
+        )
+        .await;
+        let given =
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .unwrap();
+        assert_eq!(given.core_ids, vec![kept]);
+        decision(
+            &memory,
+            "Store vectors on SATA disks",
+            "made",
+            None,
+            start + chrono::Duration::days(1),
+        )
+        .await;
+        assert!(
+            recall_for_run_unhurried(&memory, "Explain gradient descent", Some("a"), &actor)
+                .await
+                .is_none_or(|g| !g.block.contains("NVMe"))
+        );
     }
 
     /// A state over `dir` with one core rule (a note the user typed) and one recallable

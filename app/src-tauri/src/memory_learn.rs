@@ -636,6 +636,11 @@ impl ModelSource for AppModels {
             settings.policy.local_only,
         )?;
         if let Some(requested) = fallback_target(&choice) {
+            // Said before any call, so a sign-in alone never fails every turn (and never
+            // raises "Learning memories failed" for what cannot work).
+            if !crate::model_fallback::direct_reachable(&self.app, &requested)? {
+                return Err(NO_DIRECT_MODEL.to_string());
+            }
             return Ok(Arc::new(crate::model_fallback::fallback_text_model(
                 &self.app,
                 requested,
@@ -652,6 +657,11 @@ impl ModelSource for AppModels {
         }))
     }
 }
+
+/// Why learning from what the user writes cannot run: no model a direct call reaches (a
+/// subscription sign-in answers chats only). The answer's suggested decisions and facts
+/// are saved all the same (`proposal_commands::auto_save_suggestions`).
+pub const NO_DIRECT_MODEL: &str = "reading your messages needs an API-key or local model (a sign-in answers chats only); decisions Shodh suggests are still saved";
 
 /// A run whose answer is streaming.
 struct PendingRun {

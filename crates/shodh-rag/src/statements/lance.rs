@@ -512,6 +512,33 @@ impl StatementTable {
             .collect())
     }
 
+    /// The rows matching `predicate` (at most `k`) by cosine distance to `vector`,
+    /// compared one by one (no vector index): exact, for a small known set of rows.
+    pub(crate) async fn exact_search(
+        &self,
+        vector: &[f32],
+        predicate: &str,
+        k: usize,
+    ) -> StatementResult<Vec<(Row, f64)>> {
+        let _files = self.files.read().await;
+        let batches: Vec<RecordBatch> = self
+            .table
+            .query()
+            .nearest_to(vector)?
+            .distance_type(DistanceType::Cosine)
+            .bypass_vector_index()
+            .only_if(predicate)
+            .limit(k)
+            .execute()
+            .await?
+            .try_collect()
+            .await?;
+        Ok(rows(&batches)?
+            .into_iter()
+            .map(|(row, distance)| (row, (1.0 - distance.unwrap_or(1.0)).clamp(-1.0, 1.0)))
+            .collect())
+    }
+
     /// Full-text (BM25) matches on the values (`terms`), prefiltered, best first.
     pub(crate) async fn text_search(
         &self,

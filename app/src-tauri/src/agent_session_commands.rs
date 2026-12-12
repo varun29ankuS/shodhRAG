@@ -249,6 +249,10 @@ struct SessionEntry {
     /// An automation's session ([`start_automation`]): nobody watches it, so its
     /// answers never count as the user's chat and its events never reach a window.
     automation: bool,
+    /// The conversation's workspace the session was started for (`agent_start`): a
+    /// question whose scope names none (as the phone's did) is answered in it, so its
+    /// sources, instructions and memories are the workspace's.
+    workspace_id: Option<String>,
 }
 
 impl SessionEntry {
@@ -2709,6 +2713,7 @@ async fn start_attempt(
             primed: AtomicBool::new(false),
             last_used_ms,
             automation: automation.is_some(),
+            workspace_id: workspace_id.clone().filter(|w| !w.trim().is_empty()),
         }),
     );
     sessions
@@ -3185,6 +3190,14 @@ async fn send_question(
     workspaces: &WorkspaceState,
     research: &ResearchState,
 ) -> CommandResult<String> {
+    // A question whose scope names no workspace is answered in the one the session was
+    // started for: a workspace chat's question never falls back to the main Ask's sources
+    // and memories because its sender left the workspace out.
+    let started_in = sessions
+        .entry(&session_id)
+        .ok()
+        .and_then(|entry| entry.workspace_id.clone());
+    let scope = with_session_workspace(scope, started_in);
     let search_all = scope.as_ref().is_some_and(|s| s.search_all);
     // A continued answer's passages keep their numbers in the run that goes on from it.
     let scope = match &continued {
@@ -3389,6 +3402,29 @@ async fn send_question(
         replay && history.as_ref().is_some_and(|h| !h.is_empty()),
     ));
     Ok(run_id)
+}
+
+/// `scope` with the session's workspace `started_in` when it names none.
+fn with_session_workspace(
+    scope: Option<SendScope>,
+    started_in: Option<String>,
+) -> Option<SendScope> {
+    let Some(workspace) = started_in else {
+        return scope;
+    };
+    let scope = scope.unwrap_or_default();
+    let named = scope
+        .workspace_id
+        .as_deref()
+        .is_some_and(|w| !w.trim().is_empty());
+    Some(if named {
+        scope
+    } else {
+        SendScope {
+            workspace_id: Some(workspace),
+            ..scope
+        }
+    })
 }
 
 /// The answer Shodh closed during that a run continues (Continue): `agent_send`'s
@@ -5853,6 +5889,30 @@ mod tests {
         // Nothing injected and nothing else private: not private.
         assert!(!private_context(None, false));
         assert!(private_context(None, true));
+    }
+
+    #[test]
+    fn a_question_without_a_workspace_is_answered_in_the_sessions() {
+        let w1 = Some("w1".to_string());
+        // The phone's question names no scope: the session's workspace is its scope.
+        let scope = with_session_workspace(None, w1.clone()).unwrap();
+        assert_eq!(scope.workspace_id.as_deref(), Some("w1"));
+        // A scope with passages but no workspace keeps its passages and gets it too.
+        let passages = SendScope {
+            passages: Some(Vec::new()),
+            ..SendScope::default()
+        };
+        let scope = with_session_workspace(Some(passages), w1.clone()).unwrap();
+        assert_eq!(scope.workspace_id.as_deref(), Some("w1"));
+        assert!(scope.passages.is_some());
+        // A workspace the question names wins; a session of the main Ask adds none.
+        let named = SendScope {
+            workspace_id: Some("w2".to_string()),
+            ..SendScope::default()
+        };
+        let scope = with_session_workspace(Some(named), w1).unwrap();
+        assert_eq!(scope.workspace_id.as_deref(), Some("w2"));
+        assert!(with_session_workspace(None, None).is_none());
     }
 
     #[test]

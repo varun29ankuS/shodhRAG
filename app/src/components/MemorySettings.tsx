@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ask, save } from '@tauri-apps/plugin-dialog';
-import { Download, History, Pencil, Pin, PinOff, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Download, History, Pencil, Pin, PinOff, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { notify } from '../lib/notify';
 import { getAppSettings, onAppSettingsChanged, setMemoryPreferences } from '../lib/appSettings';
@@ -31,6 +31,7 @@ import {
   listMemories,
   memoryHistory,
   setMemoryPinned,
+  addMemory,
   updateMemory,
 } from '../features/memory/api';
 import { OPEN_MEMORY_EDIT, peekRequestedMemoryEdit, takeRequestedMemoryEdit } from '../features/memory/navigation';
@@ -361,6 +362,9 @@ export default function MemorySettings(props: MemorySettingsProps) {
   const [prefs, setPrefs] = useState<MemoryPrefs | null>(null);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [draftMemory, setDraftMemory] = useState('');
+  const [adding, setAdding] = useState(false);
+  const addId = useId();
   // The memory whose editor "Outdated" under an answer asked for (Settings → Memory only).
   // Read, not taken, during render: the first render may run again before it shows.
   const [editId, setEditId] = useState<string | null>(() => (props.scope ? null : peekRequestedMemoryEdit()));
@@ -429,6 +433,24 @@ export default function MemorySettings(props: MemorySettingsProps) {
       notify.error('Export failed', { description: errorText(err) });
     } finally {
       setExporting(false);
+    }
+  };
+
+  // "Add memory": the user's own words, for every chat or for this workspace's.
+  const runAdd = async () => {
+    const text = draftMemory.trim();
+    if (!text) return;
+    setAdding(true);
+    try {
+      const workspace = props.scope && props.scope.startsWith('workspace:') ? props.scope.slice('workspace:'.length) : null;
+      await addMemory(text, workspace);
+      setDraftMemory('');
+      notify.success(tr('settings.memorySettings.memoryAdded'));
+      void refresh();
+    } catch (err) {
+      notify.error(tr('settings.memorySettings.memoryNotAdded'), { description: errorText(err) });
+    } finally {
+      setAdding(false);
     }
   };
 
@@ -521,6 +543,38 @@ export default function MemorySettings(props: MemorySettingsProps) {
           scope={scope}
         />
       )}
+
+      <form
+        className="flex flex-wrap items-center gap-2"
+        data-agent-item="memory-add"
+        onSubmit={e => {
+          e.preventDefault();
+          void runAdd();
+        }}
+      >
+        <label htmlFor={addId} className="sr-only">{tr('settings.memorySettings.addMemoryText')}</label>
+        <input
+          id={addId}
+          type="text"
+          value={draftMemory}
+          maxLength={2000}
+          onChange={e => setDraftMemory(e.target.value)}
+          placeholder={tr('settings.memorySettings.addMemoryPlaceholder')}
+          className={cn(
+            'flex-1 min-w-[200px] h-8 px-2.5 rounded-lg border border-shodh-border bg-shodh-surface text-small text-shodh-text placeholder:text-shodh-text-faint',
+            FOCUS_RING,
+          )}
+        />
+        <button
+          type="submit"
+          className={BUTTON}
+          disabled={adding || draftMemory.trim().length === 0}
+          title={tr('settings.memorySettings.addMemoryHint')}
+        >
+          <Plus aria-hidden="true" className="w-3.5 h-3.5" />
+          {tr('settings.memorySettings.addMemory')}
+        </button>
+      </form>
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">

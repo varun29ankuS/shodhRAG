@@ -97,6 +97,22 @@ export function asPassage(p: CarriedPassage): Passage {
 }
 
 /** Ask `question` and wait for the whole answer. The answer's session stays subscribed. */
+/**
+ * What limits the answer: the question's own passages (a photo), and its conversation's
+ * workspace, whose sources, instructions and memories it is answered with. A workspace
+ * question always names its workspace; the computer also falls back to the session's.
+ */
+function sendScope(question: Question): { scope?: { passages?: Question['passages']; workspaceId?: string } } {
+  const passages = question.passages && question.passages.length > 0 ? question.passages : null;
+  if (!passages && !question.workspaceId) return {};
+  return {
+    scope: {
+      ...(passages ? { passages } : {}),
+      ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}),
+    },
+  };
+}
+
 export async function ask(shim: Shim, subscriptions: Subscriptions, question: Question, options: AskOptions): Promise<AnswerState> {
   const newId = options.newId ?? (() => crypto.randomUUID());
   const now = options.now ?? Date.now;
@@ -152,7 +168,7 @@ export async function ask(shim: Shim, subscriptions: Subscriptions, question: Qu
       history: question.history,
       textOrigin: 'typed',
       ...(question.attached && question.attached.length > 0 ? { attachedContext: question.attached } : {}),
-      ...(question.passages && question.passages.length > 0 ? { scope: { passages: question.passages, ...(question.workspaceId ? { workspaceId: question.workspaceId } : {}) } } : {}),
+      ...sendScope(question),
       turn: {
         conversationId: question.conversationId,
         question: { id: ids.questionId, role: 'user', content: question.text, timestamp },

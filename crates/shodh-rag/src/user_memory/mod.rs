@@ -47,10 +47,14 @@ pub use guard::{
     CONVERSATION_SOURCE_PREFIX, SETTINGS_SOURCE, SLACK_MEMORY_SOURCE_PREFIX,
 };
 pub use recall::{
-    render_injection, render_injection_counted, RecallMode, RecallRequest, RecalledMemory,
-    DEFAULT_MIN_SIMILARITY, MAX_INJECTION_CHARS, MEMORY_BLOCK_TITLE,
+    render_injection, render_injection_counted, same_topic, without_superseded, RecallMode,
+    RecallRequest, RecalledMemory, DEFAULT_MIN_SIMILARITY, MAX_INJECTION_CHARS, MEMORY_BLOCK_TITLE,
+    SAME_TOPIC_OVERLAP,
 };
-pub use standing::{render_core_counted, CORE_BLOCK_TITLE, CORE_MAX_CHARS, CORE_MAX_ITEMS};
+pub use standing::{
+    is_instruction, render_core_counted, CORE_BLOCK_TITLE, CORE_DECISIONS, CORE_MAX_CHARS,
+    CORE_MAX_ITEMS,
+};
 pub use usage::DEFAULT_USE_CUTOFF;
 
 /// Most memories one "Not relevant" weakens links to (the others of the same answer).
@@ -575,6 +579,11 @@ impl MemoryService {
         };
         let service = Arc::clone(self);
         runtime.spawn(async move {
+            // A table written many times without an erase was never compacted: each write
+            // left a data file every search reads.
+            if let Err(e) = service.store.compact_if_fragmented().await {
+                tracing::warn!(target: "shodh::memory", error = %e, "the memory table was not compacted; the next start retries");
+            }
             match service.maintain().await {
                 Ok(done) => {
                     tracing::info!(target: "shodh::memory", legacy_erased = done.legacy_erased, suggestions_cleared = done.suggestions_cleared, approvals_renamed = done.approvals_renamed, purged = done.purged, "memory maintenance done")
@@ -834,11 +843,22 @@ impl MemoryService {
         Ok(())
     }
 
-    /// The core memories of `scope` ([`standing`]): put in front of every question of the
-    /// scope, whatever it asks, best first, at most [`CORE_MAX_ITEMS`]. Read-only: being
-    /// selected is not use.
+    /// The core memories always included in the questions of `scope` ([`standing`]): the
+    /// user's rules, then the workspace's newest decisions, at most [`CORE_MAX_ITEMS`].
+    /// Read-only: being selected is not use.
     pub async fn core_for_run(&self, scope: &Scope) -> MemoryResult<Vec<RecalledMemory>> {
         standing::select(self, scope).await
+    }
+
+    /// The core memories of `scope` included only when relevant to `question`
+    /// ([`standing`]: projects and facts in the user's own words), most similar first.
+    /// Read-only. Fails without the search models.
+    pub async fn core_when_relevant(
+        &self,
+        scope: &Scope,
+        question: &str,
+    ) -> MemoryResult<Vec<RecalledMemory>> {
+        standing::relevant(self, scope, question).await
     }
 
     /// Records that memories `ids`, put in front of the question of run `run_id`
@@ -1407,7 +1427,10 @@ impl MemoryService {
         Ok(states)
     }
 
-    async fn records(&self, stored: Vec<StoredStatement>) -> MemoryResult<Vec<MemoryRecord>> {
+    pub(crate) async fn records(
+        &self,
+        stored: Vec<StoredStatement>,
+    ) -> MemoryResult<Vec<MemoryRecord>> {
         let states = self.states_of(&stored).await?;
         Ok(stored
             .iter()

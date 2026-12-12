@@ -2,6 +2,7 @@
 //! first use and dropped again after an idle period, so a session that never needs them
 //! does not keep hundreds of megabytes resident.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,8 @@ pub struct LazyModel<T> {
     name: &'static str,
     state: Mutex<State<T>>,
     keep_loaded: Option<fn(&T) -> bool>,
+    /// Held loaded by the app ([`LazyModel::hold`]): not dropped when idle.
+    held: AtomicBool,
 }
 
 impl<T> std::fmt::Debug for LazyModel<T> {
@@ -63,7 +66,19 @@ impl<T> LazyModel<T> {
                 last_used: Instant::now(),
             }),
             keep_loaded: None,
+            held: AtomicBool::new(false),
         }
+    }
+
+    /// Holds the model loaded (`true`: it is not dropped when idle, as while the user's
+    /// memories need it for every question) or lets it go again.
+    pub fn hold(&self, held: bool) {
+        self.held.store(held, Ordering::SeqCst);
+    }
+
+    /// Whether the app holds the model loaded.
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
     }
 
     /// A loaded model for which `keep` holds is not dropped when idle.
@@ -144,7 +159,7 @@ impl<T> LazyModel<T> {
         let kept = match (&state.model, self.keep_loaded) {
             (Some(model), Some(keep)) => keep(model),
             _ => false,
-        };
+        } || self.is_held();
         if kept {
             return false;
         }
@@ -186,6 +201,19 @@ impl<T: Send + Sync> IdleUnload for LazyModel<T> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_held_model_is_not_dropped_when_idle_until_it_is_let_go() {
+        let model = LazyModel::<String>::new("test");
+        model.set_loader(|| Ok("embedder".to_string()));
+        assert!(model.get().is_some());
+        model.hold(true);
+        assert!(!model.unload_if_idle(Duration::ZERO));
+        assert!(model.is_loaded());
+        model.hold(false);
+        assert!(model.unload_if_idle(Duration::ZERO));
+        assert!(!model.is_loaded());
+    }
 
     #[test]
     fn a_model_kept_loaded_is_not_dropped_when_idle() {

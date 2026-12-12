@@ -38,6 +38,11 @@ export async function updateMemory(id: string, content: MemoryContent): Promise<
   return parseMemory(memory);
 }
 
+/** "Add memory" in Settings: `text` in the user's own words, for every chat or for `workspace`'s. */
+export async function addMemory(text: string, workspace: string | null): Promise<MemoryRecord | null> {
+  return parseMemory(await invoke<unknown>('memory_add', { text, workspace }));
+}
+
 export async function setMemoryPinned(id: string, pinned: boolean): Promise<MemoryRecord | null> {
   return parseMemory(await invoke<unknown>('memory_set_pinned', { id, pinned }));
 }

@@ -455,7 +455,10 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// last answer's cards: a task saved, a decision, and a fact from a document;
 /// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
-/// and names the passage it cited ([`write_sample_suggestions`]).
+/// and names the passage it cited ([`write_sample_suggestions`]). `chat-memory` is an
+/// answer that was given the user's memories ("Used 2 memories") while relevant ones could
+/// not be checked in time ("Memory not ready", [`MEMORY_CONVERSATION_ID`]);
+/// `settings-memory-add` is Settings → Memory at its "Add memory" row.
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -484,6 +487,8 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "chat-memory",
+    "settings-memory-add",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -517,9 +522,13 @@ const SAMPLE_SUGGESTION: (&str, &str, &str, u32) =
 /// The `issue-provenance` scene's task: [`SAMPLE_SUGGESTION`] saved
 /// (`proposal_commands::proposal_task_id`; `features/launch/LaunchProbeHost.tsx` opens it).
 pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
+/// The `chat-memory` scene's conversation: an answer given memories while memory was not
+/// ready for the rest.
+pub const MEMORY_CONVERSATION_ID: &str = "launch-probe-memory";
 /// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
+    "settings-memory-add",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
@@ -814,6 +823,8 @@ fn scene_conversation<'a>(
         Some(BUILD_CONVERSATION_ID)
     } else if SUGGEST_SCENES.contains(&view) {
         Some(SUGGEST_CONVERSATION_ID)
+    } else if view == "chat-memory" {
+        Some(MEMORY_CONVERSATION_ID)
     } else if run_state.is_null() {
         Some(SAMPLE_CONVERSATION_ID)
     } else {
@@ -1715,7 +1726,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 72, "9 views and 27 scenes, in 2 themes");
+        assert_eq!(count, 76, "9 views and 29 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }
@@ -1791,6 +1802,18 @@ mod tests {
             .messages
             .first()
             .is_some_and(|m| m.role == "user" && m.content.starts_with("Build me")));
+        // The chat-memory scene's: an answer given two memories while memory was not ready.
+        let memory = samples
+            .iter()
+            .find(|s| s.id == MEMORY_CONVERSATION_ID)
+            .expect("the memory answer");
+        let transcript = memory
+            .messages
+            .last()
+            .and_then(|m| m.transcript.as_ref())
+            .expect("its transcript");
+        assert_eq!(transcript["memoryIds"].as_array().map(Vec::len), Some(2));
+        assert_eq!(transcript["memoryNotReady"], serde_json::json!(true));
         // Every conversation and message is its own.
         let mut ids: Vec<&str> = samples.iter().map(|s| s.id.as_str()).collect();
         let mut message_ids: Vec<&str> = samples

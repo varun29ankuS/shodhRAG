@@ -370,6 +370,13 @@ impl StatementTable {
         Ok(())
     }
 
+    /// How many versions of the table are on disk: one per write since the last purge,
+    /// each with its own small data file until a compaction merges them.
+    pub(crate) async fn version_count(&self) -> StatementResult<usize> {
+        let _files = self.files.read().await;
+        Ok(self.table.list_versions().await?.len())
+    }
+
     /// Numbers of the table versions on disk, oldest first.
     #[cfg(test)]
     pub(crate) async fn versions(&self) -> StatementResult<Vec<u64>> {

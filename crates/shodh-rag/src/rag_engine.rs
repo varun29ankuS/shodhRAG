@@ -5154,6 +5154,21 @@ impl RAGEngine {
 
     /// A shared handle to the embedding model, for callers that embed outside the
     /// engine lock (inference is blocking; run it on a blocking thread).
+    /// Holds the search embedder loaded (`true`) while the user's memories need it for
+    /// every question, or lets the idle unload take it again (`false`). It costs the
+    /// model's memory (about 300 MB for multilingual-e5-base fp16) for as long as it is
+    /// held.
+    pub fn hold_embedder(&self, hold: bool) {
+        self.embedder.hold(hold);
+    }
+
+    /// Loads the search embedder when it is installed and not loaded (blocking: call from
+    /// a blocking thread). Returns whether it is loaded.
+    pub fn embedder_loader(&self) -> impl FnOnce() -> bool + Send + 'static {
+        let embedder = self.embedder.clone();
+        move || embedder.get().is_some()
+    }
+
     pub fn shared_embeddings(&self) -> Option<Arc<dyn EmbeddingModel>> {
         self.embeddings.clone()
     }

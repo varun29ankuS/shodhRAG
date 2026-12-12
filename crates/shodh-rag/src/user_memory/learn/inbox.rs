@@ -136,6 +136,10 @@ pub fn rejection_reason(code: &str) -> &'static str {
         "invalid_judgement" => "an unreadable decision about similar memories",
         "invalid_revision" => "an unreadable revision of a memory",
         "steps_mismatch" => "steps that do not follow what you did",
+        "not_about_user" => "a message not about you, a decision or an agreement",
+        "nothing_typed" => "no words you typed",
+        "auto_save_not_grounded" => "a suggestion your own words did not back",
+        "auto_save_sensitive" => "a suggestion that looked sensitive",
         "missing_provenance" | "invalid_provenance" | "invalid_id" | "incompatible_version" => {
             "an internal check failed"
         }

@@ -353,5 +353,52 @@
         }
       }
     ]
+  },
+  {
+    "id": "launch-probe-memory",
+    "messages": [
+      {
+        "id": "launch-probe-memory-q1",
+        "role": "user",
+        "content": "What scale are we designing the index for?",
+        "timestamp": "2026-11-26T10:00:00.000Z"
+      },
+      {
+        "id": "launch-probe-memory-a1",
+        "role": "assistant",
+        "content": "You decided to size the index for 1,000 concurrent users, so the plan keeps one node and a warm cache. Your rule to keep answers short applies.",
+        "timestamp": "2026-11-26T10:00:05.000Z",
+        "transcript": {
+          "runId": "run-memory-1",
+          "sessionId": "probe-session",
+          "model": "openrouter/probe-model",
+          "warning": null,
+          "status": "completed",
+          "startedAtMs": 1764151200000,
+          "durationMs": 5000,
+          "error": null,
+          "errorCode": null,
+          "blocks": [
+            {
+              "kind": "text",
+              "id": "m1",
+              "text": "You decided to size the index for 1,000 concurrent users, so the plan keeps one node and a warm cache. Your rule to keep answers short applies."
+            }
+          ],
+          "steps": {},
+          "plan": null,
+          "usage": null,
+          "passages": [],
+          "groundings": [],
+          "interimIds": [],
+          "agentMode": "ask",
+          "memoryIds": [
+            "mem-tour-rule",
+            "mem-tour-decision"
+          ],
+          "memoryNotReady": true
+        }
+      }
+    ]
   }
 ]

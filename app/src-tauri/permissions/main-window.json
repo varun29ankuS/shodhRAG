@@ -169,6 +169,7 @@
           "mcp_set_server",
           "mcp_set_tool",
           "mcp_test_server",
+          "memory_add",
           "memory_consolidate_now",
           "memory_core_list",
           "memory_export",

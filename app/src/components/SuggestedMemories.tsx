@@ -196,7 +196,8 @@ function LearningControls({ prefs, saving, onChange, status, onStopped }: Learni
               id={modelId}
               type="text"
               value={model}
-              placeholder={status?.model ?? 'The model you chose in Models'}
+              placeholder="Same as answers"
+              title={status?.model ? `Now: ${status.model}` : undefined}
               onChange={e => setModel(e.target.value)}
               onBlur={() => {
                 const next = model.trim() || null;

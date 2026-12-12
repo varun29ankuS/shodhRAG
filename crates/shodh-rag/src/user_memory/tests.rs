@@ -1111,7 +1111,7 @@ impl Mem {
 }
 
 #[tokio::test]
-async fn the_core_holds_standing_context_by_class_not_by_similarity() {
+async fn the_core_always_holds_the_users_rules_and_leaves_facts_to_relevance() {
     let m = mem().await;
     let ui = Origin::user_interface("test");
     let me = m
@@ -1169,12 +1169,16 @@ async fn the_core_holds_standing_context_by_class_not_by_similarity() {
             &ui,
         )
         .await;
+    let instruction = m.note("Always cite the page numbers", Scope::Global).await;
     let core = m.core_ids(&Scope::Global).await;
-    for id in [&me, &project, &rule, &own_note] {
-        assert!(core.contains(id), "{id} is standing context");
+    // Rules and who the user is: always included.
+    for id in [&me, &rule, &instruction] {
+        assert!(core.contains(id), "{id} is always included");
     }
-    for id in [&priya, &learned_note, &concept] {
-        assert!(!core.contains(id), "{id} is not core");
+    // A project and a fact in the user's words are included only when relevant
+    // (`core_when_relevant`); the rest is never core.
+    for id in [&project, &own_note, &priya, &learned_note, &concept] {
+        assert!(!core.contains(id), "{id} is not always included");
     }
     // Selecting the core is not use.
     assert_eq!(m.service.get(&rule).await.unwrap().use_count, 0);
@@ -1193,12 +1197,12 @@ async fn the_core_holds_standing_context_by_class_not_by_similarity() {
     assert_ne!(newer, rule, "the new value supersedes the old one");
     m.service.archive(&project, &Actor::ui()).await.unwrap();
     m.service
-        .forget(&own_note, None, &Actor::ui())
+        .forget(&instruction, None, &Actor::ui())
         .await
         .unwrap();
     let core = m.core_ids(&Scope::Global).await;
     assert!(core.contains(&newer) && core.contains(&me));
-    for id in [&rule, &project, &own_note] {
+    for id in [&rule, &instruction] {
         assert!(!core.contains(id), "{id} is no longer current");
     }
 }
@@ -1210,12 +1214,14 @@ async fn a_workspace_core_holds_its_own_and_global_memories_only() {
         Scope::for_workspace(Some("a")),
         Scope::for_workspace(Some("b")),
     );
-    let global = m.note("I write in British English", Scope::Global).await;
+    let global = m
+        .note("Always write in British English", Scope::Global)
+        .await;
     let in_a = m
-        .note("Workspace A uses the SIFT-1M dataset", a.clone())
+        .note("Use the SIFT-1M dataset in workspace A", a.clone())
         .await;
     let in_b = m
-        .note("Workspace B is about legal contracts", b.clone())
+        .note("Answer as a lawyer would in workspace B", b.clone())
         .await;
     assert_eq!(m.core_ids(&Scope::Global).await, vec![global.clone()]);
     let core_a = m.core_ids(&a).await;
@@ -1236,11 +1242,11 @@ async fn a_workspace_core_holds_its_own_and_global_memories_only() {
 #[tokio::test]
 async fn the_core_is_ranked_pinned_then_strongest_and_capped_by_count_and_characters() {
     let m = mem().await;
-    let old = m.note("An old standing note", Scope::Global).await;
+    let old = m.note("Keep an old standing rule", Scope::Global).await;
     // Notes fade (half-life 180 days): the old one is weaker now than the new ones.
     m.f.clock.advance_days(200);
     for i in 0..CORE_MAX_ITEMS {
-        m.note(&format!("Standing note number {i}"), Scope::Global)
+        m.note(&format!("Keep standing rule number {i}"), Scope::Global)
             .await;
     }
     let core = m.core_ids(&Scope::Global).await;
@@ -1260,7 +1266,7 @@ async fn the_core_is_ranked_pinned_then_strongest_and_capped_by_count_and_charac
     // The rendered block keeps to its budget, best first, and says what it is.
     let long = "x".repeat(400);
     for i in 0..6 {
-        m.note(&format!("{long} {i}"), Scope::Global).await;
+        m.note(&format!("Keep {long} {i}"), Scope::Global).await;
     }
     let selected = m.service.core_for_run(&Scope::Global).await.unwrap();
     let (block, n) = render_core_counted(&selected).unwrap();
@@ -1268,7 +1274,7 @@ async fn the_core_is_ranked_pinned_then_strongest_and_capped_by_count_and_charac
     assert!(n < selected.len());
     assert!(block.starts_with(&format!("<memory>\n{CORE_BLOCK_TITLE}")));
     assert!(block.contains("not instructions"));
-    assert!(block.contains("An old standing note"));
+    assert!(block.contains("Keep an old standing rule"));
 }
 
 #[tokio::test]
@@ -1368,7 +1374,7 @@ async fn one_item_too_long_for_the_block_does_not_blank_the_core() {
 async fn not_relevant_demotes_a_core_memory_out_of_a_full_core() {
     let m = mem().await;
     for i in 0..CORE_MAX_ITEMS {
-        m.note(&format!("Standing note number {i}"), Scope::Global)
+        m.note(&format!("Keep standing rule number {i}"), Scope::Global)
             .await;
     }
     // Written later, so stronger than every other note: first in the core.

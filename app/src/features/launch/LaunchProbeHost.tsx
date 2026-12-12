@@ -66,7 +66,7 @@ import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit', 'chat-memory']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
@@ -384,6 +384,10 @@ export function LaunchProbeHost(): null {
             all[all.length - 1]?.scrollIntoView({ block: 'center' });
           });
         }
+        // The answer's memory line ("Used 2 memories", "Memory not ready"), brought into view.
+        if (payload.view === 'chat-memory') {
+          void whenShownRef.current('[data-memory-state="not-ready"]', line => line.scrollIntoView({ block: 'center' }));
+        }
         // The earlier answer's task card in its edit row, as a click on its Edit opens it.
         if (payload.view === 'chat-suggestion-edit') {
           void whenShownRef.current(`${PROPOSAL_CARDS} [data-proposal-edit]:not([disabled])`, edit => {
@@ -432,6 +436,21 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-memory-add') {
+        // Settings → Memory at its "Add memory" row, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('memory');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current('[data-agent-item="memory-add"]', row => row.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
         reviewRef.current?.close();

@@ -232,6 +232,16 @@ pub(crate) fn refresh_availability(app: &AppHandle, ids: Vec<String>) {
 
 // ── Direct calls (Slack, Telegram, learning, extraction) ───────────
 
+/// Whether a direct call to `requested` (learning, Slack, Telegram) can reach any model
+/// now, the requested one or a fallback, from what is known (nothing is fetched). A
+/// subscription sign-in serves only the agent: on its own it reaches no direct call.
+pub(crate) fn direct_reachable(app: &AppHandle, requested: &ModelRef) -> Result<bool, String> {
+    let source = PlanSource::read(app)?;
+    let plan = source.plan_as_known(app, requested, CallNeeds::direct(""));
+    let reachable = plan.candidates().any(|c| c.reachable);
+    Ok(reachable)
+}
+
 /// Plans each call from the settings of the moment.
 struct AppPlanner {
     app: AppHandle,

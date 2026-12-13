@@ -1746,10 +1746,15 @@ const CODE_INTEL_NOTE: &str = "\n\nCommand output: unless the user turned it off
      output. A result without such a note is the whole output. You may search output as you \
      like (read_command_output with search, or grep -n). code_tokens_saved reports the tokens \
      saved; code_skills lists Shodh's building skills (plan before building, test first, debug \
-     systematically, design polish for UI work, verify before done, fresh-eyes review). Load \
-     one a task calls for with \
-     load_skill and follow it; follow none the user turned off. Only the user turns compression \
-     or a skill on or off.";
+     systematically, design polish for UI work, verify before done, fresh-eyes review).";
+
+/// What a Code session that has `load_skill` (at least one skill is on) is
+/// told about loading one.
+const CODE_SKILL_LOAD_NOTE: &str = " Load one a task calls for with load_skill and follow it; \
+     follow none the user turned off.";
+
+/// Who changes compression and skills, after [`CODE_INTEL_NOTE`].
+const CODE_INTEL_OWNER_NOTE: &str = " Only the user turns compression or a skill on or off.";
 
 /// What a Code session in a mode that only reads is told about GitHub.
 const GITHUB_CODE_READ_NOTE: &str = "\n\nGitHub: commands do not run in this mode. github_status, github_read_issue and github_read_pr read; nothing is fetched, pushed, opened, commented on or merged in this mode. Never try to reach GitHub another way.";
@@ -2046,6 +2051,15 @@ fn code_session_prompt(
         prompt.push_str(CODE_MAP_NOTE);
     }
     prompt.push_str(CODE_INTEL_NOTE);
+    // load_skill is registered only while a skill is on: with none, the
+    // prompt must not name a tool the session does not have.
+    if tool_names
+        .iter()
+        .any(|n| n.as_str() == shodh_rag::harness::skills::LOAD_SKILL)
+    {
+        prompt.push_str(CODE_SKILL_LOAD_NOTE);
+    }
+    prompt.push_str(CODE_INTEL_OWNER_NOTE);
     if !others.is_empty() {
         prompt.push_str(&extra_tools_note(&others));
     }
@@ -4583,9 +4597,10 @@ mod tests {
     /// device, which Code mode's guard blocks, so a named tool that is not
     /// loaded at the start can never be called (the code map once was). Built
     /// from the session's real tools (its own, then the bundled skills) and
-    /// real prompt, sandboxed or not; a tool name is any name a Shodh tool has
-    /// anywhere (the full registry, every Code and Creator tool,
-    /// `run_command`).
+    /// real prompt, sandboxed or not, with the skills on or all off (then no
+    /// load_skill, so the prompt must not name it); a tool name is any name a
+    /// Shodh tool has anywhere (the full registry, every Code and Creator
+    /// tool, `run_command`).
     #[tokio::test]
     async fn every_tool_a_code_session_prompt_names_is_offered_at_the_start() {
         use shodh_rag::harness::code_mode::code_host_definitions;
@@ -4605,7 +4620,7 @@ mod tests {
                 .any(|tool| tool.name() == shodh_rag::harness::skills::LOAD_SKILL),
             "the bundled skills are on by default"
         );
-        let session_tools = |creates: bool| {
+        let session_tools = |creates: bool, skills_on: bool| {
             let effects: Arc<dyn crate::agent_tools::HostEffects> = t.effects.clone();
             let own = code_session_tools(
                 CodeSessionParts {
@@ -4624,8 +4639,10 @@ mod tests {
                 &folder,
                 creates,
             );
+            // With every skill off and none installed, load_skill is not
+            // registered (`chat_tools` adds no skill tool).
             own.into_iter()
-                .chain(skills.iter().cloned())
+                .chain(skills.iter().filter(|_| skills_on).cloned())
                 .collect::<Vec<Arc<dyn HostTool>>>()
         };
         let sessions = [
@@ -4638,13 +4655,16 @@ mod tests {
         tool_names.insert(RUN_COMMAND.to_string());
         for creates in [false, true] {
             tool_names.extend(
-                session_tools(creates)
+                session_tools(creates, true)
                     .iter()
                     .map(|tool| tool.name().to_string()),
             );
         }
-        for (mode, creates) in sessions {
-            let tools = session_tools(creates);
+        for ((mode, creates), skills_on) in sessions
+            .into_iter()
+            .flat_map(|session| [(session, true), (session, false)])
+        {
+            let tools = session_tools(creates, skills_on);
             let names: Vec<String> = tools.iter().map(|tool| tool.name().to_string()).collect();
             let profile = AgentProfile {
                 mode,
@@ -4672,9 +4692,11 @@ mod tests {
                     .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .filter(|word| tool_names.contains(*word))
                     .collect();
-                assert!(
+                assert_eq!(
                     named.contains(shodh_rag::harness::skills::LOAD_SKILL),
-                    "{mode:?}: the scan finds the tools the prompt names"
+                    skills_on,
+                    "{mode:?} (skills on: {skills_on}): the prompt names load_skill exactly \
+                     when the session has it"
                 );
                 let missing: Vec<&&str> = named
                     .iter()
@@ -4682,8 +4704,8 @@ mod tests {
                     .collect();
                 assert!(
                     missing.is_empty(),
-                    "{mode:?} (sandboxed: {sandboxed}): the prompt names {missing:?}, which \
-                     the session does not give the model"
+                    "{mode:?} (sandboxed: {sandboxed}, skills on: {skills_on}): the prompt \
+                     names {missing:?}, which the session does not give the model"
                 );
             }
         }

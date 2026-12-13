@@ -580,8 +580,10 @@ async fn ping_in_code_session(
     (offered, calls)
 }
 
-/// A Code session offers its host tools next to omp's own, the guard lets
-/// them through, and calls reach the registry.
+/// A Code session offers its host tools next to omp's own and none of omp's
+/// tools that run programs (`bash` and the rest: commands go through Shodh's
+/// `run_command`), the guard lets the host tools through, and calls reach
+/// the registry.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the omp binary at SHODH_OMP_PATH"]
 async fn code_sessions_run_their_host_tools() {
@@ -593,8 +595,12 @@ async fn code_sessions_run_their_host_tools() {
         crate::harness::protocol::ToolLoadMode::Essential,
     )
     .await;
+    let names: Vec<&str> = offered.trim_start_matches("tools ").split(',').collect();
+    assert!(names.contains(&"probe__ping"), "{offered}");
     assert!(
-        offered.contains("probe__ping") && offered.contains("bash"),
+        !names
+            .iter()
+            .any(|name| super::code_mode::OMP_EXECUTION_TOOLS.contains(name)),
         "{offered}"
     );
     assert_eq!(calls, [json!({"q": "x"})]);

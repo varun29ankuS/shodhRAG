@@ -332,75 +332,97 @@ fn the_tool_inventory_must_be_exact() {
     assert!(!inventory_matches_in(&reading, &[], false));
 }
 
-/// omp lists only the tools loaded at the start. A Creator session's
-/// discoverable tools (open_artifact, list_artifacts, design_check) are held
-/// back until the model looks for them, so their absence must not stop the
-/// session, while everything else stays exact.
+/// A Code session cannot reach a discoverable tool (omp would mount it under
+/// an `xd://` device, which the guard blocks), so every host tool it sets is
+/// loaded at the start, the discoverable ones included, with `run_command`
+/// unless the session only reads. Other sessions keep each tool's own mode.
 #[test]
-fn deferred_host_tools_may_be_absent_but_nothing_else_may_change() {
+fn code_sessions_load_every_host_tool_at_the_start() {
+    use crate::harness::tools::mode::{SuggestModeTool, SUGGEST_MODE};
+    use crate::harness::tools::plan::{UpdatePlanTool, UPDATE_PLAN};
+    use std::sync::Arc;
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(UpdatePlanTool)).unwrap();
+    registry.register(Arc::new(SuggestModeTool)).unwrap();
+    let profile = |mode: AgentMode| AgentProfile {
+        allowed_tools: vec![UPDATE_PLAN.into(), SUGGEST_MODE.into()],
+        mode,
+        ..AgentProfile::assistant()
+    };
+    let mode_of = |definitions: &[HostToolDefinition], name: &str| {
+        definitions
+            .iter()
+            .find(|d| d.name == name)
+            .map(|d| d.load_mode)
+    };
+    // The precondition: one of the two is discoverable on its own.
+    let research = registry.definitions(&profile(AgentMode::Ask));
+    assert_eq!(
+        mode_of(&research, UPDATE_PLAN),
+        Some(ToolLoadMode::Discoverable)
+    );
+    assert_eq!(
+        mode_of(&research, SUGGEST_MODE),
+        Some(ToolLoadMode::Essential)
+    );
+    for mode in [
+        AgentMode::Ask,
+        AgentMode::AcceptEdits,
+        AgentMode::Auto,
+        AgentMode::Creator,
+        AgentMode::Plan,
+    ] {
+        let host = code_host_definitions(&registry, &profile(mode));
+        let mut names: Vec<&str> = host.iter().map(|d| d.name.as_str()).collect();
+        names.sort_unstable();
+        let mut want = vec![SUGGEST_MODE, UPDATE_PLAN];
+        if !mode.reads_only() {
+            want.push(RUN_COMMAND);
+        }
+        want.sort_unstable();
+        assert_eq!(names, want, "{mode:?}");
+        assert!(
+            host.iter().all(|d| d.load_mode == ToolLoadMode::Essential),
+            "{mode:?}: {host:?}"
+        );
+    }
+}
+
+/// Every host tool of a Code session is loaded at the start, so omp's
+/// inventory must list each one: a Creator session whose Artifacts tools are
+/// missing from it is refused (it once started without them, and the model
+/// could not call them).
+#[test]
+fn a_host_tool_missing_from_the_inventory_stops_the_session() {
     let run_command = RUN_COMMAND.to_string();
-    let host = vec!["finish_creation".to_string(), run_command.clone()];
-    let deferred = vec![
-        "open_artifact".to_string(),
-        "list_artifacts".to_string(),
-        "design_check".to_string(),
-    ];
+    let host: Vec<String> = [
+        "finish_creation",
+        "open_artifact",
+        "list_artifacts",
+        "design_check",
+    ]
+    .iter()
+    .map(|t| t.to_string())
+    .chain([run_command.clone()])
+    .collect();
     let offered: Vec<String> = CODE_TOOLS
         .iter()
         .map(|t| t.to_string())
         .chain(host.iter().cloned())
         .collect();
-    // The inventory omp reports for such a session: no deferred tool in it.
-    assert!(inventory_fits(&offered, &host, &deferred, false));
-    // The exact check alone refuses it (the bug this guards against): it
-    // would need the deferred tools to be offered at the start.
-    let all: Vec<String> = host.iter().chain(&deferred).cloned().collect();
-    assert!(!inventory_matches_in(&offered, &all, false));
-    // A deferred tool that is already loaded is fine, too.
-    let mut loaded = offered.clone();
-    loaded.push("design_check".into());
-    assert!(inventory_fits(&loaded, &host, &deferred, false));
-    // A tool loaded at the start is still required.
-    assert!(!inventory_fits(&offered[1..], &host, &deferred, false));
-    let missing: Vec<String> = offered
-        .iter()
-        .filter(|t| *t != "finish_creation")
-        .cloned()
-        .collect();
-    assert!(!inventory_fits(&missing, &host, &deferred, false));
-    // A tool on neither list is refused, and so is a duplicate.
-    let mut extra = offered.clone();
-    extra.push("enola__explore".into());
-    assert!(!inventory_fits(&extra, &host, &deferred, false));
-    let mut duplicate = loaded.clone();
-    duplicate.push("design_check".into());
-    assert!(!inventory_fits(&duplicate, &host, &deferred, false));
-    // run_command must load at the start: deferred, it fails closed.
-    let start_only = vec!["finish_creation".to_string()];
-    let with_command: Vec<String> = deferred
-        .iter()
-        .cloned()
-        .chain([run_command.clone()])
-        .collect();
-    assert!(!inventory_fits(&offered, &start_only, &with_command, false));
-    // No tool that runs programs, under either list or offered.
-    for tool in OMP_EXECUTION_TOOLS {
-        let named: Vec<String> = deferred.iter().cloned().chain([tool.to_string()]).collect();
-        assert!(
-            !inventory_fits(&offered, &host, &named, false),
-            "{tool} registered as a deferred tool"
-        );
-        let mut with = offered.clone();
-        with.push(tool.to_string());
-        assert!(
-            !inventory_fits(&with, &host, &deferred, false),
-            "{tool} offered"
-        );
+    assert!(inventory_matches(&offered, &host));
+    for missing in ["open_artifact", "list_artifacts", "design_check"] {
+        let without: Vec<String> = offered.iter().filter(|t| *t != missing).cloned().collect();
+        assert!(!inventory_matches(&without, &host), "{missing} missing");
     }
-    // A session that only reads: its deferred tools may be absent too.
+    // A session that only reads: its host tools must be listed too.
     let reading: Vec<String> = READ_TOOLS.iter().map(|t| t.to_string()).collect();
-    assert!(inventory_fits(&reading, &[], &deferred, true));
-    assert!(!inventory_fits(&reading, &[], &[run_command], true));
+    let reading_host = vec!["design_check".to_string()];
+    let mut with = reading.clone();
+    with.push("design_check".into());
+    assert!(inventory_matches_in(&with, &reading_host, true));
+    assert!(!inventory_matches_in(&reading, &reading_host, true));
 }
 
 #[test]

@@ -19,6 +19,7 @@ import guard, {
   ROOT_ENV,
   checkPath,
   filePart,
+  hostDeviceProblem,
   hostTools,
   inGitFolder,
   isWithin,
@@ -437,6 +438,48 @@ test('host tools of the session pass to Shodh; nothing else does', async () => {
     for (const tool of ['bash', 'eval']) {
       assert.equal((await guarded.call(root, tool, { command: 'ls' }) as { block: boolean }).block, true, tool);
     }
+    assert.equal(guarded.asked.length, 0);
+  } finally {
+    for (const [name, value] of [[ROOT_ENV, previous.root], [HOST_TOOLS_ENV, previous.host]] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    cleanup();
+  }
+});
+
+test('a host tool named as an xd:// device is blocked with a pointer to the tool', async () => {
+  const hosts = hostTools('code_outline,code_tokens_saved,run_command');
+  for (const [input, tool] of [
+    [{ path: 'xd://code_outline' }, 'code_outline'],
+    [{ path: ' xd://code_tokens_saved/call ' }, 'code_tokens_saved'],
+    [{ path: 'src', paths: ['xd://code_outline?file=src/lib.rs'] }, 'code_outline'],
+  ] as const) {
+    const problem = hostDeviceProblem(input, hosts) ?? '';
+    assert.match(problem, new RegExp(`call ${tool} directly as a tool`), JSON.stringify(input));
+  }
+  // Other devices and resources keep the generic refusal.
+  for (const input of [{ path: 'xd://lsp' }, { path: 'local://code_outline' }, { path: 'src/lib.rs' }, {}, null]) {
+    assert.equal(hostDeviceProblem(input, hosts), null, JSON.stringify(input));
+  }
+
+  const { root, cleanup } = fixture();
+  const previous = { root: process.env[ROOT_ENV], host: process.env[HOST_TOOLS_ENV] };
+  process.env[ROOT_ENV] = root;
+  process.env[HOST_TOOLS_ENV] = 'code_outline,run_command';
+  try {
+    const guarded = loadGuard(async () => ALLOW);
+    for (const tool of ['read', 'write']) {
+      const answer = (await guarded.call(root, tool, { path: 'xd://code_outline', content: '{}' })) as {
+        block: boolean;
+        reason: string;
+      };
+      assert.equal(answer.block, true, tool);
+      assert.match(answer.reason, /call code_outline directly as a tool/, tool);
+    }
+    const other = (await guarded.call(root, 'read', { path: 'xd://lsp' })) as { block: boolean; reason: string };
+    assert.equal(other.block, true);
+    assert.match(other.reason, /URL or internal resource/);
     assert.equal(guarded.asked.length, 0);
   } finally {
     for (const [name, value] of [[ROOT_ENV, previous.root], [HOST_TOOLS_ENV, previous.host]] as const) {

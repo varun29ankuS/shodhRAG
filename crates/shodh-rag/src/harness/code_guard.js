@@ -9,7 +9,8 @@
 //   when the variable names them;
 // - every path a tool would touch must resolve (through symlinks and
 //   junctions) inside the code folder; URLs and omp's internal resources
-//   (`local://`, `ssh://`, `proc://`, web pages, ...) are blocked;
+//   (`local://`, `ssh://`, `proc://`, web pages, ...) are blocked; an
+//   `xd://` device named after a host tool is refused with the tool to call;
 // - edits and writes never touch the repository's `.git` folder;
 // - edits and writes wait for the user's decision, asked through omp's
 //   dialog channel and answered by Shodh's approval prompt, which is told the
@@ -353,6 +354,27 @@ export function inGitFolder(root, target) {
 }
 
 /**
+ * Why a call that names one of the session's host tools (`hosts`) as an
+ * `xd://` device (`read` of `xd://code_outline`) may not run, or null. omp
+ * mounts a tool it defers under such a device; a Code session loads every
+ * host tool at the start (code_mode.rs `code_host_definitions`), so the model
+ * calls it by name. The device stays blocked like every internal URL; this
+ * only says what to do instead.
+ */
+export function hostDeviceProblem(input, hosts) {
+  const args = input && typeof input === "object" ? input : {};
+  const values = [args.path, ...(Array.isArray(args.paths) ? args.paths : [])];
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const device = /^xd:\/\/([^/?#:\s]+)/i.exec(value.trim());
+    if (device && hosts.has(device[1])) {
+      return `${device[1]} is one of Shodh's tools: call ${device[1]} directly as a tool, not through xd://.`;
+    }
+  }
+  return null;
+}
+
+/**
  * Why the call may not run, or null when it stays inside `root`. For an edit
  * or a write, `onTarget` receives the resolved file it changes.
  */
@@ -400,7 +422,10 @@ export default function guard(pi) {
   });
   pi.on("tool_call", async (event, ctx) => {
     // Shodh runs these itself, behind its own approval and audit.
-    if (hostTools(process.env[HOST_TOOLS_ENV]).has(event.toolName)) return undefined;
+    const hosts = hostTools(process.env[HOST_TOOLS_ENV]);
+    if (hosts.has(event.toolName)) return undefined;
+    const device = hostDeviceProblem(event.input, hosts);
+    if (device) return { block: true, reason: device };
     const configured = process.env[ROOT_ENV];
     if (!configured) return { block: true, reason: "Code mode has no code folder." };
     let root;

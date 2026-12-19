@@ -456,9 +456,10 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
     port
 }
 
-/// A host tool that records its calls.
+/// A host tool that records its calls, loaded as `load_mode`.
 struct Ping {
     calls: Arc<Mutex<Vec<Value>>>,
+    load_mode: crate::harness::protocol::ToolLoadMode,
 }
 
 #[async_trait::async_trait]
@@ -482,7 +483,7 @@ impl crate::harness::tools::HostTool for Ping {
         crate::harness::RiskTier::Read
     }
     fn load_mode(&self) -> crate::harness::protocol::ToolLoadMode {
-        crate::harness::protocol::ToolLoadMode::Essential
+        self.load_mode
     }
     async fn execute(
         &self,
@@ -501,11 +502,15 @@ impl crate::harness::tools::HostTool for Ping {
     }
 }
 
-/// A Code session offers its host tools next to omp's own, the guard lets
-/// them through, and calls reach the registry.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires the omp binary at SHODH_OMP_PATH"]
-async fn code_sessions_run_their_host_tools() {
+/// Run one Code session of `binary` (data in `data`) whose scripted model
+/// calls the [`Ping`] host tool, loaded as `load_mode`, by name. Returns the
+/// tools the first model request offered (`tools a,b,...`) and the calls the
+/// tool received.
+async fn ping_in_code_session(
+    binary: std::path::PathBuf,
+    data: &std::path::Path,
+    load_mode: crate::harness::protocol::ToolLoadMode,
+) -> (String, Vec<Value>) {
     use crate::harness::code_mode::CodeBranchStore;
     use crate::harness::profile::AgentProfile;
     use crate::harness::session::{CodeSession, OmpSession, SessionConfig};
@@ -514,7 +519,6 @@ async fn code_sessions_run_their_host_tools() {
 
     let log: Log = Arc::default();
     let port = calling_provider(log.clone(), "probe__ping").await;
-    let data = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("main.rs"), "fn main() {}").unwrap();
     let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -522,6 +526,7 @@ async fn code_sessions_run_their_host_tools() {
     registry
         .register(Arc::new(Ping {
             calls: calls.clone(),
+            load_mode,
         }))
         .unwrap();
     let profile = AgentProfile {
@@ -529,8 +534,9 @@ async fn code_sessions_run_their_host_tools() {
         ..AgentProfile::assistant()
     };
     // Port 9 refuses connections: nothing but the scripted provider answers.
-    let launch = spec(
-        data.path(),
+    let launch = spec_with(
+        binary,
+        data,
         port,
         9,
         Some(CodeFolder::open(folder.path()).unwrap()),
@@ -543,11 +549,11 @@ async fn code_sessions_run_their_host_tools() {
         grounding: None,
         code: Some(CodeSession {
             conversation_id: "conv".into(),
-            branches: CodeBranchStore::in_dir(data.path()),
+            branches: CodeBranchStore::in_dir(data),
             settings_dir: None,
             executor: Arc::new(crate::harness::run_command::ContainedExecutor),
-            scratch: crate::harness::run_command::scratch_dir(data.path(), "conv"),
-            data_dir: data.path().to_path_buf(),
+            scratch: crate::harness::run_command::scratch_dir(data, "conv"),
+            data_dir: data.to_path_buf(),
             local_only: false,
         }),
     })
@@ -566,16 +572,60 @@ async fn code_sessions_run_their_host_tools() {
     .unwrap();
     session.shutdown().await;
     assert!(finished.is_some());
-    let seen = entries(&log);
-    let offered = seen.iter().find(|e| e.starts_with("tools ")).unwrap();
+    let offered = entries(&log)
+        .into_iter()
+        .find(|e| e.starts_with("tools "))
+        .unwrap();
+    let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    (offered, calls)
+}
+
+/// A Code session offers its host tools next to omp's own and none of omp's
+/// tools that run programs (`bash` and the rest: commands go through Shodh's
+/// `run_command`), the guard lets the host tools through, and calls reach
+/// the registry.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH"]
+async fn code_sessions_run_their_host_tools() {
+    let data = tempfile::tempdir().unwrap();
+    let binary = std::path::PathBuf::from(std::env::var_os("SHODH_OMP_PATH").unwrap());
+    let (offered, calls) = ping_in_code_session(
+        binary,
+        data.path(),
+        crate::harness::protocol::ToolLoadMode::Essential,
+    )
+    .await;
+    let names: Vec<&str> = offered.trim_start_matches("tools ").split(',').collect();
+    assert!(names.contains(&"probe__ping"), "{offered}");
     assert!(
-        offered.contains("probe__ping") && offered.contains("bash"),
+        !names
+            .iter()
+            .any(|name| super::code_mode::OMP_EXECUTION_TOOLS.contains(name)),
         "{offered}"
     );
-    assert_eq!(
-        calls.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        [json!({"q": "x"})]
-    );
+    assert_eq!(calls, [json!({"q": "x"})]);
+}
+
+/// A host tool that is discoverable on its own (as the code map's and the
+/// Artifacts tab's tools are) is a tool the model calls by name in a Code
+/// session: offered in the first request, and its call reaches the registry.
+/// omp would otherwise mount it under an `xd://` device, which the guard
+/// blocks, and the session's prompt names it as a tool. The probe stands in
+/// for the app's tools (`code_outline` and the others live in the app crate).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn code_sessions_offer_discoverable_host_tools_by_name() {
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+    let (offered, calls) = ping_in_code_session(
+        binary,
+        data.path(),
+        crate::harness::protocol::ToolLoadMode::Discoverable,
+    )
+    .await;
+    let names: Vec<&str> = offered.trim_start_matches("tools ").split(',').collect();
+    assert!(names.contains(&"probe__ping"), "{offered}");
+    assert_eq!(calls, [json!({"q": "x"})]);
 }
 
 /// The omp binary of the long-prompt check: `SHODH_OMP_PATH`, else the

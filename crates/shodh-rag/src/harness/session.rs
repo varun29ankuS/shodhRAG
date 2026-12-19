@@ -28,11 +28,12 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 use super::code_mode::{
     approval_for, auto_approval, auto_command, change_target, changed_between, code_catalog,
-    command_eligible, command_surroundings, create_branch, git_state, inventory_fits, note_review,
-    parse_guard_request, plan_change, starts_system_program, target_in_folder, tree_snapshot,
-    ChangePlan, ChangeTarget, CodeBranch, CodeBranchStore, CodeFolder, CodeSettings, GateContext,
-    GuardRequest, ReviewState, ReviewStore, TreeSnapshot, ALLOW_ANSWER, AUTO_MODE_KEY, CODE_TOOLS,
-    GUARD_COMMAND, IGNORE_RULES_UNDO, OMP_EXECUTION_TOOLS, UNTRACKED_UNDO,
+    code_host_definitions, command_eligible, command_surroundings, create_branch, git_state,
+    inventory_matches_in, note_review, parse_guard_request, plan_change, starts_system_program,
+    target_in_folder, tree_snapshot, ChangePlan, ChangeTarget, CodeBranch, CodeBranchStore,
+    CodeFolder, CodeSettings, GateContext, GuardRequest, ReviewState, ReviewStore, TreeSnapshot,
+    ALLOW_ANSWER, AUTO_MODE_KEY, CODE_TOOLS, GUARD_COMMAND, IGNORE_RULES_UNDO, OMP_EXECUTION_TOOLS,
+    UNTRACKED_UNDO,
 };
 use super::code_mode::{
     approved_network, change_diff, creator_command_reason, install_network_text,
@@ -55,8 +56,7 @@ use super::omp::{normalise, HeldRun, NormaliserState, StepOutcome};
 use super::profile::AgentProfile;
 use super::protocol::{
     parse_frame, ExtensionUiRequestFrame, HostToolCallFrame, InboundFrame, MessageUpdateMode,
-    OutboundFrame, ResponseFrame, StreamingBehavior, SubagentLevel, ToolLoadMode,
-    ToolResultPayload,
+    OutboundFrame, ResponseFrame, StreamingBehavior, SubagentLevel, ToolResultPayload,
 };
 use super::run_command::{
     self, asked_timeout, CommandExecutor, CommandLimits, CommandOutcome, CommandSpec, RunControl,
@@ -2746,21 +2746,13 @@ impl OmpSession {
         ready_ms: u128,
     ) -> Result<(), HarnessError> {
         let inner = &self.inner;
-        // The registry's tools (MCP servers, skills) and Shodh's own command
-        // tool, which the session runs itself (`dispatch_run_command`).
+        // The registry's tools (Shodh's, MCP servers', skills) and Shodh's own
+        // command tool, which the session runs itself (`dispatch_run_command`),
+        // all loaded at the start: a Code session cannot reach a discoverable
+        // tool, so every one must be in the inventory.
         let reads_only = inner.profile.mode.reads_only();
-        let mut host = inner.registry.definitions(&inner.profile);
-        if !reads_only {
-            host.push(run_command::definition());
-        }
-        // omp's state lists only the tools loaded at the start; a discoverable
-        // tool joins the model's context when it is looked for, so it may be
-        // absent from the inventory.
-        let (deferred, essential): (Vec<_>, Vec<_>) = host
-            .iter()
-            .partition(|d| d.load_mode == ToolLoadMode::Discoverable);
-        let host_names: Vec<String> = essential.iter().map(|d| d.name.clone()).collect();
-        let deferred: Vec<String> = deferred.iter().map(|d| d.name.clone()).collect();
+        let host = code_host_definitions(&inner.registry, &inner.profile);
+        let host_names: Vec<String> = host.iter().map(|d| d.name.clone()).collect();
         inner
             .command(OutboundFrame::SetEventFilter {
                 id: inner.next_id("c"),
@@ -2781,7 +2773,7 @@ impl OmpSession {
             })
             .await?;
         let tools = tool_inventory(state.data.as_ref());
-        if !inventory_fits(&tools, &host_names, &deferred, reads_only) {
+        if !inventory_matches_in(&tools, &host_names, reads_only) {
             return Err(HarnessError::CodeGuard(format!(
                 "the runtime offered the tools {tools:?}"
             )));

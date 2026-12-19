@@ -54,8 +54,10 @@ use super::error::HarnessError;
 use super::events::RiskTier;
 use super::modes::{self, AgentMode, CommandGate, Gate};
 use super::omp::StepMeta;
-use super::profile::DIAGRAM_GUIDE;
+use super::profile::{AgentProfile, DIAGRAM_GUIDE};
+use super::protocol::{HostToolDefinition, ToolLoadMode};
 use super::sidecar::Thinking;
+use super::tools::ToolRegistry;
 use super::truncate_chars;
 
 /// omp's own tools a Code session has, exactly (omp names). `find` in omp
@@ -545,22 +547,6 @@ pub fn inventory_matches(tools: &[String], host: &[String]) -> bool {
 /// exactly [`READ_TOOLS`] plus the host tools, and no `run_command`, neither
 /// registered nor offered.
 pub fn inventory_matches_in(tools: &[String], host: &[String], reads_only: bool) -> bool {
-    inventory_fits(tools, host, &[], reads_only)
-}
-
-/// [`inventory_matches_in`] for a session whose host tools are split by how
-/// omp loads them. omp's state lists only the tools in the model's context
-/// at the start, so every `host` tool (loaded at the start) must be offered,
-/// while a `deferred` tool (loaded when the model looks for it) may be
-/// offered or not. Nothing else may be offered, and no tool that runs
-/// programs ([`OMP_EXECUTION_TOOLS`]) may be offered or registered under
-/// either list. `run_command` must be in `host`: a deferred one fails this.
-pub fn inventory_fits(
-    tools: &[String],
-    host: &[String],
-    deferred: &[String],
-    reads_only: bool,
-) -> bool {
     let run_command = super::run_command::RUN_COMMAND;
     let registered = host.iter().any(|name| name == run_command);
     let offered = tools.iter().any(|name| name == run_command);
@@ -570,11 +556,9 @@ pub fn inventory_fits(
         registered && offered
     };
     if !commands_fit
-        || deferred.iter().any(|name| name == run_command)
         || tools
             .iter()
             .chain(host)
-            .chain(deferred)
             .any(|name| OMP_EXECUTION_TOOLS.contains(&name.as_str()))
     {
         return false;
@@ -589,15 +573,36 @@ pub fn inventory_fits(
         .iter()
         .copied()
         .chain(host.iter().map(String::as_str))
-        .chain(
-            have.iter()
-                .copied()
-                .filter(|name| deferred.iter().any(|d| d == name)),
-        )
         .collect();
     want.sort_unstable();
     want.dedup();
     have == want
+}
+
+/// The host tools a Code session sets in omp: the tools of `registry` that
+/// `profile` may use in its mode, and Shodh's `run_command` unless the
+/// session only reads, every one loaded at the start
+/// ([`ToolLoadMode::Essential`]).
+///
+/// omp 18.4.10 (`tools.xdev`, on by default) does not give the model a
+/// discoverable tool as a tool: it mounts it under an `xd://` device driven
+/// through `read` and `write`, and the guard blocks every internal URL. So a
+/// discoverable tool could never be called in a Code session, though its
+/// prompt names it. Loaded at the start, each is a tool the model calls by
+/// name and is in the inventory omp reports, which must then be exact
+/// ([`inventory_matches_in`]): a tool omp leaves out stops the session.
+pub fn code_host_definitions(
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+) -> Vec<HostToolDefinition> {
+    let mut host = registry.definitions(profile);
+    if !profile.mode.reads_only() {
+        host.push(super::run_command::definition());
+    }
+    for definition in &mut host {
+        definition.load_mode = ToolLoadMode::Essential;
+    }
+    host
 }
 
 /// Environment variable naming a Code session's host tools to the guard

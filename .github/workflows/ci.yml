@@ -438,6 +438,14 @@ jobs:
       - name: OpenAI-compatible endpoint against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
 
+      # Against the real agent runtime: a Code session's host tool that is
+      # discoverable on its own (the code map's, the Artifacts tab's) is offered
+      # to the model as a tool and called by name. omp mounts a deferred tool
+      # under an xd:// device, which Code mode's guard blocks, so a deferred
+      # tool could never be called there.
+      - name: Code session host tools against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

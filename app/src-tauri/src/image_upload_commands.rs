@@ -19,10 +19,23 @@ pub struct ImageProcessResult {
     pub confidence: f32,
     pub word_count: usize,
     pub image_data: String,
-    /// No OCR could run (the scan reader is not installed and there is no
-    /// system OCR), so the image was not read: not the same as an image
-    /// without text.
-    pub ocr_unavailable: bool,
+    /// Whether OCR read the image: an image without text, one no OCR could
+    /// read and one whose read failed are told apart.
+    pub ocr_status: OcrStatus,
+}
+
+/// How OCR went on an image (`ocrStatus`: "read", "unavailable", "failed").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OcrStatus {
+    /// OCR read it (its text may be empty: the image has none).
+    #[default]
+    Read,
+    /// No OCR could run: the scan reader is not installed and there is no
+    /// system OCR.
+    Unavailable,
+    /// The image could not be decoded, or OCR failed on it.
+    Failed,
 }
 
 /// What OCR read from an image.
@@ -32,33 +45,40 @@ struct ImageText {
     text: String,
     /// The mean confidence of its lines.
     confidence: f32,
-    ocr_unavailable: bool,
+    status: OcrStatus,
+}
+
+impl ImageText {
+    fn with_status(status: OcrStatus) -> Self {
+        Self {
+            status,
+            ..Self::default()
+        }
+    }
 }
 
 /// The text of the image in `bytes` (any format `image` decodes) read by
-/// `ocr`. Blocks while it reads. An image that cannot be decoded or read is
-/// logged and reads as without text; one no OCR could read says so.
+/// `ocr`. Blocks while it reads. An image that cannot be decoded, or that
+/// OCR fails on, is logged and reported as failed; one no OCR could read is
+/// reported as unavailable.
 fn read_image_text(bytes: &[u8], ocr: &ScreenOcr) -> ImageText {
     let img = match image::load_from_memory(bytes) {
         Ok(img) => img.to_rgba8(),
         Err(e) => {
             tracing::warn!("The image could not be decoded for OCR: {}", e);
-            return ImageText::default();
+            return ImageText::with_status(OcrStatus::Failed);
         }
     };
     match ocr.lines(&img) {
         Ok(lines) => ImageText {
             text: shodh_rag::processing::ocr::lines_text(&lines),
             confidence: shodh_rag::processing::ocr::mean_score(&lines),
-            ocr_unavailable: false,
+            status: OcrStatus::Read,
         },
-        Err(OcrUnavailable::NoModels) => ImageText {
-            ocr_unavailable: true,
-            ..ImageText::default()
-        },
+        Err(OcrUnavailable::NoModels) => ImageText::with_status(OcrStatus::Unavailable),
         Err(e @ OcrUnavailable::Failed(_)) => {
-            tracing::warn!("OCR failed, returning empty text: {}", e);
-            ImageText::default()
+            tracing::warn!("OCR failed on an image: {}", e);
+            ImageText::with_status(OcrStatus::Failed)
         }
     }
 }
@@ -69,7 +89,7 @@ async fn run_ocr(bytes: Vec<u8>, ocr: ScreenOcr) -> ImageText {
         Ok(text) => text,
         Err(e) => {
             tracing::warn!("The OCR task failed: {}", e);
-            ImageText::default()
+            ImageText::with_status(OcrStatus::Failed)
         }
     }
 }
@@ -89,7 +109,7 @@ fn image_result(
         confidence: read.confidence,
         word_count,
         image_data,
-        ocr_unavailable: read.ocr_unavailable,
+        ocr_status: read.status,
     }
 }
 
@@ -239,33 +259,88 @@ mod tests {
         let uri = rgba_to_png_data_uri(vec![255; 16 * 8 * 4], 16, 8).unwrap();
         let ocr = ScreenOcr::without_system_ocr(None, Arc::new(|| None));
         let result = process_base64(uri.clone(), ocr).await.unwrap();
-        assert!(result.ocr_unavailable);
+        assert_eq!(result.ocr_status, OcrStatus::Unavailable);
         assert_eq!(result.extracted_text, "");
         assert_eq!(result.word_count, 0);
         assert_eq!(result.confidence, 0.0);
         assert_eq!(result.image_data, uri);
         let json = serde_json::to_value(&result).unwrap();
-        assert_eq!(json["ocrUnavailable"], true);
+        assert_eq!(json["ocrStatus"], "unavailable");
     }
 
-    /// An image that cannot be decoded reads as without text; OCR could
-    /// have run, so it is not reported as unavailable.
+    /// With the scan reader installed, a read that fails (here its process
+    /// cannot start) says the image could not be read, never that it has no
+    /// text or that text reading is not installed.
+    #[tokio::test]
+    async fn a_failed_read_is_reported_as_failed_not_as_no_text() {
+        use shodh_rag::processing::ocr::worker::{OcrWorker, WorkerCommand};
+        let uri = rgba_to_png_data_uri(vec![255; 16 * 8 * 4], 16, 8).unwrap();
+        let worker = Arc::new(OcrWorker::new(WorkerCommand {
+            program: std::path::PathBuf::from("this-ocr-worker-does-not-exist"),
+            args: Vec::new(),
+            env: Vec::new(),
+        }));
+        let ocr = ScreenOcr::without_system_ocr(
+            Some(worker),
+            Arc::new(|| Some(std::path::PathBuf::from("models/pp-ocrv6"))),
+        );
+        let result = process_base64(uri, ocr).await.unwrap();
+        assert_eq!(result.ocr_status, OcrStatus::Failed);
+        assert_eq!(result.extracted_text, "");
+        assert_eq!(result.word_count, 0);
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["ocrStatus"], "failed");
+    }
+
+    /// An image that cannot be decoded could not be read: reported as
+    /// failed, not as without text and not as unavailable.
     #[test]
-    fn an_undecodable_image_reads_as_without_text() {
+    fn an_undecodable_image_is_reported_as_failed() {
         let ocr = ScreenOcr::without_system_ocr(None, Arc::new(|| None));
-        assert_eq!(read_image_text(b"not an image", &ocr), ImageText::default());
+        assert_eq!(
+            read_image_text(b"not an image", &ocr),
+            ImageText::with_status(OcrStatus::Failed)
+        );
     }
 
-    /// Pasted images are read in memory: this module never writes a file.
+    #[test]
+    fn ocr_status_crosses_as_lowercase_words() {
+        for (status, word) in [
+            (OcrStatus::Read, "read"),
+            (OcrStatus::Unavailable, "unavailable"),
+            (OcrStatus::Failed, "failed"),
+        ] {
+            assert_eq!(serde_json::to_value(status).unwrap(), word);
+        }
+    }
+
+    /// Pasted images and screen pixels are read in memory: neither this
+    /// module nor the screen OCR writes a file.
     #[test]
     fn no_image_is_written_to_disk() {
-        let source = include_str!("image_upload_commands.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        for written in ["std::fs::write", "temp_dir", ".save(", "save_with_format"] {
-            assert!(
-                !code.contains(written),
-                "{written} in image_upload_commands.rs"
-            );
+        for (name, source) in [
+            (
+                "image_upload_commands.rs",
+                include_str!("image_upload_commands.rs"),
+            ),
+            (
+                "screen_context/ocr.rs",
+                include_str!("screen_context/ocr.rs"),
+            ),
+        ] {
+            // The file's own code: everything before its top-level tests.
+            let code = source.split("\nmod tests {").next().unwrap_or(source);
+            assert!(code.len() < source.len(), "{name} has no tests module");
+            for written in [
+                "fs::write",
+                "File::create",
+                "OpenOptions",
+                "temp_dir",
+                ".save(",
+                "save_with_format",
+            ] {
+                assert!(!code.contains(written), "{written} in {name}");
+            }
         }
     }
 }

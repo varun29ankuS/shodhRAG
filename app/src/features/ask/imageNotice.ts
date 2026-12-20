@@ -33,8 +33,15 @@ export interface ImageText {
   confidence: number;
   /** A data URI of the image, for display ('' when none). */
   imageData: string;
-  /** No OCR could run (no scan reader installed, no system OCR): not the same as no text found. */
-  ocrUnavailable: boolean;
+  /** Whether OCR read the image: 'read' (its text may be empty), 'unavailable' (no OCR could run), 'failed'. */
+  ocrStatus: OcrStatus;
+}
+
+/** `image_upload_commands.rs::OcrStatus`. */
+export type OcrStatus = 'read' | 'unavailable' | 'failed';
+
+function ocrStatus(value: unknown): OcrStatus {
+  return value === 'unavailable' || value === 'failed' ? value : 'read';
 }
 
 function num(value: unknown): number {
@@ -50,7 +57,7 @@ export function readImageText(raw: unknown): ImageText {
     wordCount: num(value.wordCount),
     confidence: num(value.confidence),
     imageData: typeof value.imageData === 'string' ? value.imageData : '',
-    ocrUnavailable: value.ocrUnavailable === true,
+    ocrStatus: ocrStatus(value.ocrStatus),
   };
 }
 
@@ -62,15 +69,20 @@ const HEADING: Record<ImageOrigin, string> = {
   added: 'Image added',
 };
 
+/** Why an image's notice carries no text. */
+const NOT_FOUND: Record<OcrStatus, string> = {
+  read: 'No text was found in it.',
+  unavailable: "Text reading isn't installed.",
+  failed: "Text couldn't be read.",
+};
+
 /** The notice of an image and the text read from it. */
 export function imageNotice(id: string, timestamp: string, origin: ImageOrigin, result: ImageText): ChatMessage {
   const found = result.text.trim().length > 0 && result.wordCount > 0;
   // The text itself goes out with the next question (`imageAttachments`), as the user's words.
   const content = found
     ? `**${HEADING[origin]}.** Its text (${result.wordCount} ${result.wordCount === 1 ? 'word' : 'words'}, ${Math.round(result.confidence * 100)}% confidence) is attached to your next question.`
-    : result.ocrUnavailable
-      ? `**${HEADING[origin]}.** Text reading isn't installed.`
-      : `**${HEADING[origin]}.** No text was found in it.`;
+    : `**${HEADING[origin]}.** ${NOT_FOUND[result.ocrStatus]}`;
   return {
     id,
     role: 'system',

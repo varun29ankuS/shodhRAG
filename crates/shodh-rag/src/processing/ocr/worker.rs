@@ -73,6 +73,45 @@ pub const IDLE: Duration = Duration::from_secs(60);
 /// Longest a page may take before the child is taken to be stuck and killed.
 pub const PAGE_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Longest the screen worker's child may take to answer one image
+/// ([`screen_ocr_worker`]) before it is taken to be stuck and killed. Its
+/// reads block the next pasted image or window read, so [`PAGE_TIMEOUT`]
+/// (sized for a 300 dpi scan page read below normal priority) is far too
+/// long. This covers the worst case of a read the user waits for: the child
+/// starting cold and loading PP-OCRv6 (a few seconds; up to about ten on a
+/// slow laptop with a cold disk), then reading an image of at most
+/// [`super::raster::MAX_PIXELS`] at normal priority.
+pub const SCREEN_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `CreateProcess` flag: no console window for the child.
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// `CreateProcess` flag: the child's process runs below normal priority.
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// How a child is started for `priority`: arguments after the command's own,
+/// and its Windows process creation flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChildSpawn {
+    extra_args: &'static [&'static str],
+    #[cfg_attr(not(windows), allow(dead_code))]
+    creation_flags: u32,
+}
+
+impl ChildSpawn {
+    fn at(priority: OcrPriority) -> Self {
+        match priority {
+            OcrPriority::Background => Self {
+                extra_args: &[],
+                creation_flags: CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+            },
+            OcrPriority::Normal => Self {
+                extra_args: &[NORMAL_PRIORITY_ARG],
+                creation_flags: CREATE_NO_WINDOW,
+            },
+        }
+    }
+}
+
 /// Which engine the child reads with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -381,12 +420,10 @@ fn read_lines(
             // given back in the image's own pixels.
             let rgb = super::raster::limit_size(img.to_rgb8());
             drop(img);
-            let factor = width as f32 / rgb.width() as f32;
+            let (sx, sy) = super::scale_factors(rgb.dimensions(), (width, height));
             let mut lines = ocr.read_lines(&rgb)?;
-            if rgb.width() != width {
-                for line in &mut lines {
-                    line.bounds = line.bounds.scaled(factor);
-                }
+            for line in &mut lines {
+                line.bounds = line.bounds.scaled(sx, sy);
             }
             lines
         }
@@ -531,9 +568,8 @@ impl Running {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if priority == OcrPriority::Normal {
-            cmd.arg(NORMAL_PRIORITY_ARG);
-        }
+        let spawn = ChildSpawn::at(priority);
+        cmd.args(spawn.extra_args);
         // A Unix child caps its own memory; on Windows its job does.
         if let Some(limit) = memory_limit {
             cmd.env(MEMORY_LIMIT_ENV, limit.to_string());
@@ -541,12 +577,7 @@ impl Running {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            cmd.creation_flags(match priority {
-                OcrPriority::Background => CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
-                OcrPriority::Normal => CREATE_NO_WINDOW,
-            });
+            cmd.creation_flags(spawn.creation_flags);
         }
         let mut child = cmd
             .spawn()
@@ -657,10 +688,12 @@ enum Answer {
 /// The worker for reads the user waits for (a window on screen, a pasted
 /// image): a child of its own at normal priority ([`OcrPriority::Normal`]),
 /// so these reads never queue behind indexing, reading with the PP-OCRv6
-/// model in `model_dir`. Its child starts on the first read; stop it when
-/// idle ([`crate::lazy_model::IdleUnload`], [`IDLE`]) as the indexing one is.
+/// model in `model_dir`. A child silent for [`SCREEN_READ_TIMEOUT`] is
+/// killed. Its child starts on the first read; stop it when idle
+/// ([`crate::lazy_model::IdleUnload`], [`IDLE`]) as the indexing one is.
 pub fn screen_ocr_worker(command: WorkerCommand, model_dir: Option<PathBuf>) -> Arc<OcrWorker> {
-    let worker = OcrWorker::new(command).with_priority(OcrPriority::Normal);
+    let worker = OcrWorker::with_page_timeout(command, SCREEN_READ_TIMEOUT)
+        .with_priority(OcrPriority::Normal);
     worker.set_model_dir(model_dir);
     Arc::new(worker)
 }
@@ -1383,6 +1416,35 @@ mod tests {
             screen_ocr_worker(cannot_start(), Some(PathBuf::from("models/pp-ocrv6"))).priority(),
             OcrPriority::Normal
         );
+    }
+
+    /// The screen worker's child is started at normal priority: given the
+    /// argument that keeps its threads at normal, and (Windows) not in the
+    /// below-normal priority class; the indexing child is started below
+    /// normal. A screen read that hangs is given up long before a scan page.
+    #[test]
+    fn the_screen_child_is_started_at_normal_priority() {
+        assert_eq!(
+            ChildSpawn::at(OcrPriority::Normal),
+            ChildSpawn {
+                extra_args: &[NORMAL_PRIORITY_ARG],
+                creation_flags: CREATE_NO_WINDOW,
+            }
+        );
+        assert_eq!(
+            ChildSpawn::at(OcrPriority::Background),
+            ChildSpawn {
+                extra_args: &[],
+                creation_flags: CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+            }
+        );
+        assert_eq!(
+            WorkerArgs::parse(ChildSpawn::at(OcrPriority::Normal).extra_args).priority,
+            OcrPriority::Normal
+        );
+        let screen = screen_ocr_worker(cannot_start(), None);
+        assert_eq!(screen.page_timeout, SCREEN_READ_TIMEOUT);
+        assert_eq!(OcrWorker::new(cannot_start()).page_timeout, PAGE_TIMEOUT);
     }
 
     /// A command that never starts.

@@ -273,8 +273,9 @@ pub fn ocr_lines_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<LineBo
         .context("Failed to create OCR async op")?
         .get()
         .context("OCR recognition failed")?;
-    // Boxes in the image's own pixels.
-    let back = width as f32 / w as f32;
+    // Boxes in the image's own pixels (each axis by its own factor: the
+    // scaled size is rounded).
+    let (sx, sy) = super::ocr::scale_factors((w, h), (width, height));
     let lines = result.Lines().context("Failed to get the OCR lines")?;
     let mut out = Vec::new();
     for i in 0..lines.Size().context("Failed to count the OCR lines")? {
@@ -318,7 +319,7 @@ pub fn ocr_lines_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<LineBo
                 width: right - left,
                 height: bottom - top,
             }
-            .scaled(back),
+            .scaled(sx, sy),
         });
     }
     Ok(out)
@@ -334,26 +335,10 @@ mod tests {
     use super::*;
     use crate::processing::ocr::screen_fixture;
 
-    /// Files a read could have left in the temporary folder.
-    fn ocr_temp_files() -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(std::env::temp_dir())
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("shodh_ocr_"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
+    /// Read from memory (that no file is written is checked on the source:
+    /// `ocr::tests::in_memory_ocr_writes_no_file`).
     #[test]
     fn windows_lines_come_from_memory_with_boxes() {
-        let before = ocr_temp_files();
         let img = screen_fixture::image();
         let rgba = image::DynamicImage::ImageRgb8(img.clone()).to_rgba8();
         let lines = ocr_lines_rgba(rgba.width(), rgba.height(), rgba.as_raw()).unwrap();
@@ -370,11 +355,6 @@ mod tests {
             );
             assert_eq!(found.score, SYSTEM_LINE_SCORE);
         }
-        assert_eq!(
-            ocr_temp_files(),
-            before,
-            "a read wrote to the temporary folder"
-        );
         // Pixels that do not match the size are refused, not read.
         assert!(ocr_lines_rgba(600, 200, &rgba.as_raw()[..100]).is_err());
         assert!(ocr_lines_rgba(0, 0, &[]).is_err());

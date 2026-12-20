@@ -119,21 +119,52 @@ windows.
 **Interfaces:**
 - Consumes: Task 1 `OcrWorker::read_lines`, `screen_ocr_worker`, `ocr_lines_rgba`, `LineBox`.
 - Produces: `pub struct ScreenOcr` (managed state) with `pub fn lines(&self, img: &image::RgbaImage) -> Result<Vec<LineBox>, OcrUnavailable>`; order: PP-OCR screen worker if models installed, else Windows OCR on Windows, else `Err(OcrUnavailable::NoModels)`.
-- `ImageProcessResult` gains `ocr_unavailable: bool` (camelCase `ocrUnavailable`).
+- `ImageProcessResult` gains `ocr_status: OcrStatus` (camelCase `ocrStatus`: `"read"`, `"unavailable"`,
+  `"failed"`): an image without text, one no OCR could read and one whose read failed (decode error, engine error,
+  task failure) are told apart.
 
-- [ ] **Step 1: Failing tests**
-  - Rust `paste_ocr_reports_unavailable_instead_of_empty_text`: with no models and a non-Windows engine stub, `process_image_from_base64` returns `ocr_unavailable: true`, `extracted_text: ""`.
-  - TS `imageNotice` test: `ocrUnavailable: true` → notice text `Pasted image. Text reading isn't installed.`; existing "No text was found in it." unchanged for a real empty result.
+- [x] **Step 1: Failing tests**
+  - Rust `paste_ocr_reports_unavailable_instead_of_empty_text`: with no models and a non-Windows engine stub, `process_image_from_base64` returns `ocr_status: Unavailable`, `extracted_text: ""`; `a_failed_read_is_reported_as_failed_not_as_no_text`: a reader that fails returns `ocr_status: Failed`.
+  - TS `imageNotice` test, per-origin heading: `ocrStatus: 'unavailable'` → `**Image pasted.** Text reading isn't installed.`; `ocrStatus: 'failed'` → `**Image dropped.** Text couldn't be read.`; existing "No text was found in it." unchanged for a real empty read.
 - [ ] **Step 2: Run** `npm test` in `app/` (TS fails); push (Rust fails in "App tests").
 - [ ] **Step 3: Implement.** `run_ocr` on every platform goes through `ScreenOcr::lines` and joins line texts with `\n`; confidence = mean line score. Delete `run_ocr_on_file` and the temp-PNG path.
 - [ ] **Step 4: `npm test` passes; push; CI green.**
 - [ ] **Step 5: Commit** `Pasted images: OCR on macOS, no temporary file on Windows`. **Open PR A.**
 
+**As built in PR A (#241), for Tasks 3+:**
+- `PpOcr::load_with(dir, OcrSettings)` already existed (shodh-eval calls it), so the priority is the new
+  `OcrSettings.priority` field (`OcrPriority`, re-exported from `processing::ocr`), not a second parameter.
+- The child parses its own arguments in `serve_stdio` (`WorkerArgs::parse`); `serve_with(args, ..)` is the
+  in-process seam. The priority belongs to the `OcrWorker` (`with_priority`), which appends
+  `--ocr-priority=normal` at spawn.
+- `ScreenOcr::new(worker, model_dir: ModelDirSource)` reads the model directory from the indexing child on every
+  read (a model installed after start-up is used at once). `OcrUnavailable` has `NoModels` and `Failed(String)`:
+  an engine that ran and failed is not reported as "not installed".
+- `ScreenOcr::lines` composites transparent pixels onto white (opaque images are not copied), scales an image over
+  `raster::MAX_PIXELS` down before it is sent to the child, and gives boxes back in the input image's pixels
+  (`OcrBox::scaled(sx, sy)`, `scale_factors`). Engine choice (`choose`): PP-OCRv6's lines when it found any; on
+  Windows, Windows OCR when PP-OCRv6 found nothing (scripts the small model does not read) or failed; a PP-OCRv6
+  failure stays `Failed` when Windows OCR cannot run.
+- The screen worker gives up on a read after `worker::SCREEN_READ_TIMEOUT` (30 s: cold start, model load, one
+  image), not the indexing child's 300 s.
+- `LineBox` order from `read_lines` is top edge then left edge, **not reading order**: Task 3 must order elements
+  with `order::reading_order` (or its own `reading_order`), never rely on `LineBox` order.
+- Text for a pasted image is `processing::ocr::lines_text` (the scan reader's reading order, blocks), not a plain
+  `\n` join; confidence is `mean_score`. Windows OCR has no confidence: its lines carry
+  `windows_ocr::SYSTEM_LINE_SCORE` (0.9, what the paste notice always showed).
+- Notice copy keeps the per-origin heading: `**Image pasted.** Text reading isn't installed.`,
+  `**Image pasted.** Text couldn't be read.`
+- The PP-OCRv6 tests run in "Model tests (OCR lines)" steps of the two Retrieval eval jobs (the only jobs with
+  models); the fixture is the checked-in `crates/shodh-rag/tests/fixtures/ocr/screen_lines.png`, expected boxes
+  computed from its ink.
+- `app/src-tauri/src/screen_context/mod.rs` exists (`pub mod ocr;`); Task 3 modifies it rather than creating it.
+
 ### Task 3: Read model and pure filtering (password, off-screen, order, budget, blocked)
 
 **Files:**
-- Create: `app/src-tauri/src/screen_context/mod.rs` (types, module wiring), `app/src-tauri/src/screen_context/filter.rs`
-- Modify: `app/src-tauri/src/lib.rs` (`mod screen_context;`)
+- Create: `app/src-tauri/src/screen_context/filter.rs`
+- Modify: `app/src-tauri/src/screen_context/mod.rs` (types, module wiring; created in PR A)
+- Modify: `app/src-tauri/src/lib.rs` (`mod screen_context;` exists since PR A)
 - Test: inline in `filter.rs`
 
 **Interfaces:**

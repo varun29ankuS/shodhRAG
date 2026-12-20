@@ -135,8 +135,10 @@ impl OcrPage {
         order::page_text(&self.blocks())
     }
 
-    /// Each line with its axis-aligned box, kept inside the page, top to
-    /// bottom and then left to right.
+    /// Each line with its axis-aligned box, kept inside the page, sorted by
+    /// top edge and then left edge. That is not reading order (columns,
+    /// tables and lines of a row sharing no top edge are not grouped): read
+    /// text in order with [`lines_text`] or [`order::reading_order`].
     pub fn line_boxes(&self) -> Vec<LineBox> {
         let (w, h) = (self.width as f32, self.height as f32);
         let mut lines: Vec<LineBox> = self
@@ -178,15 +180,24 @@ pub struct OcrBox {
 }
 
 impl OcrBox {
-    /// The same box on the image scaled by `factor`.
-    pub fn scaled(self, factor: f32) -> Self {
+    /// The same box on the image scaled by `sx` across and `sy` down.
+    pub fn scaled(self, sx: f32, sy: f32) -> Self {
         Self {
-            x: self.x * factor,
-            y: self.y * factor,
-            width: self.width * factor,
-            height: self.height * factor,
+            x: self.x * sx,
+            y: self.y * sy,
+            width: self.width * sx,
+            height: self.height * sy,
         }
     }
+}
+
+/// The factors that take a box on an image of `from` pixels (width, height)
+/// to the same box on that image at `to` pixels: `(sx, sy)`.
+pub fn scale_factors(from: (u32, u32), to: (u32, u32)) -> (f32, f32) {
+    (
+        to.0 as f32 / from.0.max(1) as f32,
+        to.1 as f32 / from.1.max(1) as f32,
+    )
 }
 
 /// One line OCR read on an image: its text, its confidence (0 to 1) and its
@@ -506,8 +517,8 @@ impl PpOcr {
     }
 
     /// Reads `img` ([`Self::read_page`]): each line with its box in the
-    /// image's pixels, top to bottom and then left to right
-    /// ([`OcrPage::line_boxes`]).
+    /// image's pixels, sorted by top edge then left edge, not in reading
+    /// order ([`OcrPage::line_boxes`]).
     pub fn read_lines(&self, img: &RgbImage) -> Result<Vec<LineBox>> {
         Ok(self.read_page(img)?.line_boxes())
     }
@@ -746,6 +757,54 @@ mod tests {
 
     /// Lines in any order read as the page does: a row left to right, blocks
     /// apart by a blank line.
+    #[test]
+    fn boxes_scale_across_and_down_separately() {
+        let b = OcrBox {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        assert_eq!(
+            b.scaled(2.0, 0.5),
+            OcrBox {
+                x: 20.0,
+                y: 10.0,
+                width: 60.0,
+                height: 20.0,
+            }
+        );
+        // A 1000 x 300 image read at 500 x 100: its boxes go back by 2 and 3.
+        assert_eq!(scale_factors((500, 100), (1000, 300)), (2.0, 3.0));
+        assert_eq!(scale_factors((640, 480), (640, 480)), (1.0, 1.0));
+    }
+
+    /// The code that reads images from memory (the OCR child's request
+    /// handling, Windows OCR) writes no file: no screenshot or pasted image
+    /// reaches the disk.
+    #[test]
+    fn in_memory_ocr_writes_no_file() {
+        for (name, source) in [
+            ("worker.rs", include_str!("worker.rs")),
+            ("windows_ocr.rs", include_str!("../windows_ocr.rs")),
+        ] {
+            // The file's own code: everything before its top-level tests.
+            let code = source.split("\nmod tests {").next().unwrap_or(source);
+            assert!(code.len() < source.len(), "{name} has no tests module");
+            for written in [
+                "fs::write",
+                "File::create",
+                "OpenOptions",
+                "temp_dir",
+                ".save(",
+                "save_with_format",
+                "CreateFileAsync",
+            ] {
+                assert!(!code.contains(written), "{written} in {name}");
+            }
+        }
+    }
+
     #[test]
     fn lines_read_as_text_in_reading_order() {
         let lines = [

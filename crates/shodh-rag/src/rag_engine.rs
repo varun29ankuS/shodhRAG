@@ -2318,6 +2318,18 @@ impl RAGEngine {
         self.office_worker.clone()
     }
 
+    /// The directory of the PP-OCRv6 model scans are read with (`None`: not
+    /// installed, or the models are not attached): the OCR child's when there
+    /// is one ([`Self::use_ocr_worker`]). The app starts its screen OCR worker
+    /// ([`crate::processing::ocr::worker::screen_ocr_worker`]) with it.
+    pub fn ocr_model_dir(&self) -> Option<std::path::PathBuf> {
+        match &self.ocr_worker {
+            Some(worker) => worker.model_dir(),
+            None if self.ocr.available() => SearchModels::locate_ocr(&self.config),
+            None => None,
+        }
+    }
+
     /// The slot holding the E5 model once it is loaded (for idle unloading and
     /// the install check). Valid for the engine's life; models attached later
     /// fill the same slot.

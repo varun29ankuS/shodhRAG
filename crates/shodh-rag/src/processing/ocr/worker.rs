@@ -10,24 +10,61 @@
 //! ([`crate::lazy_model::IdleUnload`]), so its memory is returned to the
 //! system in full; one that stops answering is killed. On Windows the child
 //! is in a job object that kills it when the app exits, however it exits.
+//!
+//! Reads the user waits for (a window on screen, a pasted image) go to a
+//! second child at normal priority ([`screen_ocr_worker`]), so they never
+//! queue behind indexing: the image is sent in the request itself, never
+//! written to a file, and the reply is each line with its box
+//! ([`Reply::Lines`]).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::priority::BelowNormal;
-use super::{OcrPages, PpOcr};
+use super::{LineBox, OcrPages, OcrPriority, OcrSettings, PpOcr};
 
 /// The argument that starts an executable as the OCR child (see the app's
 /// `main`).
 pub const WORKER_ARG: &str = "--ocr-worker";
+
+/// The argument that starts the OCR child at normal priority
+/// ([`OcrPriority::Normal`]); without it the child reads below normal.
+pub const NORMAL_PRIORITY_ARG: &str = "--ocr-priority=normal";
+
+/// How the child was asked to run, from its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkerArgs {
+    pub priority: OcrPriority,
+}
+
+impl WorkerArgs {
+    /// The child's settings from its arguments; arguments it does not know
+    /// (the program's own, a test harness's) are ignored.
+    pub fn parse<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let normal = args
+            .into_iter()
+            .any(|arg| arg.as_ref() == OsStr::new(NORMAL_PRIORITY_ARG));
+        Self {
+            priority: if normal {
+                OcrPriority::Normal
+            } else {
+                OcrPriority::Background
+            },
+        }
+    }
+}
 
 /// A child that read nothing for this long is stopped (its memory goes back
 /// to the system); the next scan starts another.
@@ -71,6 +108,10 @@ pub struct Request {
     /// ([`OcrWorker::read_legacy_office`]); the engine fields are unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub office: Option<OfficeKind>,
+    /// An image to read from memory (a PNG, base64): `path` and `kind` are
+    /// then not read, and the reply is [`Reply::Lines`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_png: Option<String>,
 }
 
 /// A legacy Office file the child reads (`processing::formats`): office_oxide's
@@ -120,9 +161,17 @@ pub enum WorkerStopped {
 }
 
 /// One reply line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "lowercase")]
 pub enum Reply {
+    /// The lines read on an image sent in memory ([`Request::image_png`]),
+    /// with their boxes in the pixels of that image (`width` x `height`).
+    Lines {
+        id: u64,
+        width: u32,
+        height: u32,
+        lines: Vec<LineBox>,
+    },
     /// Page `page` of `pages` is being read (1-based).
     Page {
         id: u64,
@@ -149,11 +198,18 @@ pub enum Reply {
 // ── The child ──────────────────────────────────────────────────────────────
 
 /// Serves requests from `input` until it closes, writing replies to
-/// `output`. The serving thread and the threads ONNX Runtime starts run below
-/// normal priority. The PP-OCRv6 model is loaded on its first request and
-/// kept while the child runs.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
-    let _below_normal = BelowNormal::new();
+/// `output`, below normal priority ([`serve_with`]).
+pub fn serve(input: impl BufRead, output: impl Write) -> Result<()> {
+    serve_with(WorkerArgs::default(), input, output)
+}
+
+/// Serves requests from `input` until it closes, writing replies to
+/// `output`. At [`OcrPriority::Background`] the serving thread and the
+/// threads ONNX Runtime starts run below normal priority; at
+/// [`OcrPriority::Normal`] neither is lowered. The PP-OCRv6 model is loaded
+/// on its first request and kept while the child runs.
+pub fn serve_with(args: WorkerArgs, input: impl BufRead, mut output: impl Write) -> Result<()> {
+    let _below_normal = (args.priority == OcrPriority::Background).then(BelowNormal::new);
     #[cfg(unix)]
     if let Some(limit) = std::env::var(MEMORY_LIMIT_ENV)
         .ok()
@@ -181,6 +237,22 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
             }
         };
         let id = request.id;
+        if let Some(png) = &request.image_png {
+            let reply = match read_lines(&request, png, &mut model, args.priority) {
+                Ok((width, height, lines)) => Reply::Lines {
+                    id,
+                    width,
+                    height,
+                    lines,
+                },
+                Err(e) => Reply::Failed {
+                    id,
+                    error: format!("{e:#}"),
+                },
+            };
+            write_reply(&mut output, &reply)?;
+            continue;
+        }
         let result = {
             let out = std::cell::RefCell::new(&mut output);
             let on_page = |page: usize, pages: usize| {
@@ -188,7 +260,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
                 // A parent that stopped reading ends the child at its next read.
                 let _ = write_reply(&mut **out, &Reply::Page { id, page, pages });
             };
-            read(&request, &mut model, &on_page)
+            read(&request, &mut model, args.priority, &on_page)
         };
         let reply = match result {
             Ok(pages_read) => Reply::Done {
@@ -207,12 +279,14 @@ pub fn serve(input: impl BufRead, mut output: impl Write) -> Result<()> {
     Ok(())
 }
 
-/// [`serve`] over this process's standard input and output: the OCR child's
-/// entry point. Ends the process ([`end_process`]) when its input closes.
+/// [`serve_with`] over this process's standard input and output, at the
+/// priority its arguments ask for ([`WorkerArgs`]): the OCR child's entry
+/// point. Ends the process ([`end_process`]) when its input closes.
 pub fn serve_stdio() -> ! {
+    let args = WorkerArgs::parse(std::env::args_os().skip(1));
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let code = match serve(stdin.lock(), stdout.lock()) {
+    let code = match serve_with(args, stdin.lock(), stdout.lock()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("OCR worker: {e:#}");
@@ -260,9 +334,81 @@ fn write_reply(output: &mut impl Write, reply: &Reply) -> Result<()> {
     Ok(())
 }
 
+/// The PP-OCRv6 model of `request`'s model directory, loaded at `priority`
+/// unless it is the one already loaded.
+fn model_for<'a>(
+    request: &Request,
+    model: &'a mut Option<(PathBuf, PpOcr)>,
+    priority: OcrPriority,
+) -> Result<&'a PpOcr> {
+    let dir = request
+        .model_dir
+        .as_ref()
+        .context("no OCR model directory was given")?;
+    if model.as_ref().is_none_or(|(loaded, _)| loaded != dir) {
+        *model = None;
+        let settings = OcrSettings {
+            priority,
+            ..OcrSettings::default()
+        };
+        *model = Some((dir.clone(), PpOcr::load_with(dir, settings)?));
+    }
+    let (_, ocr) = model.as_ref().context("the OCR model is not loaded")?;
+    Ok(ocr)
+}
+
+/// The lines on the image of `request` ([`Request::image_png`], given as
+/// `png`): its size and each line with its box in its pixels. The image is
+/// decoded in memory; nothing is written to disk.
+fn read_lines(
+    request: &Request,
+    png: &str,
+    model: &mut Option<(PathBuf, PpOcr)>,
+    priority: OcrPriority,
+) -> Result<(u32, u32, Vec<LineBox>)> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .context("the image is not base64")?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .context("decoding the image")?;
+    drop(bytes);
+    let (width, height) = (img.width(), img.height());
+    let lines = match request.engine {
+        WorkerEngine::PpOcr => {
+            let ocr = model_for(request, model, priority)?;
+            // A huge image is read scaled down (as scans are); its boxes are
+            // given back in the image's own pixels.
+            let rgb = super::raster::limit_size(img.to_rgb8());
+            drop(img);
+            let factor = width as f32 / rgb.width() as f32;
+            let mut lines = ocr.read_lines(&rgb)?;
+            if rgb.width() != width {
+                for line in &mut lines {
+                    line.bounds = line.bounds.scaled(factor);
+                }
+            }
+            lines
+        }
+        WorkerEngine::System => system_lines(img.to_rgba8())?,
+    };
+    Ok((width, height, lines))
+}
+
+#[cfg(windows)]
+fn system_lines(img: image::RgbaImage) -> Result<Vec<LineBox>> {
+    crate::processing::windows_ocr::ocr_lines_rgba(img.width(), img.height(), img.as_raw())
+}
+
+#[cfg(not(windows))]
+fn system_lines(_img: image::RgbaImage) -> Result<Vec<LineBox>> {
+    bail!("the system OCR exists only on Windows")
+}
+
 fn read(
     request: &Request,
     model: &mut Option<(PathBuf, PpOcr)>,
+    priority: OcrPriority,
     on_page: &dyn Fn(usize, usize),
 ) -> Result<OcrPages> {
     if let Some(office) = request.office {
@@ -270,15 +416,7 @@ fn read(
     }
     match request.engine {
         WorkerEngine::PpOcr => {
-            let dir = request
-                .model_dir
-                .as_ref()
-                .context("no OCR model directory was given")?;
-            if model.as_ref().is_none_or(|(loaded, _)| loaded != dir) {
-                *model = None;
-                *model = Some((dir.clone(), PpOcr::load(dir)?));
-            }
-            let (_, ocr) = model.as_ref().context("the OCR model is not loaded")?;
+            let ocr = model_for(request, model, priority)?;
             match request.kind {
                 FileKind::Pdf => {
                     let bytes = std::fs::read(&request.path)
@@ -379,13 +517,23 @@ struct Running {
 }
 
 impl Running {
-    fn start(command: &WorkerCommand, memory_limit: Option<usize>) -> Result<Self> {
+    /// Starts the child of `command`. At [`OcrPriority::Normal`] it is given
+    /// [`NORMAL_PRIORITY_ARG`] (after the command's own arguments) and, on
+    /// Windows, is not started in the below-normal priority class.
+    fn start(
+        command: &WorkerCommand,
+        memory_limit: Option<usize>,
+        priority: OcrPriority,
+    ) -> Result<Self> {
         let mut cmd = Command::new(&command.program);
         cmd.args(&command.args)
             .envs(command.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        if priority == OcrPriority::Normal {
+            cmd.arg(NORMAL_PRIORITY_ARG);
+        }
         // A Unix child caps its own memory; on Windows its job does.
         if let Some(limit) = memory_limit {
             cmd.env(MEMORY_LIMIT_ENV, limit.to_string());
@@ -395,7 +543,10 @@ impl Running {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+            cmd.creation_flags(match priority {
+                OcrPriority::Background => CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS,
+                OcrPriority::Normal => CREATE_NO_WINDOW,
+            });
         }
         let mut child = cmd
             .spawn()
@@ -489,6 +640,29 @@ pub struct OcrWorker {
     page_timeout: Duration,
     /// The child's memory cap ([`Self::with_memory_limit`]).
     memory_limit: Option<usize>,
+    /// Whose work the child reads for ([`Self::with_priority`]).
+    priority: OcrPriority,
+}
+
+/// What the child answered a request with.
+enum Answer {
+    Pages(OcrPages),
+    Lines {
+        width: u32,
+        height: u32,
+        lines: Vec<LineBox>,
+    },
+}
+
+/// The worker for reads the user waits for (a window on screen, a pasted
+/// image): a child of its own at normal priority ([`OcrPriority::Normal`]),
+/// so these reads never queue behind indexing, reading with the PP-OCRv6
+/// model in `model_dir`. Its child starts on the first read; stop it when
+/// idle ([`crate::lazy_model::IdleUnload`], [`IDLE`]) as the indexing one is.
+pub fn screen_ocr_worker(command: WorkerCommand, model_dir: Option<PathBuf>) -> Arc<OcrWorker> {
+    let worker = OcrWorker::new(command).with_priority(OcrPriority::Normal);
+    worker.set_model_dir(model_dir);
+    Arc::new(worker)
 }
 
 impl std::fmt::Debug for OcrWorker {
@@ -515,6 +689,7 @@ impl OcrWorker {
             }),
             page_timeout,
             memory_limit: None,
+            priority: OcrPriority::Background,
         }
     }
 
@@ -523,6 +698,18 @@ impl OcrWorker {
     pub fn with_memory_limit(mut self, bytes: usize) -> Self {
         self.memory_limit = Some(bytes);
         self
+    }
+
+    /// This worker's child reading at `priority` (the process, its serving
+    /// thread and its model's threads).
+    pub fn with_priority(mut self, priority: OcrPriority) -> Self {
+        self.priority = priority;
+        self
+    }
+
+    /// Whose work this worker's child reads for.
+    pub fn priority(&self) -> OcrPriority {
+        self.priority
     }
 
     /// How the child is started.
@@ -555,13 +742,14 @@ impl OcrWorker {
             dpi: 0,
             system_dpi: None,
             office: Some(kind),
+            image_png: None,
         };
         // A child that ended since its last file is started again once; one that
         // will not take the request then has ended, like one ending while reading.
         let mut sent = false;
         for _ in 0..2 {
             if state.running.is_none() {
-                match Running::start(&self.command, self.memory_limit) {
+                match Running::start(&self.command, self.memory_limit, self.priority) {
                     Ok(running) => state.running = Some(running),
                     Err(e) => {
                         return Err(LegacyOfficeError::Damaged(
@@ -669,18 +857,80 @@ impl OcrWorker {
             dpi,
             system_dpi,
             office: None,
+            image_png: None,
         };
-        // A child that exited (or whose input broke) is started again once.
+        self.send(&mut state, &request)?;
+        let result = self.await_reply(&mut state, id, on_page, self.page_timeout);
+        state.last_used = Instant::now();
+        result
+    }
+
+    /// Reads the PNG image `png` in the child, from memory (nothing is
+    /// written to disk), with PP-OCRv6 from [`Self::model_dir`]: the image's
+    /// width and height and each line with its box in its pixels.
+    pub fn read_lines(&self, png: &[u8]) -> Result<(u32, u32, Vec<LineBox>)> {
+        self.read_lines_with(png, WorkerEngine::PpOcr)
+    }
+
+    /// [`Self::read_lines`] with `engine`.
+    pub fn read_lines_with(
+        &self,
+        png: &[u8],
+        engine: WorkerEngine,
+    ) -> Result<(u32, u32, Vec<LineBox>)> {
+        use base64::Engine as _;
+        let model_dir = match engine {
+            WorkerEngine::PpOcr => {
+                Some(self.model_dir().context("the OCR model is not installed")?)
+            }
+            WorkerEngine::System => None,
+        };
+        let image_png = base64::engine::general_purpose::STANDARD.encode(png);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.last_used = Instant::now();
+        let id = state.next_id;
+        state.next_id += 1;
+        let request = Request {
+            id,
+            kind: FileKind::Image,
+            path: PathBuf::new(),
+            engine,
+            model_dir,
+            dpi: 0,
+            system_dpi: None,
+            office: None,
+            image_png: Some(image_png),
+        };
+        self.send(&mut state, &request)?;
+        let result = self.await_answer(&mut state, id, &|_, _| {}, self.page_timeout);
+        state.last_used = Instant::now();
+        match result? {
+            Answer::Lines {
+                width,
+                height,
+                lines,
+            } => Ok((width, height, lines)),
+            Answer::Pages(_) => bail!("the OCR process answered an image with pages"),
+        }
+    }
+
+    /// Sends `request` to the child, starting it first if it is not running;
+    /// a child that exited (or whose input broke) is started again once.
+    fn send(&self, state: &mut State, request: &Request) -> Result<()> {
         let mut sent = false;
         for _ in 0..2 {
             if state.running.is_none() {
-                state.running = Some(Running::start(&self.command, self.memory_limit)?);
+                state.running = Some(Running::start(
+                    &self.command,
+                    self.memory_limit,
+                    self.priority,
+                )?);
             }
             let running = state
                 .running
                 .as_mut()
                 .context("the OCR process is not running")?;
-            match running.send(&request) {
+            match running.send(request) {
                 Ok(()) => {
                     sent = true;
                     break;
@@ -696,11 +946,10 @@ impl OcrWorker {
         if !sent {
             bail!("the OCR process could not be started");
         }
-        let result = self.await_reply(&mut state, id, on_page, self.page_timeout);
-        state.last_used = Instant::now();
-        result
+        Ok(())
     }
 
+    /// The pages the child read for request `id` ([`Self::await_answer`]).
     fn await_reply(
         &self,
         state: &mut State,
@@ -708,6 +957,21 @@ impl OcrWorker {
         on_page: &dyn Fn(usize, usize),
         timeout: Duration,
     ) -> Result<OcrPages> {
+        match self.await_answer(state, id, on_page, timeout)? {
+            Answer::Pages(pages) => Ok(pages),
+            Answer::Lines { .. } => bail!("the OCR process answered a file with lines"),
+        }
+    }
+
+    /// The child's answer to request `id`: progress lines go to `on_page`; a
+    /// child silent for `timeout`, or whose output breaks, is killed.
+    fn await_answer(
+        &self,
+        state: &mut State,
+        id: u64,
+        on_page: &dyn Fn(usize, usize),
+        timeout: Duration,
+    ) -> Result<Answer> {
         loop {
             let running = state
                 .running
@@ -756,10 +1020,22 @@ impl OcrWorker {
                     failed_pages,
                     first_error,
                 }) if reply == id => {
-                    return Ok(OcrPages {
+                    return Ok(Answer::Pages(OcrPages {
                         texts: pages,
                         failed: failed_pages,
                         first_error,
+                    }))
+                }
+                Ok(Reply::Lines {
+                    id: reply,
+                    width,
+                    height,
+                    lines,
+                }) if reply == id => {
+                    return Ok(Answer::Lines {
+                        width,
+                        height,
+                        lines,
                     })
                 }
                 Ok(Reply::Failed { id: reply, error }) if reply == id => {
@@ -981,6 +1257,7 @@ mod tests {
             dpi: 300,
             system_dpi: None,
             office: None,
+            image_png: None,
         };
         let line = serde_json::to_string(&request).unwrap();
         assert!(!line.contains('\n'));
@@ -1026,6 +1303,7 @@ mod tests {
             dpi: 300,
             system_dpi: None,
             office: None,
+            image_png: None,
         };
         let input = format!("{}\nnot json\n\n", serde_json::to_string(&missing).unwrap());
         let mut output = Vec::new();
@@ -1044,6 +1322,194 @@ mod tests {
             matches!(&replies[1], Reply::Failed { id: 0, error } if error.contains("unreadable request")),
             "{replies:?}"
         );
+    }
+
+    #[test]
+    fn reply_lines_round_trips_as_json() {
+        let lines = Reply::Lines {
+            id: 9,
+            width: 600,
+            height: 200,
+            lines: vec![LineBox {
+                text: "Submit form".to_string(),
+                score: 0.96875,
+                bounds: crate::processing::ocr::OcrBox {
+                    x: 44.5,
+                    y: 43.25,
+                    width: 153.0,
+                    height: 25.5,
+                },
+            }],
+        };
+        let line = serde_json::to_string(&lines).unwrap();
+        assert!(!line.contains('\n'));
+        assert!(line.starts_with(r#"{"reply":"lines","id":9,"#), "{line}");
+        assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), lines);
+        // A request without an image reads as one (the indexing child's).
+        let request: Request = serde_json::from_str(
+            r#"{"id":1,"kind":"image","path":"a.png","engine":"ppocr","model_dir":null,"dpi":300,"system_dpi":null}"#,
+        )
+        .unwrap();
+        assert_eq!(request.image_png, None);
+        assert!(!serde_json::to_string(&request)
+            .unwrap()
+            .contains("image_png"));
+    }
+
+    #[test]
+    fn normal_priority_arg_is_parsed() {
+        assert_eq!(
+            WorkerArgs::parse(["--ocr-worker", "--ocr-priority=normal"]).priority,
+            OcrPriority::Normal
+        );
+        assert_eq!(
+            WorkerArgs::parse(["--ocr-worker"]).priority,
+            OcrPriority::Background
+        );
+        // Arguments the child does not know (a test harness's) are ignored.
+        assert_eq!(
+            WorkerArgs::parse(["--exact", "a::test", "--", NORMAL_PRIORITY_ARG]).priority,
+            OcrPriority::Normal
+        );
+        assert_eq!(
+            WorkerArgs::parse(Vec::<OsString>::new()),
+            WorkerArgs::default()
+        );
+        assert_eq!(
+            OcrWorker::new(cannot_start()).priority(),
+            OcrPriority::Background
+        );
+        assert_eq!(
+            screen_ocr_worker(cannot_start(), Some(PathBuf::from("models/pp-ocrv6"))).priority(),
+            OcrPriority::Normal
+        );
+    }
+
+    /// A command that never starts.
+    fn cannot_start() -> WorkerCommand {
+        WorkerCommand {
+            program: PathBuf::from("this-ocr-worker-does-not-exist"),
+            args: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+
+    /// An image sent in the request is read from memory, whatever the
+    /// request's path and kind say, and answered with its lines.
+    #[test]
+    fn request_with_image_png_ignores_path() {
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD
+            .encode(crate::processing::ocr::screen_fixture::png());
+        let request = |id: u64, engine: WorkerEngine| Request {
+            id,
+            kind: FileKind::Pdf,
+            path: PathBuf::new(),
+            engine,
+            model_dir: None,
+            dpi: 0,
+            system_dpi: None,
+            office: None,
+            image_png: Some(png.clone()),
+        };
+        let input = [
+            request(1, WorkerEngine::PpOcr),
+            request(2, WorkerEngine::System),
+        ]
+        .map(|r| serde_json::to_string(&r).unwrap())
+        .join("\n");
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let replies: Vec<Reply> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        // PP-OCRv6 needs its model; the empty path was never opened.
+        assert!(
+            matches!(&replies[0], Reply::Failed { id: 1, error } if error.contains("model directory")),
+            "{replies:?}"
+        );
+        if cfg!(windows) {
+            match &replies[1] {
+                Reply::Lines {
+                    id: 2,
+                    width: 600,
+                    height: 200,
+                    lines,
+                } => assert!(
+                    lines.iter().any(|l| l.text.contains("Submit form")),
+                    "{lines:?}"
+                ),
+                other => panic!("expected lines: {other:?}"),
+            }
+        } else {
+            assert!(
+                matches!(&replies[1], Reply::Failed { id: 2, error } if error.contains("only on Windows")),
+                "{replies:?}"
+            );
+        }
+    }
+
+    /// The test binary as the screen worker's child: at normal priority, its
+    /// priority argument after libtest's own (`--` ends them).
+    fn screen_test_child() -> OcrWorker {
+        let mut command = test_child().command().clone();
+        command.args.push("--".into());
+        OcrWorker::with_page_timeout(command, Duration::from_secs(120))
+            .with_priority(OcrPriority::Normal)
+    }
+
+    /// The screen worker's child takes an image in memory and answers with
+    /// its lines (Windows OCR here; PP-OCRv6 below, with the models).
+    #[cfg(windows)]
+    #[test]
+    fn a_normal_priority_child_reads_an_image_from_memory() {
+        let worker = screen_test_child();
+        let png = crate::processing::ocr::screen_fixture::png();
+        let (width, height, lines) = worker.read_lines_with(&png, WorkerEngine::System).unwrap();
+        assert_eq!((width, height), (600, 200));
+        assert!(
+            lines.iter().any(|l| l.text.contains("Reviewer 2 comments")),
+            "{lines:?}"
+        );
+        assert!(worker.is_running());
+        worker.stop();
+    }
+
+    /// The screen worker's child reads an image from memory with PP-OCRv6:
+    /// the path pasted images take on a Mac.
+    #[test]
+    #[cfg_attr(
+        not(shodh_test_models),
+        ignore = "requires SHODH_TEST_MODELS containing pp-ocrv6/"
+    )]
+    fn the_screen_worker_reads_lines_with_ppocr_in_the_child() {
+        use crate::processing::ocr::screen_fixture;
+        let root = std::env::var_os("SHODH_TEST_MODELS").expect("SHODH_TEST_MODELS");
+        let worker = screen_test_child();
+        assert!(
+            worker.read_lines(b"not used").is_err(),
+            "no model directory yet"
+        );
+        worker.set_model_dir(Some(super::super::model_dir(Path::new(&root))));
+        let (width, height, lines) = worker.read_lines(&screen_fixture::png()).unwrap();
+        assert_eq!((width, height), (600, 200));
+        let img = screen_fixture::image();
+        for (text, top, bottom) in screen_fixture::LINES {
+            let found = lines
+                .iter()
+                .find(|l| l.text.contains(text))
+                .unwrap_or_else(|| panic!("{text:?} not read: {lines:?}"));
+            let ink = screen_fixture::ink(&img, top, bottom);
+            assert!(
+                screen_fixture::near(found.bounds, ink, 6.0),
+                "{text:?}: box {:?}, ink {ink:?}",
+                found.bounds
+            );
+        }
+        worker.stop();
     }
 
     /// Set in the environment of the child the tests start: this test

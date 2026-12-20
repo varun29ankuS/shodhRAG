@@ -6,14 +6,18 @@
 use anyhow::{Context, Result};
 use std::path::Path;
 
-use super::ocr::OcrPages;
+use super::ocr::{LineBox, OcrBox, OcrPages};
 
 use windows::core::HSTRING;
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Graphics::Imaging::{BitmapDecoder, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::StorageFile;
-use windows::Storage::Streams::InMemoryRandomAccessStream;
+use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+
+/// Windows OCR gives no confidence for what it reads: each line it returns
+/// carries this score (the confidence pasted images read by it always showed).
+pub const SYSTEM_LINE_SCORE: f32 = 0.9;
 
 /// Device-independent pixels per inch: Windows.Data.Pdf page sizes are in DIPs.
 const DIPS_PER_INCH: f64 = 96.0;
@@ -221,7 +225,158 @@ pub fn ocr_image(path: &Path) -> Result<String> {
     Ok(text)
 }
 
+/// The lines Windows OCR reads on an image in memory (`width` x `height`
+/// pixels, RGBA, row by row), each with its box in the image's pixels: the
+/// union of its words' boxes. Nothing is written to disk. An image larger
+/// than the engine reads ([`OcrEngine::MaxImageDimension`]) is read scaled
+/// down, and its boxes are given back in the image's own pixels.
+pub fn ocr_lines_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<LineBox>> {
+    let expected = width as usize * height as usize * 4;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        anyhow::bail!(
+            "an image of {width} x {height} pixels needs {expected} bytes of RGBA, not {}",
+            rgba.len()
+        );
+    }
+    let max_side = OcrEngine::MaxImageDimension().context("Failed to get the OCR image limit")?;
+    let longer = width.max(height);
+    let scaled;
+    let (w, h, pixels) = if longer > max_side {
+        let factor = max_side as f64 / longer as f64;
+        let w = ((width as f64 * factor).round() as u32).clamp(1, max_side);
+        let h = ((height as f64 * factor).round() as u32).clamp(1, max_side);
+        let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+            .context("the image's pixels do not match its size")?;
+        scaled = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
+        (w, h, scaled.as_raw().as_slice())
+    } else {
+        (width, height, rgba)
+    };
+    // Windows' bitmaps are BGRA.
+    let mut bgra = pixels.to_vec();
+    for px in bgra.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let writer = DataWriter::new().context("Failed to create a data writer")?;
+    writer
+        .WriteBytes(&bgra)
+        .context("Failed to write the image's pixels")?;
+    drop(bgra);
+    let buffer = writer
+        .DetachBuffer()
+        .context("Failed to take the image's buffer")?;
+    let bitmap =
+        SoftwareBitmap::CreateCopyFromBuffer(&buffer, BitmapPixelFormat::Bgra8, w as i32, h as i32)
+            .context("Failed to create a bitmap of the image")?;
+    let result = engine()?
+        .RecognizeAsync(&bitmap)
+        .context("Failed to create OCR async op")?
+        .get()
+        .context("OCR recognition failed")?;
+    // Boxes in the image's own pixels.
+    let back = width as f32 / w as f32;
+    let lines = result.Lines().context("Failed to get the OCR lines")?;
+    let mut out = Vec::new();
+    for i in 0..lines.Size().context("Failed to count the OCR lines")? {
+        let line = lines.GetAt(i).context("Failed to get an OCR line")?;
+        let text = line
+            .Text()
+            .context("Failed to get an OCR line's text")?
+            .to_string();
+        if text.trim().is_empty() {
+            continue;
+        }
+        let words = line.Words().context("Failed to get an OCR line's words")?;
+        let (mut left, mut top, mut right, mut bottom) = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for j in 0..words
+            .Size()
+            .context("Failed to count an OCR line's words")?
+        {
+            let rect = words
+                .GetAt(j)
+                .and_then(|word| word.BoundingRect())
+                .context("Failed to get an OCR word's box")?;
+            left = left.min(rect.X);
+            top = top.min(rect.Y);
+            right = right.max(rect.X + rect.Width);
+            bottom = bottom.max(rect.Y + rect.Height);
+        }
+        if left > right || top > bottom {
+            continue;
+        }
+        out.push(LineBox {
+            text: text.trim().to_string(),
+            score: SYSTEM_LINE_SCORE,
+            bounds: OcrBox {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            }
+            .scaled(back),
+        });
+    }
+    Ok(out)
+}
+
 /// Check if Windows OCR is available on this system.
 pub fn is_ocr_available() -> bool {
     OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::processing::ocr::screen_fixture;
+
+    /// Files a read could have left in the temporary folder.
+    fn ocr_temp_files() -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(std::env::temp_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("shodh_ocr_"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn windows_lines_come_from_memory_with_boxes() {
+        let before = ocr_temp_files();
+        let img = screen_fixture::image();
+        let rgba = image::DynamicImage::ImageRgb8(img.clone()).to_rgba8();
+        let lines = ocr_lines_rgba(rgba.width(), rgba.height(), rgba.as_raw()).unwrap();
+        for (text, top, bottom) in screen_fixture::LINES {
+            let found = lines
+                .iter()
+                .find(|l| l.text.contains(text))
+                .unwrap_or_else(|| panic!("{text:?} not read: {lines:?}"));
+            let ink = screen_fixture::ink(&img, top, bottom);
+            assert!(
+                screen_fixture::near(found.bounds, ink, 6.0),
+                "{text:?}: box {:?}, ink {ink:?}",
+                found.bounds
+            );
+            assert_eq!(found.score, SYSTEM_LINE_SCORE);
+        }
+        assert_eq!(
+            ocr_temp_files(),
+            before,
+            "a read wrote to the temporary folder"
+        );
+        // Pixels that do not match the size are refused, not read.
+        assert!(ocr_lines_rgba(600, 200, &rgba.as_raw()[..100]).is_err());
+        assert!(ocr_lines_rgba(0, 0, &[]).is_err());
+    }
 }

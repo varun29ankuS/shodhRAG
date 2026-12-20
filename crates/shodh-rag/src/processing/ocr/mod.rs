@@ -15,6 +15,9 @@
 //!
 //! OCR runs behind the user's work: half the logical cores, at below-normal
 //! priority ([`priority`]). The app runs it in a child process ([`worker`]).
+//! Reads the user waits for (a window on screen, a pasted image) run in a
+//! child of their own at normal priority ([`worker::screen_ocr_worker`]) and
+//! return each line with its box ([`PpOcr::read_lines`]).
 
 pub mod cache;
 pub mod det;
@@ -34,10 +37,12 @@ use image::RgbImage;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Value;
+use serde::{Deserialize, Serialize};
 
 use crate::embeddings::model_store::OCR_MODEL_DIR;
 use det::{DetBox, DetParams};
 use geometry::Quad;
+pub use priority::OcrPriority;
 use rec::{Charset, Recognized};
 
 /// Id of the model set, recorded in the metadata of documents it read.
@@ -129,6 +134,109 @@ impl OcrPage {
     pub fn text(&self) -> String {
         order::page_text(&self.blocks())
     }
+
+    /// Each line with its axis-aligned box, kept inside the page, sorted by
+    /// top edge and then left edge. That is not reading order (columns,
+    /// tables and lines of a row sharing no top edge are not grouped): read
+    /// text in order with [`lines_text`] or [`order::reading_order`].
+    pub fn line_boxes(&self) -> Vec<LineBox> {
+        let (w, h) = (self.width as f32, self.height as f32);
+        let mut lines: Vec<LineBox> = self
+            .lines
+            .iter()
+            .map(|line| {
+                let (left, top, right, bottom) = line.quad.bounds();
+                let (left, right) = (left.clamp(0.0, w), right.clamp(0.0, w));
+                let (top, bottom) = (top.clamp(0.0, h), bottom.clamp(0.0, h));
+                LineBox {
+                    text: line.text.clone(),
+                    score: line.score,
+                    bounds: OcrBox {
+                        x: left,
+                        y: top,
+                        width: right - left,
+                        height: bottom - top,
+                    },
+                }
+            })
+            .collect();
+        lines.sort_by(|a, b| {
+            a.bounds
+                .y
+                .total_cmp(&b.bounds.y)
+                .then(a.bounds.x.total_cmp(&b.bounds.x))
+        });
+        lines
+    }
+}
+
+/// A box on an image, in its pixels: left, top, width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OcrBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl OcrBox {
+    /// The same box on the image scaled by `sx` across and `sy` down.
+    pub fn scaled(self, sx: f32, sy: f32) -> Self {
+        Self {
+            x: self.x * sx,
+            y: self.y * sy,
+            width: self.width * sx,
+            height: self.height * sy,
+        }
+    }
+}
+
+/// The factors that take a box on an image of `from` pixels (width, height)
+/// to the same box on that image at `to` pixels: `(sx, sy)`.
+pub fn scale_factors(from: (u32, u32), to: (u32, u32)) -> (f32, f32) {
+    (
+        to.0 as f32 / from.0.max(1) as f32,
+        to.1 as f32 / from.1.max(1) as f32,
+    )
+}
+
+/// One line OCR read on an image: its text, its confidence (0 to 1) and its
+/// box in the image's pixels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LineBox {
+    pub text: String,
+    pub score: f32,
+    pub bounds: OcrBox,
+}
+
+/// The text of `lines` in reading order ([`order`]): blocks separated by
+/// blank lines, the lines of a block by newlines, a table row as one line.
+pub fn lines_text(lines: &[LineBox]) -> String {
+    let quads: Vec<(Quad, &str)> = lines
+        .iter()
+        .map(|line| {
+            let b = line.bounds;
+            let (l, t, r, bt) = (b.x, b.y, b.x + b.width, b.y + b.height);
+            (
+                Quad([
+                    geometry::Point::new(l, t),
+                    geometry::Point::new(r, t),
+                    geometry::Point::new(r, bt),
+                    geometry::Point::new(l, bt),
+                ]),
+                line.text.as_str(),
+            )
+        })
+        .collect();
+    order::page_text(&order::reading_order(&quads))
+}
+
+/// The mean confidence of `lines` (0 when there are none).
+pub fn mean_score(lines: &[LineBox]) -> f32 {
+    if lines.is_empty() {
+        return 0.0;
+    }
+    lines.iter().map(|l| l.score).sum::<f32>() / lines.len() as f32
 }
 
 /// `PostProcess` values of a detector's `inference.yml` (`thresh`,
@@ -175,6 +283,9 @@ pub struct OcrSettings {
     pub det_band_pixels: u32,
     /// Intra-op threads of each session, the calling thread included.
     pub threads: usize,
+    /// Whose work the sessions read for: [`OcrPriority::Background`] runs
+    /// their threads below normal ([`priority::BackgroundThreads`]).
+    pub priority: OcrPriority,
 }
 
 impl Default for OcrSettings {
@@ -182,16 +293,18 @@ impl Default for OcrSettings {
         Self {
             det_band_pixels: DET_BAND_PIXELS,
             threads: priority::ocr_threads(),
+            priority: OcrPriority::Background,
         }
     }
 }
 
-/// An ONNX session on `threads` intra-op threads. The threads ONNX Runtime
-/// starts run below normal priority ([`priority::BackgroundThreads`]) and
-/// sleep between operators instead of spinning, so a page being read does
-/// not keep idle cores busy.
-fn session(bytes: &[u8], threads: usize) -> Result<Session> {
-    Session::builder()
+/// An ONNX session on `threads` intra-op threads. At
+/// [`OcrPriority::Background`] the threads ONNX Runtime starts run below
+/// normal priority ([`priority::BackgroundThreads`]). They sleep between
+/// operators instead of spinning, so a page being read does not keep idle
+/// cores busy.
+fn session(bytes: &[u8], threads: usize, level: OcrPriority) -> Result<Session> {
+    let builder = Session::builder()
         .map_err(|e| anyhow!("ONNX session builder: {e:?}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| anyhow!("ONNX optimization level: {e:?}"))?
@@ -200,9 +313,14 @@ fn session(bytes: &[u8], threads: usize) -> Result<Session> {
         .with_inter_threads(1)
         .map_err(|e| anyhow!("ONNX inter threads: {e:?}"))?
         .with_intra_op_spinning(false)
-        .map_err(|e| anyhow!("ONNX intra-op spinning: {e:?}"))?
-        .with_thread_manager(priority::BackgroundThreads)
-        .map_err(|e| anyhow!("ONNX thread manager: {e:?}"))?
+        .map_err(|e| anyhow!("ONNX intra-op spinning: {e:?}"))?;
+    let builder = match level {
+        OcrPriority::Background => builder
+            .with_thread_manager(priority::BackgroundThreads)
+            .map_err(|e| anyhow!("ONNX thread manager: {e:?}"))?,
+        OcrPriority::Normal => builder,
+    };
+    builder
         // No arena and no memory pattern (as for the embedder): activations
         // are freed after each page instead of staying resident at the size
         // of the largest page seen.
@@ -255,8 +373,10 @@ impl PpOcr {
         let params = det_params(&text(DET_CONFIG_FILE)?, settings.det_band_pixels)?;
         let charset = Charset::from_inference_yml(&text(REC_CONFIG_FILE)?)?;
         let threads = settings.threads.max(1);
-        let det = session(&read(DET_MODEL_FILE)?, threads).context("loading the OCR detector")?;
-        let rec = session(&read(REC_MODEL_FILE)?, threads).context("loading the OCR recogniser")?;
+        let det = session(&read(DET_MODEL_FILE)?, threads, settings.priority)
+            .context("loading the OCR detector")?;
+        let rec = session(&read(REC_MODEL_FILE)?, threads, settings.priority)
+            .context("loading the OCR recogniser")?;
         Ok(Self {
             det: Mutex::new(det),
             rec: Mutex::new(rec),
@@ -395,6 +515,13 @@ impl PpOcr {
             lines,
         })
     }
+
+    /// Reads `img` ([`Self::read_page`]): each line with its box in the
+    /// image's pixels, sorted by top edge then left edge, not in reading
+    /// order ([`OcrPage::line_boxes`]).
+    pub fn read_lines(&self, img: &RgbImage) -> Result<Vec<LineBox>> {
+        Ok(self.read_page(img)?.line_boxes())
+    }
 }
 
 /// What OCR read from each page of a file, in order, and the pages it could
@@ -473,9 +600,258 @@ pub fn read_image(model: &PpOcr, path: &Path) -> Result<String> {
     Ok(model.read_page(&img)?.text())
 }
 
+/// The screen fixture: two lines of text drawn at known places, for the line
+/// box tests here, in the OCR child and in Windows OCR.
+#[cfg(test)]
+pub(crate) mod screen_fixture {
+    use super::OcrBox;
+    use image::RgbImage;
+
+    /// Each line of the fixture and the rows it was drawn in.
+    pub const LINES: [(&str, u32, u32); 2] =
+        [("Submit form", 0, 100), ("Reviewer 2 comments", 100, 200)];
+
+    /// `tests/fixtures/ocr/screen_lines.png`: 600 x 200 pixels, black Arial
+    /// at 28 px on white, "Submit form" drawn at (40, 40) and "Reviewer 2
+    /// comments" at (40, 120).
+    pub fn png() -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ocr/screen_lines.png");
+        std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
+    }
+
+    pub fn image() -> RgbImage {
+        image::load_from_memory(&png())
+            .expect("the screen fixture is a PNG")
+            .to_rgb8()
+    }
+
+    /// The box of the ink (pixels darker than mid-grey) in rows `top..bottom`.
+    pub fn ink(img: &RgbImage, top: u32, bottom: u32) -> OcrBox {
+        let (mut left, mut right, mut first, mut last) = (u32::MAX, 0, u32::MAX, 0);
+        for y in top..bottom.min(img.height()) {
+            for x in 0..img.width() {
+                if img.get_pixel(x, y).0.iter().all(|&c| c < 128) {
+                    left = left.min(x);
+                    right = right.max(x);
+                    first = first.min(y);
+                    last = last.max(y);
+                }
+            }
+        }
+        assert!(left <= right, "no ink in rows {top}..{bottom}");
+        OcrBox {
+            x: left as f32,
+            y: first as f32,
+            width: (right + 1 - left) as f32,
+            height: (last + 1 - first) as f32,
+        }
+    }
+
+    /// Whether each side of `found` is within `tolerance` pixels of the same
+    /// side of `expected`.
+    pub fn near(found: OcrBox, expected: OcrBox, tolerance: f32) -> bool {
+        let sides = |b: OcrBox| [b.x, b.y, b.x + b.width, b.y + b.height];
+        sides(found)
+            .iter()
+            .zip(sides(expected))
+            .all(|(f, e)| (f - e).abs() <= tolerance)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_screen_fixture_has_its_lines_where_they_were_drawn() {
+        let img = screen_fixture::image();
+        assert_eq!(img.dimensions(), (600, 200));
+        // Measured when the fixture was drawn.
+        let expected = [
+            OcrBox {
+                x: 46.0,
+                y: 46.0,
+                width: 149.0,
+                height: 20.0,
+            },
+            OcrBox {
+                x: 47.0,
+                y: 126.0,
+                width: 271.0,
+                height: 20.0,
+            },
+        ];
+        for ((_, top, bottom), expected) in screen_fixture::LINES.iter().zip(expected) {
+            assert_eq!(screen_fixture::ink(&img, *top, *bottom), expected);
+        }
+    }
+
+    /// A line box from its edges.
+    fn line(text: &str, left: f32, top: f32, right: f32, bottom: f32) -> LineBox {
+        LineBox {
+            text: text.to_string(),
+            score: 0.9,
+            bounds: OcrBox {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            },
+        }
+    }
+
+    #[test]
+    fn line_boxes_stay_on_the_page_and_go_top_to_bottom() {
+        let quad = |l: f32, t: f32, r: f32, b: f32| {
+            Quad([
+                geometry::Point::new(l, t),
+                geometry::Point::new(r, t),
+                geometry::Point::new(r, b),
+                geometry::Point::new(l, b),
+            ])
+        };
+        let page = OcrPage {
+            width: 200,
+            height: 100,
+            lines: vec![
+                OcrLine {
+                    quad: quad(10.0, 60.0, 90.0, 80.0),
+                    text: "second".to_string(),
+                    score: 0.8,
+                },
+                // Unclipped past the page's edges.
+                OcrLine {
+                    quad: quad(-3.0, -2.0, 205.0, 18.0),
+                    text: "first".to_string(),
+                    score: 0.7,
+                },
+            ],
+        };
+        assert_eq!(
+            page.line_boxes(),
+            vec![
+                LineBox {
+                    text: "first".to_string(),
+                    score: 0.7,
+                    bounds: OcrBox {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 200.0,
+                        height: 18.0,
+                    },
+                },
+                LineBox {
+                    text: "second".to_string(),
+                    score: 0.8,
+                    bounds: OcrBox {
+                        x: 10.0,
+                        y: 60.0,
+                        width: 80.0,
+                        height: 20.0,
+                    },
+                },
+            ]
+        );
+    }
+
+    /// Lines in any order read as the page does: a row left to right, blocks
+    /// apart by a blank line.
+    #[test]
+    fn boxes_scale_across_and_down_separately() {
+        let b = OcrBox {
+            x: 10.0,
+            y: 20.0,
+            width: 30.0,
+            height: 40.0,
+        };
+        assert_eq!(
+            b.scaled(2.0, 0.5),
+            OcrBox {
+                x: 20.0,
+                y: 10.0,
+                width: 60.0,
+                height: 20.0,
+            }
+        );
+        // A 1000 x 300 image read at 500 x 100: its boxes go back by 2 and 3.
+        assert_eq!(scale_factors((500, 100), (1000, 300)), (2.0, 3.0));
+        assert_eq!(scale_factors((640, 480), (640, 480)), (1.0, 1.0));
+    }
+
+    /// The code that reads images from memory (the OCR child's request
+    /// handling, Windows OCR) writes no file: no screenshot or pasted image
+    /// reaches the disk.
+    #[test]
+    fn in_memory_ocr_writes_no_file() {
+        for (name, source) in [
+            ("worker.rs", include_str!("worker.rs")),
+            ("windows_ocr.rs", include_str!("../windows_ocr.rs")),
+        ] {
+            // The file's own code: everything before its top-level tests.
+            let code = source.split("\nmod tests {").next().unwrap_or(source);
+            assert!(code.len() < source.len(), "{name} has no tests module");
+            for written in [
+                "fs::write",
+                "File::create",
+                "OpenOptions",
+                "temp_dir",
+                ".save(",
+                "save_with_format",
+                "CreateFileAsync",
+            ] {
+                assert!(!code.contains(written), "{written} in {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_read_as_text_in_reading_order() {
+        let lines = [
+            line("comments", 160.0, 126.0, 300.0, 146.0),
+            line("form", 140.0, 46.0, 200.0, 66.0),
+            line("Reviewer 2", 40.0, 126.0, 150.0, 146.0),
+            line("Submit", 40.0, 46.0, 130.0, 66.0),
+        ];
+        assert_eq!(lines_text(&lines), "Submit form\n\nReviewer 2 comments");
+        assert_eq!(lines_text(&[]), "");
+        assert!((mean_score(&lines) - 0.9).abs() < 1e-6);
+        assert_eq!(mean_score(&[]), 0.0);
+    }
+
+    /// PP-OCRv6 at normal priority reads each line of a screen with a box
+    /// around its ink.
+    #[test]
+    #[cfg_attr(
+        not(shodh_test_models),
+        ignore = "requires SHODH_TEST_MODELS containing pp-ocrv6/"
+    )]
+    fn read_lines_returns_each_line_with_its_box() {
+        let root = std::env::var_os("SHODH_TEST_MODELS").expect("SHODH_TEST_MODELS");
+        let ocr = PpOcr::load_with(
+            &model_dir(Path::new(&root)),
+            OcrSettings {
+                priority: OcrPriority::Normal,
+                ..OcrSettings::default()
+            },
+        )
+        .unwrap();
+        let img = screen_fixture::image();
+        let lines = ocr.read_lines(&img).unwrap();
+        for (text, top, bottom) in screen_fixture::LINES {
+            let found = lines
+                .iter()
+                .find(|l| l.text.contains(text))
+                .unwrap_or_else(|| panic!("{text:?} not read: {lines:?}"));
+            let ink = screen_fixture::ink(&img, top, bottom);
+            assert!(
+                screen_fixture::near(found.bounds, ink, 6.0),
+                "{text:?}: box {:?}, ink {ink:?}",
+                found.bounds
+            );
+            assert!(found.score >= MIN_LINE_SCORE, "{found:?}");
+        }
+    }
 
     const DET_YML: &str = "Global:\n  model_name: PP-OCRv6_small_det\nPostProcess:\n  box_thresh: 0.45\n  max_candidates: 3000\n  name: DBPostProcess\n  thresh: 0.2\n  unclip_ratio: 1.4\nPreProcess:\n  transform_ops:\n  - DecodeImage:\n      channel_first: false\n";
 

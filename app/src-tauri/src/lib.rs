@@ -40,6 +40,7 @@ mod recall_commands;
 mod reminders;
 mod research_commands;
 mod scan_reader;
+mod screen_context;
 mod search_model_switch;
 mod search_models_commands;
 mod shutdown;
@@ -512,9 +513,27 @@ pub fn run() {
             // threads never stay in the app, and a stuck reader can be killed.
             match shodh_rag::processing::ocr::worker::WorkerCommand::current_exe() {
                 Ok(command) => {
-                    let worker = default_rag.use_ocr_worker(command);
-                    // The legacy Office reader's child is stopped when idle too.
-                    let mut children = vec![worker as Arc<dyn shodh_rag::lazy_model::IdleUnload>];
+                    let worker = default_rag.use_ocr_worker(command.clone());
+                    // Pasted images (and screen reads) are read in a child of their
+                    // own at normal priority, so they never wait behind indexing,
+                    // with the model the indexing child reads with (read at each
+                    // image: the model may be installed after start-up). The child
+                    // starts on the first image.
+                    let screen_worker = shodh_rag::processing::ocr::worker::screen_ocr_worker(
+                        command,
+                        default_rag.ocr_model_dir(),
+                    );
+                    let index_worker = worker.clone();
+                    app.manage(screen_context::ocr::ScreenOcr::new(
+                        Some(screen_worker.clone()),
+                        Arc::new(move || index_worker.model_dir()),
+                    ));
+                    // The legacy Office reader's and the screen reader's children
+                    // are stopped when idle too.
+                    let mut children = vec![
+                        worker as Arc<dyn shodh_rag::lazy_model::IdleUnload>,
+                        screen_worker as Arc<dyn shodh_rag::lazy_model::IdleUnload>,
+                    ];
                     if let Some(office) = default_rag.office_worker() {
                         children.push(office as Arc<dyn shodh_rag::lazy_model::IdleUnload>);
                     }
@@ -523,10 +542,19 @@ pub fn run() {
                         shodh_rag::processing::ocr::worker::IDLE,
                     ));
                 }
-                Err(e) => tracing::warn!(
-                    error = %format!("{e:#}"),
-                    "OCR runs in the app process: its executable was not found"
-                ),
+                Err(e) => {
+                    tracing::warn!(
+                        error = %format!("{e:#}"),
+                        "OCR runs in the app process: its executable was not found"
+                    );
+                    // No OCR child: pasted images are read by the system OCR
+                    // where there is one, and say they could not be read elsewhere.
+                    let model_dir = default_rag.ocr_model_dir();
+                    app.manage(screen_context::ocr::ScreenOcr::new(
+                        None,
+                        Arc::new(move || model_dir.clone()),
+                    ));
+                }
             }
             // The embedding, reranker, OCR, answer checking and table models load on
             // first use; unload them when idle.

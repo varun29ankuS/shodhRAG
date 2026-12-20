@@ -4,6 +4,21 @@
 //! lowered, never the process: the thread that reads a scan is lowered while it
 //! reads ([`BelowNormal`]) and the threads ONNX Runtime starts for the OCR
 //! sessions are lowered for their life ([`BackgroundThreads`]).
+//!
+//! Reads the user is waiting for (a window read for a question, a pasted
+//! image) run at normal priority instead ([`OcrPriority::Normal`]): they are
+//! the user's work, and must not wait behind a library being indexed.
+
+/// Whose work an OCR model reads for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OcrPriority {
+    /// Behind the user's work (indexing scans): its threads run below normal.
+    #[default]
+    Background,
+    /// The user is waiting for it (a screen read, a pasted image): its threads
+    /// run at the priority they start with.
+    Normal,
+}
 
 /// Intra-op threads of each OCR session: half the logical cores, at least
 /// one. The thread that runs a session counts as one of them.

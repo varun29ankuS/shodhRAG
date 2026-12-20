@@ -739,6 +739,20 @@ jobs:
           --nocapture
           --test-threads=1
 
+      # PP-OCRv6 reads each line of a screen image with its box, in this
+      # process and in the screen OCR child (normal priority, the image sent
+      # in memory: pasted images and window reads). The same test binary as
+      # the model tests above.
+      - name: Model tests (OCR lines)
+        env:
+          SHODH_TEST_MODELS: ${{ runner.temp }}/shodh-models
+        run: >
+          cargo test --package shodh-rag --lib --
+          read_lines_returns_each_line_with_its_box
+          the_screen_worker_reads_lines_with_ppocr_in_the_child
+          --nocapture
+          --test-threads=1
+
       - name: Retrieval eval
         run: >
           cargo run --package shodh-eval -- retrieval
@@ -998,6 +1012,19 @@ jobs:
           cargo test --package shodh-rag --lib --
           embeddings::e5::
           the_real_model_switches_fp16_to_int8_and_back_and_search_stays_right
+          --nocapture
+          --test-threads=1
+
+      # PP-OCRv6 reads each line of a screen image with its box, in this
+      # process and in the screen OCR child: how a Mac reads pasted images
+      # (it has no system OCR).
+      - name: Model tests (OCR lines)
+        env:
+          SHODH_TEST_MODELS: ${{ runner.temp }}/shodh-models
+        run: >
+          cargo test --package shodh-rag --lib --
+          read_lines_returns_each_line_with_its_box
+          the_screen_worker_reads_lines_with_ppocr_in_the_child
           --nocapture
           --test-threads=1
 

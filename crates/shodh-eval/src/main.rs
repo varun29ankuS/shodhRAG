@@ -208,6 +208,7 @@ async fn run(command: &str, rest: &[String]) -> Result<ExitCode> {
                             det_band_pixels: args
                                 .number("det-band-pixels", defaults.det_band_pixels)?,
                             threads: args.number("threads", defaults.threads)?,
+                            priority: defaults.priority,
                         },
                         worker: args.flag("worker"),
                     }

@@ -57,8 +57,9 @@ Where Shodh is meant to be better than both:
   grant the permissions again** until the app is signed with a stable identity. The panel must detect a lost grant
   and say so in one line with the button that fixes it, never fail silently.
 - **macOS minimum is 13.3.** Window screenshots: ScreenCaptureKit's screenshot API needs macOS 14;
-  `CGWindowListCreateImage` is deprecated from 14 and unavailable in the macOS 15 SDK. The builder picks the route
-  that covers 13.3 and up, or proposes raising the minimum.
+  `CGWindowListCreateImage` is deprecated from 14 and unavailable in the macOS 15 SDK. Decided in the plan
+  (2026-12-20): accessibility reads work from 13.3; the OCR fallback uses ScreenCaptureKit and on 13.x the panel
+  says "This window needs macOS 14 to read." The minimum stays 13.3.
 - **Windows** cannot read windows running as administrator from a non-elevated Shodh; say so instead of failing.
 - **OCR models** (PP-OCR) are installed with the search models. Without them, Windows falls back to Windows OCR
   and macOS has no OCR: the panel says the window could not be read.
@@ -165,8 +166,9 @@ A small always-on-top Shodh window (`screen-panel` webview, its own capability),
     and OCRs it; the ring is drawn only if the same text is found there. This is a read the user asked for by
     clicking, and it is recorded like any read. (My call: the alternative, checking only that the window did not
     move, cannot see scrolling and would draw rings on the wrong thing.)
-- The ring lives in `screen-overlay`: a transparent, click-through, always-on-top webview with no commands at all
-  (it only listens for the ring's position). DPI and multi-monitor scaling are handled in the backend.
+- The ring is a small **native** window (decided in the plan, 2026-12-20): click-through, always on top, never
+  focused, no webview and so no capability at all. A transparent webview window would need Tauri's macOS private-API
+  flag. DPI and multi-monitor scaling are handled in the backend.
 - The ring disappears on any mouse click, on Esc, after 8 seconds, or when the window moves, resizes, closes or
   loses the front. Esc and the click watch are active only while a ring is shown.
 - Shodh's own windows do not count (my call, resolving a contradiction the builder check found): the panel holds
@@ -201,7 +203,7 @@ so pasting a screenshot into Ask works on macOS too.
   the window; the OCR fallback reads the same window's pixels; an elevated window returns the "administrator" result.
 - **macOS CI:** hosted runners cannot grant Accessibility, so the AX walker sits behind a trait tested with
   recorded trees; OCR fallback and pasted-image OCR are tested on fixture images.
-- **ACL tests** cover the two new webviews (exact command lists; the overlay has none).
+- **ACL tests** cover the panel's webview (exact command lists); the ring is native and has no webview.
 - **Footprint budget** must pass without a raised ceiling.
 - **UI:** screenshots of the panel, the read chip, a ring on a real window, and each error line, on Windows and
   macOS, attached to the PR.

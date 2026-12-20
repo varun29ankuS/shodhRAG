@@ -40,12 +40,34 @@
 
 | PR | Tasks | Ships |
 |---|---|---|
+| 0. Spike (throwaway, not merged) | 0 | Proof that a hidden or minimised main window still drives the panel |
 | A. OCR lines + macOS paste fix | 1–2 | Pasted images read on macOS; OCR returns lines with boxes from memory |
-| B. Reading a window | 3–7 | Hotkey, read, store, Activity, settings (no panel yet; the hotkey shows a notice with the word count) |
-| C. Panel and chat | 8–11 | The panel, new library-only chat per press, busy/Stop, Open in Ask |
+| B. Reading a window | 3–7 | Hotkey, read, store, Activity, settings, **off by default and no tip** (the hotkey shows a notice with the word count only when a tester turns it on) |
+| C. Panel and chat | 8–11 | The panel, new library-only chat per press, busy/Stop, Open in Ask; **turns the feature on by default and shows the tip** |
 | D. Pointing | 12–14 | Show me tags, re-check, native ring, dismissal |
 
-Each PR: branch from `master`, push, open, CI green, screenshots attached for UI changes (Windows + macOS where the feature runs), merge per the merge-when-green rule.
+PR A branches from `design/screen-context`, so the spec and this plan ship with the first PR; later PRs branch from `master`.
+Each PR: push, open, CI green, screenshots attached for UI changes (Windows + macOS where the feature runs), merge
+per the merge-when-green rule. No release is cut with PR B merged and PR C not merged unless the feature is off.
+
+### Task 0: Spike: does a hidden main window still drive the panel? (decides the architecture)
+
+The panel relays to `main`, where the Ask session runs (spec §5.3). The dock never needed `main` to work while
+hidden; the hotkey does (the user is in another app, Shodh often minimised or in the tray). `useDockBridge`
+publishes once per animation frame, and WebView2 and WKWebView stop animation frames and throttle timers in hidden
+windows.
+
+- [ ] **Step 1:** On a throwaway branch, publish snapshots on a timer-free path (on every session state change,
+  not `requestAnimationFrame`) and set the webview's background throttling off for `main` if Tauri 2.12 exposes it
+  (`background_throttling` / `BackgroundThrottlingPolicy::Disabled`; record which macOS versions honour it).
+- [ ] **Step 2:** Extend the CI launch tests ("Release builds / Launch test (Windows)" and "(macOS)") on that branch:
+  start the app, minimise `main`, then hide it to the tray; from the backend, start a chat turn against a local
+  stub model and count the snapshots a test webview receives over 10 s, and the delay from model token to snapshot.
+- [ ] **Step 3: Pass condition:** in both states on both OSes, every state change arrives and the token-to-snapshot
+  delay stays under 250 ms. Record the numbers.
+- [ ] **Step 4:** If it passes, carry the timer-free publish and the throttling setting into Task 8. If it fails on
+  either OS, **stop and report to the user**: the "one chat engine in main" design then changes (the session moves
+  to the backend), and that is the user's decision per the spec.
 
 ---
 
@@ -231,7 +253,8 @@ Each PR: branch from `master`, push, open, CI green, screenshots attached for UI
 
 **Interfaces:**
 - Produces:
-  - `ScreenPrefs { enabled: bool /*true*/, shortcut: String /*platform default*/, blocked_apps: Vec<String> /*empty; defaults live in filter.rs and always apply*/, tip_shown: bool }` at `AppSettings.screen`.
+  - `ScreenPrefs { enabled: bool /*false in PR B; Task 10 flips the default to true*/, shortcut: String /*platform default*/, blocked_apps: Vec<String> /*empty; defaults live in filter.rs and always apply*/, tip_shown: bool }` at `AppSettings.screen`.
+  - The tip below is compiled in only from PR C (Task 10 turns it on); PR B never shows it.
   - Commands (main only): `screen_context_status() -> ScreenStatus { enabled, shortcut, registered: bool, taken: bool, blocked_apps }`, `set_screen_context_enabled(enabled: bool)`, `set_screen_context_shortcut(shortcut: String) -> ScreenStatus`, `set_screen_blocked_apps(apps: Vec<String>)`. Each saves via `SettingsStore::update`, records `SettingsChange`, broadcasts, re-registers.
   - `hotkey::register(app: &AppHandle, prefs: &ScreenPrefs) -> Result<(), ShortcutTaken>`; on press: `read_front_window` then (PR B, before the panel exists) `notifications::app_notice` with `Read <app> · <N> words` or the outcome's line; PR C replaces this with the panel.
   - First successful registration with `tip_shown == false`: `app_notice("<shortcut>: ask about any window")`, then `tip_shown = true`.
@@ -239,7 +262,7 @@ Each PR: branch from `master`, push, open, CI green, screenshots attached for UI
 - Settings copy: row label `Screen`, switch label `Ask about any window`, shortcut field label `Shortcut`, state text `Taken` when `taken`, list label `Never read`.
 
 - [ ] **Step 1: Failing tests**
-  - `screen_prefs_default_on_with_platform_shortcut` (Windows `Ctrl+Alt+Space`, macOS `Option+Shift+Space`).
+  - `screen_prefs_default_off_with_platform_shortcut` (PR B: `enabled == false`; Windows `Ctrl+Alt+Space`, macOS `Option+Shift+Space`). Task 10 changes this test to default on.
   - `agent_cannot_write_screen_settings` (extends `denied_keys_are_never_writable`).
   - `registration_happens_only_in_startup_ready` (static scan: `hotkey::register` is called from `startup.rs::startup_ready` and `commands.rs` only, never from `lib.rs` setup).
   - `tip_shows_once` (two registrations → one notice).
@@ -247,7 +270,9 @@ Each PR: branch from `master`, push, open, CI green, screenshots attached for UI
   - The existing `every_ui_command_is_covered_...` and ACL `every_app_command_is_granted_...` fail until coverage and permissions list the commands.
 - [ ] **Step 2: Push + `npm test`; fail.**
 - [ ] **Step 3: Implement.** Verify both default shortcuts against Windows 11 / macOS 14–15 built-ins and common apps (Excel, VS Code, Chrome, Slack, Office IME); record the check in the PR; if one conflicts, pick another and update the Global Constraints line in this plan.
-- [ ] **Step 4: Push; CI green including "Footprint budget" without a ceiling change.**
+- [ ] **Step 4: Push; CI green including "Footprint budget" without a ceiling change.** First read
+  `scripts/measure-footprint.ps1` for everything it measures (not only time-to-window). If the plugin's `.plugin()`
+  setup in `lib.rs` shows any cost, add the plugin at runtime from `startup_ready` instead (`AppHandle::plugin`).
 - [ ] **Step 5: Commit** `Screen context: shortcut, settings and first-use tip`. **Open PR B** with screenshots of the Settings row and the notice on Windows and macOS.
 
 ### Task 8: The panel window and its relay
@@ -332,7 +357,10 @@ Each PR: branch from `master`, push, open, CI green, screenshots attached for UI
   - `drop_read_sends_without_screen_text`.
   - One test per non-`Read` outcome asserting the exact line above.
 - [ ] **Step 2: `npm test`; fail.**
-- [ ] **Step 3: Implement** (reducer + hook wiring effects to `ChatSessionContext` and `screen_panel_publish`).
+- [ ] **Step 3: Implement** (reducer + hook wiring effects to `ChatSessionContext` and `screen_panel_publish`),
+  publishing on the timer-free path and with the throttling setting proven in Task 0. Turn the feature on: flip
+  `ScreenPrefs.enabled` to default `true` (update the Task 7 test to `screen_prefs_default_on_with_platform_shortcut`)
+  and enable the one-time tip.
 - [ ] **Step 4: `npm test` + `npm run typecheck` pass; push; CI green.**
 - [ ] **Step 5: Commit** `Screen context: a new chat per press, busy and Stop, Open in Ask`.
 
@@ -401,6 +429,8 @@ Each PR: branch from `master`, push, open, CI green, screenshots attached for UI
 ---
 
 ## Self-review notes (done while writing)
-- Spec coverage: §5.1 → Task 7; §5.2 → Tasks 3–6; §5.3 → Tasks 8–11; §5.4 → Tasks 12–14; §5.5 → Tasks 6, 9; §5.6 → Tasks 7, 11; §5.7 → Task 2; §6 → tests per task, `macos-app` job (Task 5), screenshots per PR.
-- **One deviation from the spec, deliberate:** the ring is a native window, not a `screen-overlay` webview. A transparent top-level webview on macOS needs Tauri's private-API flag, and a native window needs no capability at all. Behaviour is unchanged.
-- The macOS 13.x OCR limit is new detail inside the spec's "builder picks the capture route": accessibility reads work on 13.3; the OCR fallback says "This window needs macOS 14 to read."
+- Spec coverage: §5.1 → Task 7; §5.2 → Tasks 3–6; §5.3 → Task 0 (hidden-main check) and Tasks 8–11; §5.4 → Tasks 12–14; §5.5 → Tasks 6, 9; §5.6 → Tasks 7, 11; §5.7 → Task 2; §6 → tests per task, `macos-app` job (Task 5), screenshots per PR.
+- Two changes from the first spec, shown to the user and written back into the spec (§3, §5.4): the ring is a native
+  window, not a `screen-overlay` webview (a transparent top-level webview on macOS needs Tauri's private-API flag;
+  a native window needs no capability); and on macOS 13.x the OCR fallback is unavailable ("This window needs macOS
+  14 to read."), while accessibility reads work from 13.3.

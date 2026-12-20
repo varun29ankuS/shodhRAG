@@ -54,6 +54,10 @@ tauri-plugin-autostart = "~2.5.1"
 tauri-plugin-single-instance = "=2.3.6"
 # Signed in-app updates from GitHub Releases (updater.rs). 2.14 needs tauri 2.12+.
 tauri-plugin-updater = "~2.14.1"
+# The screen context shortcut (screen_context/hotkey.rs). Added to the app at run
+# time, after the window's first load and only when the user turned it on, so it
+# costs nothing at start-up. 2.4 needs tauri 2.12+.
+tauri-plugin-global-shortcut = "~2.4.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -130,7 +134,37 @@ windows = { version = "0.58", features = [
     "Win32_System_Power",
     # The launch probe's hit test of the main window's child webviews (launch_probe.rs).
     "Win32_UI_WindowsAndMessaging",
+    # Screen context (screen_context/platform/windows.rs): the front window's UI
+    # Automation tree, its selection and each element's bounds.
+    "Win32_UI_Accessibility",
+    # COM for UI Automation, its property values and its runtime ids (SAFEARRAY).
+    "Win32_System_Com",
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    # The front window's process: its executable and whether it runs elevated.
+    "Win32_System_Threading",
+    "Win32_Security",
+    # The window's pixels in memory for the OCR fallback (a memory DC, never a file).
+    "Win32_Graphics_Gdi",
+    # PrintWindow lives in the XPS namespace of the Win32 metadata.
+    "Win32_Storage_Xps",
+    # Window bounds in physical pixels whatever the display scale.
+    "Win32_UI_HiDpi",
 ] }
+
+# Screen context on macOS (screen_context/platform/macos.rs): the front app, its
+# accessibility tree, the Accessibility and Screen Recording permissions, and a
+# window's pixels through ScreenCaptureKit (macOS 14+) for the OCR fallback.
+# Versions match the objc2 0.6 / framework 0.3 crates Tauri already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "libc", "AXError", "AXUIElement", "AXValue", "HIServices"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "SCScreenshotManager", "SCShareableContent", "SCStream"] }
 
 # A creation file opened without following a final link, and its real path read
 # from the open descriptor (creations/handle.rs).

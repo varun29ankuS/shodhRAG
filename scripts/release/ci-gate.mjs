@@ -32,6 +32,7 @@ export const REQUIRED_CHECKS = [
   'Tests',
   'App tests and doc tests',
   'macOS build + OCR tests (shodh-rag)',
+  'macOS app: screen context',
   'Library store (0.0.10 upgrade, ANN recall)',
   'Retrieval eval',
   'Retrieval eval (int8, Apple silicon)',

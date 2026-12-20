@@ -18,6 +18,7 @@ mod image_upload_commands;
 mod inbox_commands;
 mod indexing_control;
 mod launch_probe;
+// Throwaway spike (screen-context Task 0; never merged).
 mod library_profile;
 mod llm_bootstrap;
 mod llm_commands;
@@ -45,6 +46,7 @@ mod search_models_commands;
 mod shutdown;
 mod source_viewer_commands;
 mod space_manager;
+mod spike_hidden_main;
 mod startup;
 mod storage_commands;
 mod store_notices;
@@ -259,11 +261,22 @@ pub fn run() {
             // a startup that never shows a window says which side it stopped on.
             tracing::info!("Creating the main window");
             for config in app.config().app.windows.iter() {
-                profile::webview_defaults(tauri::WebviewWindowBuilder::from_config(
+                let builder = profile::webview_defaults(tauri::WebviewWindowBuilder::from_config(
                     app.handle(),
                     config,
-                )?)
-                .build()?;
+                )?);
+                // Throwaway spike (screen-context Task 0): main without background throttling.
+                let throttling_off = std::env::var(spike_hidden_main::THROTTLING_ENV).as_deref()
+                    == Ok("disabled");
+                let builder = if throttling_off {
+                    tracing::info!("Spike hidden-main: main built with background throttling disabled");
+                    builder.background_throttling(
+                        tauri::utils::config::BackgroundThrottlingPolicy::Disabled,
+                    )
+                } else {
+                    builder
+                };
+                builder.build()?;
             }
             tracing::info!("Main window created");
             // Drawn at the user's text size from the start.
@@ -1179,6 +1192,9 @@ pub fn run() {
             startup::startup_ready,
             // The launch test's measure of a view's text (launch_probe.rs; dropped unless the probe runs)
             launch_probe::launch_probe_text_fit,
+            // Throwaway spike (screen-context Task 0)
+            spike_hidden_main::spike_main_publish,
+            spike_hidden_main::spike_receiver_ack,
             // Damaged data files (backup used, settings reset)
             store_notices::store_notices,
         ])

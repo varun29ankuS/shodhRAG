@@ -7,6 +7,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App-SplitView";
 import PrintView from "./features/print/PrintView";
 import DockView from "./features/dock/DockView";
+import SpikeReceiverView from "./features/launch/SpikeReceiverView";
 import { ThemeProvider, useTheme } from "./contexts/ThemeContext";
 import { SidebarProvider } from "./contexts/SidebarContext";
 import { SearchModelsProvider } from "./features/setup/SearchModelsContext";
@@ -77,6 +78,9 @@ if (path === '/print-view') {
       </ErrorBoundary>
     </React.StrictMode>,
   );
+} else if (path === '/spike-receiver') {
+  // Throwaway spike (screen-context Task 0): the relay receiver window (spike_hidden_main.rs).
+  root.render(<SpikeReceiverView />);
 } else if (path === '/dock-view') {
   // The floating chat over the embedded Artifacts preview (dock_layer.rs): its own theme
   // (from main's snapshot), no app shell.

@@ -51,6 +51,8 @@ pub fn startup_ready(app: tauri::AppHandle, timings: StartupTimings) {
     );
     // The launch test's embedded-preview probe, on its own profile only (launch_probe.rs).
     crate::launch_probe::start(&app);
+    // Throwaway spike (screen-context Task 0): hidden main drives a relay webview.
+    crate::spike_hidden_main::start(&app);
 }
 
 #[cfg(test)]

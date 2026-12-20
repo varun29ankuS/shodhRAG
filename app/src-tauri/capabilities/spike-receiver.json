@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "spike-receiver",
+  "description": "Throwaway spike (screen-context Task 0, never merged): the relay receiver window (webview spike-receiver), on the app's own pages only. It hears the snapshots main publishes and acknowledges them.",
+  "local": true,
+  "webviews": ["spike-receiver"],
+  "permissions": [
+    "spike-receiver",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

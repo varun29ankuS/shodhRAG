@@ -1,0 +1,13 @@
+{
+  "permission": [
+    {
+      "identifier": "spike-receiver",
+      "description": "Throwaway spike (screen-context Task 0, never merged): the test receiver window acknowledges the snapshots main relays to it (spike_hidden_main.rs).",
+      "commands": {
+        "allow": [
+          "spike_receiver_ack"
+        ]
+      }
+    }
+  ]
+}

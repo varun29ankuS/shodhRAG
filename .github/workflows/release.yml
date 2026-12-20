@@ -2176,6 +2176,156 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # Throwaway spike (screen-context plan, Task 0; never merged): does a minimised or
+  # tray-hidden main window still drive another webview through the relay?
+  # spike_hidden_main.rs streams token events into main for 10 s per run, main publishes
+  # each state (timer-free, and once an animation frame as the control), Rust relays it to a
+  # visible receiver window, which acknowledges it. Runs: main visible, minimised (60 s and
+  # 330 s after minimising), hidden as close_to_tray hides it (60 s and 330 s after hiding).
+  # Each run logs one "Spike hidden-main: RESULT" line. The job fails only when numbers are
+  # missing; a measured FAIL is a result.
+  spike-hidden-main-macos:
+    name: Spike hidden main (macOS, throttling ${{ matrix.throttling }})
+    needs: [plan, desktop-sign]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && needs.desktop-sign.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        throttling: [default, disabled]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: shodh-macos-aarch64
+          path: ${{ runner.temp }}/dist
+
+      - name: Install, launch, measure
+        env:
+          THROTTLING: ${{ matrix.throttling }}
+        run: |
+          set -euo pipefail
+          sw_vers
+          dmg=$(find "$RUNNER_TEMP/dist" -name '*.dmg' -type f | head -n 1)
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
+          install_dir="$RUNNER_TEMP/Applications"
+          mkdir -p "$install_dir"
+          src=$(find "$mount" -maxdepth 1 -name '*.app' | head -n 1)
+          app="$install_dir/$(basename "$src")"
+          ditto "$src" "$app"
+          hdiutil detach "$mount" >/dev/null
+          xattr -dr com.apple.quarantine "$app" || true
+          name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          home="$RUNNER_TEMP/tester-home"
+          data="$home/spike-profile"
+          mkdir -p "$data/ui_state"
+          printf '%s' '{"status":"skipped","step":"welcome"}' > "$data/ui_state/first_run.json"
+          log="$data/logs/shodh.log"
+          echo "SPIKE_DATA=$data" >> "$GITHUB_ENV"
+          open -n --env "HOME=$home" --env "SHODH_DATA_DIR=$data" --env "SHODH_LAUNCH_PROBE=hidden-main" --env "SHODH_SPIKE_THROTTLING=$THROTTLING" "$app"
+          end=$(( $(date +%s) + 1560 ))
+          until [ -f "$log" ] && grep -qE 'Spike hidden-main: (DONE|ERROR)' "$log"; do
+            if [ "$(date +%s)" -gt "$end" ]; then echo "::error::No DONE or ERROR within 26 min"; break; fi
+            if [ -f "$log" ] && grep -q 'Main window ready' "$log" && ! pgrep -x "$name" >/dev/null; then echo "::error::Shodh exited"; break; fi
+            sleep 2
+          done
+          grep 'Spike hidden-main:' "$log" || true
+          { echo "### Spike hidden main (macOS $(sw_vers -productVersion), throttling $THROTTLING)"; echo; grep -o 'Spike hidden-main:.*' "$log" | sed 's/^/- /' || true; } >> "$GITHUB_STEP_SUMMARY"
+          pkill -x "$name" || true
+          results=$(grep -c 'Spike hidden-main: RESULT' "$log" || true)
+          grep -q 'Spike hidden-main: DONE' "$log" || { echo "::error::The spike did not finish"; exit 1; }
+          [ "$results" -eq 10 ] || { echo "::error::Expected 10 RESULT lines, found $results"; exit 1; }
+
+      - name: Upload the spike's numbers and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: spike-hidden-main-macos-${{ matrix.throttling }}
+          path: |
+            ${{ runner.temp }}/tester-home/spike-profile/spike-hidden-main
+            ${{ runner.temp }}/tester-home/spike-profile/logs
+          retention-days: 14
+          if-no-files-found: warn
+
+  spike-hidden-main-windows:
+    name: Spike hidden main (Windows, throttling ${{ matrix.throttling }})
+    needs: [plan, desktop-sign]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && needs.desktop-sign.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        throttling: [default, disabled]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: shodh-windows-x64
+          path: ${{ runner.temp }}/dist
+
+      - name: Install, launch, measure
+        shell: pwsh
+        env:
+          THROTTLING: ${{ matrix.throttling }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "OS: $([System.Environment]::OSVersion.VersionString)"
+          $wv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          Write-Host "WebView2 runtime: $($wv.pv)"
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "Screen: $([System.Windows.Forms.SystemInformation]::VirtualScreen)"
+          $installer = Get-ChildItem -Recurse "$env:RUNNER_TEMP/dist" -Filter '*-setup.exe' | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'Shodh'
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait | Out-Null
+          $exe = Get-ChildItem -Recurse $dir, "$env:LOCALAPPDATA\Shodh" -Filter 'Shodh.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'Shodh.exe was not installed' }
+          $data = Join-Path $env:RUNNER_TEMP 'spike-profile'
+          New-Item -ItemType Directory -Force (Join-Path $data 'ui_state') | Out-Null
+          Set-Content -Encoding ascii -Path (Join-Path $data 'ui_state\first_run.json') -Value '{"status":"skipped","step":"welcome"}'
+          $log = Join-Path $data 'logs\shodh.log'
+          $env:SHODH_DATA_DIR = $data
+          $env:SHODH_LAUNCH_PROBE = 'hidden-main'
+          $env:SHODH_SPIKE_THROTTLING = $env:THROTTLING
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          $deadline = (Get-Date).AddMinutes(26)
+          try {
+            while (-not ((Test-Path $log) -and (Select-String -Path $log -Pattern 'Spike hidden-main: (DONE|ERROR)' -Quiet))) {
+              if ($app.HasExited) { Write-Host "::error::Shodh exited ($($app.ExitCode))"; break }
+              if ((Get-Date) -gt $deadline) { Write-Host '::error::No DONE or ERROR within 26 min'; break }
+              Start-Sleep -Seconds 2
+            }
+            $lines = @()
+            if (Test-Path $log) { $lines = @(Select-String -Path $log -Pattern 'Spike hidden-main:' | ForEach-Object { $_.Line }) }
+            $lines | ForEach-Object { Write-Host $_ }
+            "### Spike hidden main (Windows, WebView2 $($wv.pv), throttling $env:THROTTLING)" | Add-Content $env:GITHUB_STEP_SUMMARY
+            $lines | ForEach-Object { "- $($_ -replace '^.*?(Spike hidden-main:)', '$1')" } | Add-Content $env:GITHUB_STEP_SUMMARY
+            $results = @($lines | Where-Object { $_ -match 'Spike hidden-main: RESULT' }).Count
+            if (-not ($lines | Where-Object { $_ -match 'Spike hidden-main: DONE' })) { throw 'The spike did not finish' }
+            if ($results -ne 10) { throw "Expected 10 RESULT lines, found $results" }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+
+      - name: Upload the spike's numbers and log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: spike-hidden-main-windows-${{ matrix.throttling }}
+          path: |
+            ${{ runner.temp }}/spike-profile/spike-hidden-main
+            ${{ runner.temp }}/spike-profile/logs
+          retention-days: 14
+          if-no-files-found: warn
+
   verify:
     name: Verify the installers
     needs: [plan, desktop-sign, android-sign]

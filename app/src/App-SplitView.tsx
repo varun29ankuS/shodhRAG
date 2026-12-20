@@ -97,6 +97,7 @@ import { SystemStatusProvider } from './features/status/SystemStatusContext';
 import { CodeReviewProvider } from './features/code/CodeReviewContext';
 import { ReviewPane } from './features/code/ReviewPane';
 import { LaunchProbeHost } from './features/launch/LaunchProbeHost';
+import { SpikeHiddenMainHost } from './features/launch/SpikeHiddenMainHost';
 import { VisualNavigator } from './features/visuals/VisualNavigator';
 import { SnippetHost } from './features/research/SnippetHost';
 import { ReminderAlerts } from './features/tasks/ReminderAlerts';
@@ -2072,6 +2073,7 @@ function AppSplitViewRoot() {
               <SnippetHost />
               <ReviewPane />
               <LaunchProbeHost />
+              <SpikeHiddenMainHost />
             </CodeReviewProvider>
           </FocusProvider>
         </SystemStatusProvider>

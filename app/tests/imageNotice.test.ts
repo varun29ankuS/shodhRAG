@@ -23,21 +23,39 @@ test('an image file without text is pasted as an image; nothing exposed asks the
 
 test('the OCR result is read from its camelCase fields; anything else reads as empty', () => {
   assert.deepEqual(
-    readImageText({ extractedText: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:image/png;base64,AA' }),
-    { text: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:image/png;base64,AA' },
+    readImageText({ extractedText: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:image/png;base64,AA', ocrUnavailable: false }),
+    { text: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:image/png;base64,AA', ocrUnavailable: false },
   );
-  assert.deepEqual(readImageText(null), { text: '', wordCount: 0, confidence: 0, imageData: '' });
+  assert.deepEqual(readImageText(null), { text: '', wordCount: 0, confidence: 0, imageData: '', ocrUnavailable: false });
+  assert.equal(readImageText({ extractedText: '', ocrUnavailable: true }).ocrUnavailable, true);
+  // Only a real `true` says no OCR could run.
+  assert.equal(readImageText({ ocrUnavailable: 'yes' }).ocrUnavailable, false);
+});
+
+test('an image no OCR could read says text reading is not installed, not that it has no text', () => {
+  const unavailable = imageNotice('n1', 't', 'pasted', {
+    text: '', wordCount: 0, confidence: 0, imageData: 'data:x', ocrUnavailable: true,
+  });
+  assert.equal(unavailable.role, 'system');
+  assert.equal(unavailable.image, 'data:x');
+  assert.equal(unavailable.content, "**Image pasted.** Text reading isn't installed.");
+  assert.doesNotMatch(unavailable.content, /No text was found/);
+  // A read that found nothing still says so.
+  const empty = imageNotice('n2', 't', 'pasted', {
+    text: '', wordCount: 0, confidence: 0, imageData: '', ocrUnavailable: false,
+  });
+  assert.equal(empty.content, '**Image pasted.** No text was found in it.');
 });
 
 test('image and failure notices are system notices, with the image when there is one', () => {
-  const found = imageNotice('n1', 't', 'pasted', { text: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:x' });
+  const found = imageNotice('n1', 't', 'pasted', { text: 'Total 42', wordCount: 2, confidence: 0.9, imageData: 'data:x', ocrUnavailable: false });
   assert.equal(found.role, 'system');
   assert.equal(found.image, 'data:x');
   assert.match(found.content, /Image pasted.*2 words, 90% confidence/s);
   // The text goes with the next question as the user's words, not in the notice.
   assert.match(found.content, /is attached to your next question\.$/);
   assert.doesNotMatch(found.content, /Total 42/);
-  const empty = imageNotice('n2', 't', 'dropped', { text: '', wordCount: 0, confidence: 0, imageData: '' });
+  const empty = imageNotice('n2', 't', 'dropped', { text: '', wordCount: 0, confidence: 0, imageData: '', ocrUnavailable: false });
   assert.equal(empty.role, 'system');
   assert.equal('image' in empty, false);
   assert.match(empty.content, /Image dropped.*No text was found/);

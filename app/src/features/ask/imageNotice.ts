@@ -33,6 +33,8 @@ export interface ImageText {
   confidence: number;
   /** A data URI of the image, for display ('' when none). */
   imageData: string;
+  /** No OCR could run (no scan reader installed, no system OCR): not the same as no text found. */
+  ocrUnavailable: boolean;
 }
 
 function num(value: unknown): number {
@@ -48,6 +50,7 @@ export function readImageText(raw: unknown): ImageText {
     wordCount: num(value.wordCount),
     confidence: num(value.confidence),
     imageData: typeof value.imageData === 'string' ? value.imageData : '',
+    ocrUnavailable: value.ocrUnavailable === true,
   };
 }
 
@@ -65,7 +68,9 @@ export function imageNotice(id: string, timestamp: string, origin: ImageOrigin, 
   // The text itself goes out with the next question (`imageAttachments`), as the user's words.
   const content = found
     ? `**${HEADING[origin]}.** Its text (${result.wordCount} ${result.wordCount === 1 ? 'word' : 'words'}, ${Math.round(result.confidence * 100)}% confidence) is attached to your next question.`
-    : `**${HEADING[origin]}.** No text was found in it.`;
+    : result.ocrUnavailable
+      ? `**${HEADING[origin]}.** Text reading isn't installed.`
+      : `**${HEADING[origin]}.** No text was found in it.`;
   return {
     id,
     role: 'system',

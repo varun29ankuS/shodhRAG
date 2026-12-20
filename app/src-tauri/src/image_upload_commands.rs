@@ -1,10 +1,13 @@
-//! Image upload, OCR (Windows OCR API), and form export commands
+//! Images added to a chat (pasted, dropped or picked) and the text OCR reads
+//! from them ([`crate::screen_context::ocr::ScreenOcr`]: PP-OCRv6 in the
+//! screen OCR child, else Windows OCR on Windows), in memory: the image is
+//! never written to a file.
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
 use uuid::Uuid;
 
-use crate::rag_commands::RagState;
+use crate::screen_context::ocr::{OcrUnavailable, ScreenOcr};
 
 /// Result of image processing
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,90 +19,78 @@ pub struct ImageProcessResult {
     pub confidence: f32,
     pub word_count: usize,
     pub image_data: String,
+    /// No OCR could run (the scan reader is not installed and there is no
+    /// system OCR), so the image was not read: not the same as an image
+    /// without text.
+    pub ocr_unavailable: bool,
 }
 
-// ─── Windows OCR via temp file + WinRT ──────────────────────────────────────
-
-#[cfg(target_os = "windows")]
-async fn run_ocr(image_bytes: &[u8]) -> Result<(String, f32), String> {
-    // Save to a temp PNG file (Windows OCR needs a file stream)
-    let tmp_dir = std::env::temp_dir();
-    let tmp_path = tmp_dir.join(format!("shodh_ocr_{}.png", Uuid::new_v4()));
-
-    // Decode and re-encode as PNG to ensure valid format
-    let img = image::load_from_memory(image_bytes)
-        .map_err(|e| format!("Failed to decode image: {}", e))?;
-    img.save_with_format(&tmp_path, image::ImageFormat::Png)
-        .map_err(|e| format!("Failed to save temp image: {}", e))?;
-
-    let result = run_ocr_on_file(tmp_path.clone()).await;
-    let _ = std::fs::remove_file(&tmp_path);
-    result
+/// What OCR read from an image.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct ImageText {
+    /// The text in reading order.
+    text: String,
+    /// The mean confidence of its lines.
+    confidence: f32,
+    ocr_unavailable: bool,
 }
 
-#[cfg(target_os = "windows")]
-async fn run_ocr_on_file(path: std::path::PathBuf) -> Result<(String, f32), String> {
-    // WinRT IAsyncOperation does not implement Rust Future — run blocking on a separate thread
-    tokio::task::spawn_blocking(move || {
-        use windows::core::HSTRING;
-        use windows::Graphics::Imaging::BitmapDecoder;
-        use windows::Media::Ocr::OcrEngine;
-        use windows::Storage::{FileAccessMode, StorageFile};
-
-        let abs_path = std::fs::canonicalize(&path).map_err(|e| format!("Path error: {}", e))?;
-        // Without the \\?\ prefix canonicalize adds (a share's \\?\UNC\ as \\server\share).
-        let clean_path = shodh_rag::rag_engine::canonical_path(&abs_path)
-            .to_string_lossy()
-            .to_string();
-
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(clean_path.as_str()))
-            .map_err(|e| format!("GetFileFromPath failed: {}", e))?
-            .get()
-            .map_err(|e| format!("GetFileFromPath get failed: {}", e))?;
-
-        let stream = file
-            .OpenAsync(FileAccessMode::Read)
-            .map_err(|e| format!("OpenAsync failed: {}", e))?
-            .get()
-            .map_err(|e| format!("OpenAsync get failed: {}", e))?;
-
-        let decoder = BitmapDecoder::CreateAsync(&stream)
-            .map_err(|e| format!("BitmapDecoder failed: {}", e))?
-            .get()
-            .map_err(|e| format!("BitmapDecoder get failed: {}", e))?;
-
-        let bitmap = decoder
-            .GetSoftwareBitmapAsync()
-            .map_err(|e| format!("GetSoftwareBitmap failed: {}", e))?
-            .get()
-            .map_err(|e| format!("GetSoftwareBitmap get failed: {}", e))?;
-
-        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-            .map_err(|e| format!("OCR engine creation failed: {}", e))?;
-
-        let ocr_result = engine
-            .RecognizeAsync(&bitmap)
-            .map_err(|e| format!("RecognizeAsync failed: {}", e))?
-            .get()
-            .map_err(|e| format!("RecognizeAsync get failed: {}", e))?;
-
-        let text = ocr_result
-            .Text()
-            .map_err(|e| format!("Text() failed: {}", e))?
-            .to_string();
-
-        let word_count = text.split_whitespace().count();
-        let confidence: f32 = if word_count > 0 { 0.9 } else { 0.0 };
-
-        Ok((text, confidence))
-    })
-    .await
-    .map_err(|e| format!("OCR task panicked: {}", e))?
+/// The text of the image in `bytes` (any format `image` decodes) read by
+/// `ocr`. Blocks while it reads. An image that cannot be decoded or read is
+/// logged and reads as without text; one no OCR could read says so.
+fn read_image_text(bytes: &[u8], ocr: &ScreenOcr) -> ImageText {
+    let img = match image::load_from_memory(bytes) {
+        Ok(img) => img.to_rgba8(),
+        Err(e) => {
+            tracing::warn!("The image could not be decoded for OCR: {}", e);
+            return ImageText::default();
+        }
+    };
+    match ocr.lines(&img) {
+        Ok(lines) => ImageText {
+            text: shodh_rag::processing::ocr::lines_text(&lines),
+            confidence: shodh_rag::processing::ocr::mean_score(&lines),
+            ocr_unavailable: false,
+        },
+        Err(OcrUnavailable::NoModels) => ImageText {
+            ocr_unavailable: true,
+            ..ImageText::default()
+        },
+        Err(e @ OcrUnavailable::Failed(_)) => {
+            tracing::warn!("OCR failed, returning empty text: {}", e);
+            ImageText::default()
+        }
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
-async fn run_ocr(_image_bytes: &[u8]) -> Result<(String, f32), String> {
-    Err("OCR is only available on Windows".to_string())
+/// [`read_image_text`] on a blocking thread.
+async fn run_ocr(bytes: Vec<u8>, ocr: ScreenOcr) -> ImageText {
+    match tokio::task::spawn_blocking(move || read_image_text(&bytes, &ocr)).await {
+        Ok(text) => text,
+        Err(e) => {
+            tracing::warn!("The OCR task failed: {}", e);
+            ImageText::default()
+        }
+    }
+}
+
+/// The result of an image with `id`, read as `read`.
+fn image_result(
+    id: String,
+    read: ImageText,
+    file_path: String,
+    image_data: String,
+) -> ImageProcessResult {
+    let word_count = read.text.split_whitespace().count();
+    ImageProcessResult {
+        id,
+        extracted_text: read.text,
+        file_path,
+        confidence: read.confidence,
+        word_count,
+        image_data,
+        ocr_unavailable: read.ocr_unavailable,
+    }
 }
 
 // ─── Commands ───────────────────────────────────────────────────────────────
@@ -155,12 +146,8 @@ pub async fn read_clipboard_image(app: tauri::AppHandle) -> Result<Option<String
         .map(Some)
 }
 
-/// Process an image from base64 data (paste/screenshot)
-#[tauri::command]
-pub async fn process_image_from_base64(
-    image_data: String,
-    _state: State<'_, RagState>,
-) -> Result<ImageProcessResult, String> {
+/// [`process_image_from_base64`] with `ocr`.
+async fn process_base64(image_data: String, ocr: ScreenOcr) -> Result<ImageProcessResult, String> {
     let image_id = Uuid::new_v4().to_string();
 
     // Strip data URI prefix
@@ -173,52 +160,37 @@ pub async fn process_image_from_base64(
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw_b64)
         .map_err(|e| format!("Invalid base64: {}", e))?;
 
-    let (extracted_text, confidence) = match run_ocr(&bytes).await {
-        Ok((text, conf)) => (text, conf),
-        Err(e) => {
-            tracing::warn!("OCR failed, returning empty text: {}", e);
-            (String::new(), 0.0)
-        }
+    let read = run_ocr(bytes, ocr).await;
+    let image_data = if image_data.starts_with("data:image/") {
+        image_data
+    } else {
+        format!("data:image/png;base64,{}", image_data)
     };
+    Ok(image_result(image_id, read, String::new(), image_data))
+}
 
-    let word_count = extracted_text.split_whitespace().count();
-
-    Ok(ImageProcessResult {
-        id: image_id,
-        extracted_text,
-        file_path: String::new(),
-        confidence,
-        word_count,
-        image_data: if image_data.starts_with("data:image/") {
-            image_data
-        } else {
-            format!("data:image/png;base64,{}", image_data)
-        },
-    })
+/// Process an image from base64 data (paste/screenshot)
+#[tauri::command]
+pub async fn process_image_from_base64(
+    image_data: String,
+    ocr: State<'_, ScreenOcr>,
+) -> Result<ImageProcessResult, String> {
+    process_base64(image_data, ocr.inner().clone()).await
 }
 
 /// Process an image from file path (drag-drop)
 #[tauri::command]
 pub async fn process_image_from_file(
     file_path: String,
-    _state: State<'_, RagState>,
+    ocr: State<'_, ScreenOcr>,
 ) -> Result<ImageProcessResult, String> {
     let image_id = Uuid::new_v4().to_string();
 
     let bytes = std::fs::read(&file_path).map_err(|e| format!("Failed to read file: {}", e))?;
 
-    let (extracted_text, confidence) = match run_ocr(&bytes).await {
-        Ok((text, conf)) => (text, conf),
-        Err(e) => {
-            tracing::warn!("OCR failed for {}: {}", file_path, e);
-            (String::new(), 0.0)
-        }
-    };
-
-    let word_count = extracted_text.split_whitespace().count();
-
     // Generate base64 data URI for display
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+    let read = run_ocr(bytes, ocr.inner().clone()).await;
     let ext = std::path::Path::new(&file_path)
         .extension()
         .and_then(|e| e.to_str())
@@ -232,20 +204,15 @@ pub async fn process_image_from_file(
         _ => "image/png",
     };
 
-    Ok(ImageProcessResult {
-        id: image_id,
-        extracted_text,
-        file_path,
-        confidence,
-        word_count,
-        image_data: format!("data:{};base64,{}", mime, b64),
-    })
+    let image_data = format!("data:{};base64,{}", mime, b64);
+    Ok(image_result(image_id, read, file_path, image_data))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rgba_to_png_data_uri;
+    use super::*;
     use base64::Engine as _;
+    use std::sync::Arc;
 
     #[test]
     fn clipboard_pixels_become_a_png_data_uri() {
@@ -263,5 +230,42 @@ mod tests {
     #[test]
     fn mismatched_dimensions_are_an_error() {
         assert!(rgba_to_png_data_uri(vec![0; 4], 2, 2).is_err());
+    }
+
+    /// A Mac without the scan reader (no PP-OCRv6, no system OCR) says the
+    /// image was not read, never that it has no text.
+    #[tokio::test]
+    async fn paste_ocr_reports_unavailable_instead_of_empty_text() {
+        let uri = rgba_to_png_data_uri(vec![255; 16 * 8 * 4], 16, 8).unwrap();
+        let ocr = ScreenOcr::without_system_ocr(None, Arc::new(|| None));
+        let result = process_base64(uri.clone(), ocr).await.unwrap();
+        assert!(result.ocr_unavailable);
+        assert_eq!(result.extracted_text, "");
+        assert_eq!(result.word_count, 0);
+        assert_eq!(result.confidence, 0.0);
+        assert_eq!(result.image_data, uri);
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["ocrUnavailable"], true);
+    }
+
+    /// An image that cannot be decoded reads as without text; OCR could
+    /// have run, so it is not reported as unavailable.
+    #[test]
+    fn an_undecodable_image_reads_as_without_text() {
+        let ocr = ScreenOcr::without_system_ocr(None, Arc::new(|| None));
+        assert_eq!(read_image_text(b"not an image", &ocr), ImageText::default());
+    }
+
+    /// Pasted images are read in memory: this module never writes a file.
+    #[test]
+    fn no_image_is_written_to_disk() {
+        let source = include_str!("image_upload_commands.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        for written in ["std::fs::write", "temp_dir", ".save(", "save_with_format"] {
+            assert!(
+                !code.contains(written),
+                "{written} in image_upload_commands.rs"
+            );
+        }
     }
 }

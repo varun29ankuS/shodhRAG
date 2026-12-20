@@ -255,6 +255,23 @@ pub(crate) fn summarize(row: &AuditRow) -> String {
                 s(p, "outcome")
             ),
         },
+        // App, method, words and the receiving model only: a read's line never
+        // holds the window's title or text, and neither does this summary.
+        "screen_read" => match p.get("action").and_then(Value::as_str) {
+            Some("sent") => format!(
+                "Screen text from {} ({} words) sent to {} ({})",
+                s(p, "app"),
+                p.get("words").and_then(Value::as_u64).unwrap_or(0),
+                s(p, "model"),
+                s(p, "provider")
+            ),
+            _ => format!(
+                "Read {} ({} words, {})",
+                s(p, "app"),
+                p.get("words").and_then(Value::as_u64).unwrap_or(0),
+                s(p, "method")
+            ),
+        },
         other => other.to_string(),
     };
     truncate(text.trim(), MAX_SUMMARY_CHARS)

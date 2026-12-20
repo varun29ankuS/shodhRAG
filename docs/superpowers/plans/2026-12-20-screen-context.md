@@ -57,17 +57,21 @@ hidden; the hotkey does (the user is in another app, Shodh often minimised or in
 publishes once per animation frame, and WebView2 and WKWebView stop animation frames and throttle timers in hidden
 windows.
 
-- [ ] **Step 1:** On a throwaway branch, publish snapshots on a timer-free path (on every session state change,
-  not `requestAnimationFrame`) and set the webview's background throttling off for `main` if Tauri 2.12 exposes it
-  (`background_throttling` / `BackgroundThrottlingPolicy::Disabled`; record which macOS versions honour it).
-- [ ] **Step 2:** Extend the CI launch tests ("Release builds / Launch test (Windows)" and "(macOS)") on that branch:
-  start the app, minimise `main`, then hide it to the tray; from the backend, start a chat turn against a local
-  stub model and count the snapshots a test webview receives over 10 s, and the delay from model token to snapshot.
-- [ ] **Step 3: Pass condition:** in both states on both OSes, every state change arrives and the token-to-snapshot
-  delay stays under 250 ms. Record the numbers.
-- [ ] **Step 4:** If it passes, carry the timer-free publish and the throttling setting into Task 8. If it fails on
-  either OS, **stop and report to the user**: the "one chat engine in main" design then changes (the session moves
-  to the backend), and that is the user's decision per the spec.
+- [x] **Steps 1–4: done 2026-12-21, PASS.** Draft PR #240 (closed unmerged, branch `spike/hidden-main`), CI run
+  50661723977. 332 token events over 10 s per run; minimised and tray-hidden, each 60 s and 330 s after hiding;
+  throttling default and `BackgroundThrottlingPolicy::Disabled`.
+  - **Timer-free publish (from the event handler): PASS in every hidden case on both OSes**, 332/332 delivered,
+    p95 4–7 ms, worst max 39 ms; `main` really hidden on macOS and when minimised on Windows
+    (`visibilityState=hidden`, 0 animation frames).
+  - **Per-animation-frame publish (today's `useDockBridge`): 0/332 delivered** when minimised (both OSes) and when
+    tray-hidden on macOS. It must not be used for the panel.
+  - Windows tray-hide (`window.hide()`) leaves WebView2 reporting `visible` with animation frames running, so it is
+    never throttled there.
+  - The throttling flag changed nothing measurable (wry applies it only on WKWebView, macOS 14+). **Not carried
+    into Task 8.**
+  - One stall, macOS only, `main` visible, first run after launch: events 12–33 waited up to 734 ms (one ~0.7 s
+    stall draining), and 3–9 snapshots arrived out of order. Every later run was fast. Treat as a start-up stall;
+    the out-of-order arrival is real and Task 8 handles it with a sequence number.
 
 ---
 
@@ -289,13 +293,18 @@ windows.
 - Produces:
   - Window label `screen-panel` holding one webview `screen-panel` (`WindowBuilder` + `add_child(WebviewBuilder::new("screen-panel", WebviewUrl::App("screen-panel-view".into())))` through `profile::child_webview_defaults`, `.on_permission_request(deny_permissions)`), always on top, undecorated, skip taskbar, 380×420 logical, created on first use and hidden (not destroyed) on close.
   - `pub fn panel_position(window: ScreenRect, monitor: ScreenRect, panel: (f64, f64), gap: f64) -> (f64, f64)`: right of the window if it fits, else left, else bottom-right of the monitor inset by `gap` (16).
+  - Publishing is timer-free: `main` calls `screen_panel_publish` from each session state change, never from
+    `requestAnimationFrame` or a timer (Task 0: rAF delivered nothing while `main` was minimised). Every snapshot
+    carries `seq: number`, increasing per publish; the panel drops a snapshot whose `seq` is not above the last one
+    shown (Task 0 saw out-of-order arrival on macOS).
   - Commands: `screen_panel_publish(webview, app, snapshot: Value)` (main only → emits `screen-panel-snapshot` to `screen-panel`), `screen_panel_action(webview, app, action: Value)` (panel only → emits `screen-panel-action` to `main`), `screen_panel_close(webview, app)` (panel only). Same caller and `MAX_RELAY_BYTES` checks as `dock_layer::relay_allowed`.
-  - `screenProtocol.ts`: `ScreenSnapshot = DockSnapshot & { screen: { readId: string; app: string; words: number; method: 'accessibility' | 'ocr'; showTargets: { id: string; label: string }[]; message: string | null } | null }` and `ScreenAction = DockAction | { kind: 'show'; readId: string; elementId: string } | { kind: 'dropRead'; readId: string } | { kind: 'allow'; permission: 'accessibility' | 'screenRecording' }`; `parseScreenAction(v: unknown): ScreenAction | null`.
+  - `screenProtocol.ts`: `ScreenSnapshot = DockSnapshot & { seq: number; screen: { readId: string; app: string; words: number; method: 'accessibility' | 'ocr'; showTargets: { id: string; label: string }[]; message: string | null } | null }` and `ScreenAction = DockAction | { kind: 'show'; readId: string; elementId: string } | { kind: 'dropRead'; readId: string } | { kind: 'allow'; permission: 'accessibility' | 'screenRecording' }`; `parseScreenAction(v: unknown): ScreenAction | null`.
   - `ScreenPanelView` renders the dock's chat body (reuse its components) plus the read chip `◉ <app> · <N> words ✕` and `message` as one line.
 
 - [ ] **Step 1: Failing tests**
   - ACL: the panel may call exactly `screen_panel_action`, `screen_panel_close` and event listen/unlisten; main cannot call those two; the panel cannot call any main command (mock-app test like the dock's).
   - `panel_goes_right_then_left_then_corner` (three placements).
+  - TS: `applySnapshot(last, next)` keeps `last` when `next.seq <= last.seq` (`stale_snapshot_is_dropped`).
   - TS: `parseScreenAction` accepts the three new kinds with valid fields and rejects unknown kinds, missing ids and oversized strings.
 - [ ] **Step 2: Push + `npm test`; fail.**
 - [ ] **Step 3: Implement.**
@@ -358,7 +367,7 @@ windows.
   - One test per non-`Read` outcome asserting the exact line above.
 - [ ] **Step 2: `npm test`; fail.**
 - [ ] **Step 3: Implement** (reducer + hook wiring effects to `ChatSessionContext` and `screen_panel_publish`),
-  publishing on the timer-free path and with the throttling setting proven in Task 0. Turn the feature on: flip
+  publishing on the timer-free path proven in Task 0 (no throttling setting). Turn the feature on: flip
   `ScreenPrefs.enabled` to default `true` (update the Task 7 test to `screen_prefs_default_on_with_platform_shortcut`)
   and enable the one-time tip.
 - [ ] **Step 4: `npm test` + `npm run typecheck` pass; push; CI green.**

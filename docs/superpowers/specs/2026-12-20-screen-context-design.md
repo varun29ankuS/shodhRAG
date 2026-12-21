@@ -107,7 +107,8 @@ Output: a `WindowRead` = app name, window title, window bounds, a list of elemen
 4. **Budget.** Elements are cut to a text budget that fits the active model's context (reuse Shodh's existing
    context budgeting): selection first, then the focused element and its neighbours, then reading order.
 5. **Blocked apps** are never read: a default list of password managers (1Password, Bitwarden, KeePass/KeePassXC,
-   LastPass, Dashlane, Keychain Access) plus any app the user adds. Browser windows whose title marks them
+   LastPass, Dashlane, Keychain Access, Apple's Passwords, Proton Pass, NordPass, Enpass, Keeper) plus any app the
+   user adds. Browser windows whose title marks them
    private (InPrivate, Incognito, Private Browsing) are skipped too. The panel says "Not read: <app> is blocked."
    Known gap, accepted (my call): Safari and some Chrome private windows do not mark their title, so they are not
    detected; a user who needs that blocks the browser itself.

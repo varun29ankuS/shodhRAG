@@ -14,16 +14,18 @@
 //! is written to disk.
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ::windows::core::{AgileReference, Interface, BSTR, PCWSTR, PWSTR};
-use ::windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, RECT};
+use ::windows::Win32::Foundation::{CloseHandle, BOOL, E_ACCESSDENIED, HANDLE, HWND, LPARAM, RECT};
 use ::windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, ROP_CODE, SRCCOPY,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS,
+    HBITMAP, HDC, HGDIOBJ, ROP_CODE, SRCCOPY,
 };
 use ::windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -50,8 +52,9 @@ use ::windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
-    IsIconic, IsWindow, PW_RENDERFULLCONTENT,
+    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
+    PW_RENDERFULLCONTENT,
 };
 
 use super::{FrontWindow, PlatformError, WalkLimits};
@@ -140,20 +143,68 @@ fn window_rect(hwnd: HWND) -> Option<ScreenRect> {
 
 // ── The front window ─────────────────────────────────────────────
 
-pub fn front_window() -> Result<FrontWindow, PlatformError> {
+/// The foreground window's handle: one call, for the shortcut's handler.
+pub fn front_native() -> Result<NativeWindow, PlatformError> {
     // SAFETY: no arguments; a null handle is checked below.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return Err(PlatformError::Failed("no window is in front".to_string()));
     }
-    window_for(hwnd)
+    Ok(NativeWindow {
+        hwnd: hwnd.0 as isize,
+    })
 }
 
-/// The window `hwnd` as a read sees it.
-pub(crate) fn window_for(hwnd: HWND) -> Result<FrontWindow, PlatformError> {
+pub fn describe(native: &NativeWindow) -> Result<FrontWindow, PlatformError> {
+    // SAFETY: a stale handle makes IsWindow false.
+    if !unsafe { IsWindow(native.hwnd()) }.as_bool() {
+        return Err(PlatformError::Failed("the window closed".to_string()));
+    }
+    window_for(native.hwnd())
+}
+
+/// The process that owns `hwnd` (0: none).
+fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid out pointer.
     unsafe { GetWindowThreadProcessId(hwnd, Some(std::ptr::addr_of_mut!(pid))) };
+    pid
+}
+
+/// The executable of a Store (UWP) app's frame: the frame belongs to it, the
+/// app itself to the `Windows.UI.Core.CoreWindow` inside.
+const FRAME_HOST: &str = "ApplicationFrameHost.exe";
+const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
+
+unsafe extern "system" fn find_core_window(hwnd: HWND, found: LPARAM) -> BOOL {
+    let mut class = [0u16; 64];
+    let len = GetClassNameW(hwnd, &mut class);
+    if String::from_utf16_lossy(&class[..len.clamp(0, 64) as usize]) == CORE_WINDOW_CLASS {
+        // SAFETY: `found` is the address of the caller's isize, alive for the call.
+        *(found.0 as *mut isize) = hwnd.0 as isize;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+/// The Store app inside a frame host's window `frame`, if one is there.
+fn store_app_window(frame: HWND) -> Option<HWND> {
+    let mut found: isize = 0;
+    // SAFETY: the callback writes `found` only while EnumChildWindows runs.
+    unsafe {
+        let _ = EnumChildWindows(
+            frame,
+            Some(find_core_window),
+            LPARAM(std::ptr::addr_of_mut!(found) as isize),
+        );
+    }
+    (found != 0).then_some(HWND(found as *mut c_void))
+}
+
+/// The window `hwnd` as a read sees it. The title is left empty: it is asked
+/// for ([`window_title`]) once the app is known not to be blocked.
+pub(crate) fn window_for(hwnd: HWND) -> Result<FrontWindow, PlatformError> {
+    let mut pid = window_pid(hwnd);
     if pid == 0 {
         return Err(PlatformError::Failed(
             "the window has no process".to_string(),
@@ -161,11 +212,30 @@ pub(crate) fn window_for(hwnd: HWND) -> Result<FrontWindow, PlatformError> {
     }
     let bounds = window_rect(hwnd)
         .ok_or_else(|| PlatformError::Failed("the window has no size".to_string()))?;
-    let (app, process) = app_name(pid)?;
+    let (mut app, mut process) = app_name(pid)?;
+    let mut aliases = Vec::new();
+    if process.eq_ignore_ascii_case(FRAME_HOST) {
+        // A Store app: its frame says nothing about which app it is, so the
+        // app inside is named, the frame kept as an alias. Without the app
+        // inside (suspended), the window cannot be told apart from any other
+        // Store app's and is not read.
+        let inner = store_app_window(hwnd)
+            .map(window_pid)
+            .filter(|inner| *inner != 0 && *inner != pid)
+            .ok_or_else(|| {
+                PlatformError::Failed("the Store app in this window could not be told".to_string())
+            })?;
+        let (inner_app, inner_process) = app_name(inner)?;
+        aliases = vec![app, process];
+        app = inner_app;
+        process = inner_process;
+        pid = inner;
+    }
     Ok(FrontWindow {
         app,
         process,
-        title: caption(hwnd),
+        aliases,
+        title: String::new(),
         bounds,
         pid,
         is_shodh: pid == std::process::id(),
@@ -175,16 +245,18 @@ pub(crate) fn window_for(hwnd: HWND) -> Result<FrontWindow, PlatformError> {
     })
 }
 
-/// The window's title now (the window manager's caption).
-pub fn window_title(w: &FrontWindow) -> String {
-    caption(w.native.hwnd())
+/// The window's title now (the window manager's caption), whole.
+pub fn window_title(w: &FrontWindow) -> Result<String, PlatformError> {
+    Ok(caption(w.native.hwnd()))
 }
 
 fn caption(hwnd: HWND) -> String {
-    let mut buf = [0u16; 512];
+    // SAFETY: plain query; the buffer below is sized from it.
+    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
     // SAFETY: the buffer's length is passed with it.
-    let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..len.clamp(0, 512) as usize])
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..copied.clamp(0, len as i32 + 1) as usize])
 }
 
 /// Closes a kernel handle when dropped.
@@ -337,11 +409,15 @@ fn runs_above_us(pid: u32) -> bool {
 
 type Job = Box<dyn FnOnce(Result<&IUIAutomation, &str>) + Send>;
 
-/// Jobs for the UI Automation thread, started on first use.
-fn uia_jobs() -> Result<mpsc::Sender<Job>, PlatformError> {
+fn uia_slot() -> &'static Mutex<Option<mpsc::Sender<Job>>> {
     static JOBS: OnceLock<Mutex<Option<mpsc::Sender<Job>>>> = OnceLock::new();
-    let slot = JOBS.get_or_init(|| Mutex::new(None));
-    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    JOBS.get_or_init(|| Mutex::new(None))
+}
+
+/// Jobs for the UI Automation thread, started on first use, and again after
+/// it stopped.
+fn uia_jobs() -> Result<mpsc::Sender<Job>, PlatformError> {
+    let mut slot = uia_slot().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(jobs) = slot.as_ref() {
         return Ok(jobs.clone());
     }
@@ -360,7 +436,14 @@ fn uia_jobs() -> Result<mpsc::Sender<Job>, PlatformError> {
                 create_automation()
             };
             for job in rx {
-                job(automation.as_ref().map_err(String::as_str));
+                // A job that panics fails its own read (its reply is never
+                // sent); the thread goes on serving the next one.
+                let ran = catch_unwind(AssertUnwindSafe(|| {
+                    job(automation.as_ref().map_err(String::as_str))
+                }));
+                if ran.is_err() {
+                    tracing::error!("a UI Automation job panicked");
+                }
             }
         })
         .map_err(|e| PlatformError::Failed(format!("the screen reader thread: {e}")))?;
@@ -398,11 +481,20 @@ fn on_uia_thread<T: Send + 'static>(
         };
         let _ = tx.send(result);
     });
-    uia_jobs()?
-        .send(job)
-        .map_err(|_| PlatformError::Failed("the screen reader thread stopped".to_string()))?;
-    rx.recv_timeout(wait).map_err(|_| {
-        PlatformError::Failed("the window did not answer UI Automation in time".to_string())
+    if uia_jobs()?.send(job).is_err() {
+        // The thread is gone: the next read starts a new one.
+        *uia_slot().lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return Err(PlatformError::Failed(
+            "the screen reader thread stopped".to_string(),
+        ));
+    }
+    rx.recv_timeout(wait).map_err(|e| match e {
+        mpsc::RecvTimeoutError::Timeout => {
+            PlatformError::Failed("the window did not answer UI Automation in time".to_string())
+        }
+        mpsc::RecvTimeoutError::Disconnected => {
+            PlatformError::Failed("the UI Automation read failed".to_string())
+        }
     })?
 }
 
@@ -668,7 +760,18 @@ impl MemoryBitmap {
     /// Use and drop on one thread.
     unsafe fn new(width: u32, height: u32) -> Result<Self, PlatformError> {
         let screen = GetDC(HWND::default());
+        if screen.is_invalid() {
+            return Err(PlatformError::Failed(
+                "the screen could not be drawn from".to_string(),
+            ));
+        }
         let dc = CreateCompatibleDC(screen);
+        if dc.is_invalid() {
+            ReleaseDC(HWND::default(), screen);
+            return Err(PlatformError::Failed(
+                "no memory for the window's pixels".to_string(),
+            ));
+        }
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -719,15 +822,22 @@ impl MemoryBitmap {
     /// # Safety
     /// After drawing into `self.dc` is done.
     unsafe fn to_rgba(&self) -> Result<image::RgbaImage, PlatformError> {
+        // Every GDI drawing into the DIB is finished before its bits are read.
+        let _ = GdiFlush();
         let len = self.width as usize * self.height as usize * 4;
         let bgra = std::slice::from_raw_parts(self.bits.cast::<u8>(), len);
-        let mut rgba = Vec::with_capacity(len);
-        for px in bgra.chunks_exact(4) {
-            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
-        }
-        image::RgbaImage::from_raw(self.width, self.height, rgba)
+        image::RgbaImage::from_raw(self.width, self.height, rgba_of_bgra(bgra))
             .ok_or_else(|| PlatformError::Failed("the window's pixels".to_string()))
     }
+}
+
+/// BGRA pixels (a DIB's, whose fourth byte means nothing) as opaque RGBA.
+fn rgba_of_bgra(bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for px in bgra.chunks_exact(4) {
+        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    }
+    rgba
 }
 
 impl Drop for MemoryBitmap {
@@ -742,15 +852,37 @@ impl Drop for MemoryBitmap {
     }
 }
 
+/// A capture thread is running. One at a time: a capture stuck in an app
+/// that stopped answering keeps its thread (and the DC and bitmap it owns,
+/// freed when it ends), and no other capture starts beside it.
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+/// Clears [`CAPTURING`] when the capture thread ends, however it ends.
+struct CaptureSlot;
+
+impl Drop for CaptureSlot {
+    fn drop(&mut self) {
+        CAPTURING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Runs `capture` on a thread of its own and waits up to [`CAPTURE_WAIT`]:
-/// drawing a window asks its app, which may have stopped answering.
+/// drawing a window asks its app, which may have stopped answering. The
+/// thread owns everything it draws with, so it is all released when it ends.
 fn bounded_capture(
     capture: impl FnOnce() -> Result<image::RgbaImage, PlatformError> + Send + 'static,
 ) -> Result<image::RgbaImage, PlatformError> {
+    if CAPTURING.swap(true, Ordering::SeqCst) {
+        return Err(PlatformError::Failed(
+            "an earlier capture has not finished".to_string(),
+        ));
+    }
+    let slot = CaptureSlot;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("shodh-screen-capture".to_string())
         .spawn(move || {
+            let _slot = slot;
             let _physical = PhysicalPixels::new();
             let _ = tx.send(capture());
         })
@@ -975,7 +1107,7 @@ mod tests {
             .iter()
             .any(|e| e.text().contains("visible field text")));
         // The window this test opened and brought forward is the one in front.
-        let front = front_window().expect("a window in front");
+        let front = crate::screen_context::platform::front_window().expect("a window in front");
         assert_eq!(front.native, w.native, "front window: {}", front.app);
     }
 
@@ -1017,6 +1149,38 @@ mod tests {
             "{} vs {:?}",
             img.height(),
             w.bounds
+        );
+        // The capture holds the window's real pixels: Windows OCR (no models
+        // needed) reads the label off it. Read at twice the size, as the
+        // label is the system's small dialog font.
+        use shodh_rag::processing::windows_ocr::{is_ocr_available, ocr_lines_rgba};
+        assert!(is_ocr_available(), "Windows OCR on the runner");
+        let larger = image::imageops::resize(
+            &img,
+            img.width() * 2,
+            img.height() * 2,
+            image::imageops::FilterType::CatmullRom,
+        );
+        let lines = ocr_lines_rgba(larger.width(), larger.height(), larger.as_raw())
+            .expect("Windows OCR reads the capture");
+        let text = lines
+            .iter()
+            .map(|l| l.text.to_lowercase())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("4821") || text.contains("screen test"),
+            "the label is not in the capture: {text}"
+        );
+    }
+
+    #[test]
+    fn dib_pixels_become_opaque_rgba() {
+        // Blue, green, red, then a pixel whose fourth byte is garbage.
+        let bgra = [255, 0, 0, 0, 0, 255, 0, 7, 0, 0, 255, 255, 10, 20, 30, 40];
+        assert_eq!(
+            rgba_of_bgra(&bgra),
+            [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 30, 20, 10, 255]
         );
     }
 

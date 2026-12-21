@@ -32,6 +32,10 @@ pub struct FrontWindow {
     pub app: String,
     /// The app's executable file name ("chrome.exe"); blocked apps match it too.
     pub process: String,
+    /// Other names the window's app goes by, which blocked apps match too: a
+    /// Store app's frame host (Windows), the app's bundle id (macOS).
+    pub aliases: Vec<String>,
+    /// Empty until the app is known not to be blocked ([`window_title`]).
     /// Never logged or stored in Activity.
     pub title: String,
     pub bounds: ScreenRect,
@@ -48,12 +52,14 @@ impl FrontWindow {
     }
 
     /// A window with no native counterpart, for tests of the read pipeline.
+    /// Its title is empty, as [`describe`] gives it: the read asks for it.
     #[cfg(test)]
-    pub(crate) fn for_test(app: &str, title: &str, bounds: ScreenRect, is_shodh: bool) -> Self {
+    pub(crate) fn for_test(app: &str, bounds: ScreenRect, is_shodh: bool) -> Self {
         Self {
             app: app.to_string(),
             process: format!("{}.exe", app.to_lowercase()),
-            title: title.to_string(),
+            aliases: Vec::new(),
+            title: String::new(),
             bounds,
             pid: 4242,
             is_shodh,
@@ -103,14 +109,28 @@ pub enum PlatformError {
 /// `NotSupported` reason of a capture on macOS before 14.
 pub const OCR_NEEDS_MACOS_14: &str = "ocr-needs-macos-14";
 
-/// The window in front now.
+/// The window in front now, as a handle only: cheap, so the shortcut's
+/// handler takes it at the press, before anything else can take the front.
+pub fn front_native() -> Result<NativeWindow, PlatformError> {
+    imp::front_native()
+}
+
+/// The window `native` as a read sees it: its app, its process, where it is.
+/// Its title is left empty ([`window_title`]).
+pub fn describe(native: &NativeWindow) -> Result<FrontWindow, PlatformError> {
+    imp::describe(native)
+}
+
+/// The window in front now, described.
+#[cfg_attr(not(test), allow(dead_code))] // the shortcut takes the handle and describes it later
 pub fn front_window() -> Result<FrontWindow, PlatformError> {
-    imp::front_window()
+    describe(&front_native()?)
 }
 
 /// `w`'s title. Asked only once `w`'s app is known not to be blocked (on
-/// macOS the title comes from the app itself).
-pub fn window_title(w: &FrontWindow) -> String {
+/// macOS the title comes from the app itself). A title that cannot be read
+/// is an error, never an empty title: the private-window check needs it.
+pub fn window_title(w: &FrontWindow) -> Result<String, PlatformError> {
     imp::window_title(w)
 }
 
@@ -167,12 +187,16 @@ mod unsupported {
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     pub struct NativeWindow;
 
-    pub fn front_window() -> Result<FrontWindow, PlatformError> {
+    pub fn front_native() -> Result<NativeWindow, PlatformError> {
         Err(PlatformError::NotSupported(REASON))
     }
 
-    pub fn window_title(_w: &FrontWindow) -> String {
-        String::new()
+    pub fn describe(_native: &NativeWindow) -> Result<FrontWindow, PlatformError> {
+        Err(PlatformError::NotSupported(REASON))
+    }
+
+    pub fn window_title(_w: &FrontWindow) -> Result<String, PlatformError> {
+        Err(PlatformError::NotSupported(REASON))
     }
 
     pub fn read_accessibility(

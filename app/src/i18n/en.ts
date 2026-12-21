@@ -197,6 +197,7 @@ export const en = {
   "settings.screenSettings.add": "Add",
   "settings.screenSettings.appName": "App name",
   "settings.screenSettings.askAboutAnyWindow": "Ask about any window",
+  "settings.screenSettings.couldNotSet": "Couldn't set",
   "settings.screenSettings.loading": "Loading…",
   "settings.screenSettings.neverRead": "Never read",
   "settings.screenSettings.passwordManagersAreNeverRead": "Password managers are never read.",

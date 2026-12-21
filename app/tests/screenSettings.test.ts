@@ -21,6 +21,7 @@ const status: ScreenStatus = {
   shortcut: 'Ctrl+Alt+Space',
   registered: false,
   taken: false,
+  unavailable: false,
   blockedApps: [],
 };
 
@@ -34,18 +35,19 @@ test('the row reads exactly as designed', () => {
   assert.equal(shortcutHint(status), 'Press Ctrl+Alt+Space in any app.');
 });
 
-test('a shortcut another app has reads as Taken', () => {
+test('a shortcut another app has reads as Taken; any other failure as Couldn\'t set', () => {
   assert.equal(shortcutNote({ ...status, taken: true }), 'Taken');
+  assert.equal(shortcutNote({ ...status, unavailable: true }), "Couldn't set");
   assert.equal(shortcutNote({ ...status, enabled: true, registered: true }), null);
   assert.equal(shortcutNote(status), null);
 });
 
 test('the status is read strictly', () => {
   assert.deepEqual(
-    parseScreenStatus({ enabled: true, shortcut: 'Option+Shift+Space', registered: true, taken: false, blockedApps: ['Slack'] }),
-    { enabled: true, shortcut: 'Option+Shift+Space', registered: true, taken: false, blockedApps: ['Slack'] },
+    parseScreenStatus({ enabled: true, shortcut: 'Option+Shift+Space', registered: true, taken: false, unavailable: false, blockedApps: ['Slack'] }),
+    { enabled: true, shortcut: 'Option+Shift+Space', registered: true, taken: false, unavailable: false, blockedApps: ['Slack'] },
   );
-  for (const bad of [null, 'on', {}, { ...status, taken: 'yes' }, { ...status, blockedApps: [1] }, { ...status, shortcut: 7 }]) {
+  for (const bad of [null, 'on', {}, { ...status, taken: 'yes' }, { ...status, unavailable: undefined }, { ...status, blockedApps: [1] }, { ...status, shortcut: 7 }]) {
     assert.equal(parseScreenStatus(bad), null, JSON.stringify(bad));
   }
 });

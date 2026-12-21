@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use objc2_application_services::{
     kAXTrustedCheckOptionPrompt, AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted,
     AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
@@ -469,36 +469,128 @@ pub fn request_permission(permission: Permission) {
 
 // ── The front window ─────────────────────────────────────────────
 
-/// The front window's title, through the accessibility API (empty without
-/// the permission: nothing is read then anyway).
-pub fn window_title(w: &FrontWindow) -> String {
-    focused_title(w.native.pid)
+/// One timeout for every accessibility call this process makes (set on the
+/// system-wide element, it covers every element of every app), so an app that
+/// stops answering cannot hold a walk past its budget by more than this.
+fn bound_accessibility_calls() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: creating the system-wide element and setting its timeout.
+        unsafe {
+            let system = AXUIElement::new_system_wide();
+            let _ = system.set_messaging_timeout(AX_TIMEOUT_SECONDS);
+        }
+    });
 }
 
-fn focused_title(pid: i32) -> String {
-    if !accessibility_trusted() {
-        return String::new();
+/// A value of `el` that may be missing: `Ok(None)` when the element has no
+/// such value; an error when the app did not answer or refused.
+fn attr_or_missing(el: &AXUIElement, name: &str) -> Result<Option<CFRetained<CFType>>, AXError> {
+    let attribute = CFString::from_str(name);
+    let mut value: *const CFType = std::ptr::null();
+    // SAFETY: `value` is a valid out pointer; a copied value is +1, owned below.
+    let error = unsafe { el.copy_attribute_value(&attribute, NonNull::from(&mut value)) };
+    if error == AXError::NoValue || error == AXError::AttributeUnsupported {
+        return Ok(None);
     }
-    // SAFETY: creating an element for a pid is always valid.
-    let app = unsafe { AXUIElement::new_application(pid) };
-    // SAFETY: plain setter on our own reference.
-    unsafe { app.set_messaging_timeout(AX_TIMEOUT_SECONDS) };
-    copy_element(&app, "AXFocusedWindow")
-        .and_then(|window| copy_attr(&window, "AXTitle"))
-        .and_then(|title| string_of(&title))
-        .unwrap_or_default()
+    if error != AXError::Success {
+        return Err(error);
+    }
+    // SAFETY: a copied value is owned by the caller.
+    Ok(NonNull::new(value.cast_mut()).map(|value| unsafe { CFRetained::from_raw(value) }))
 }
 
-pub fn front_window() -> Result<FrontWindow, PlatformError> {
-    let app = NSWorkspace::sharedWorkspace()
+/// Where an accessibility element is, in points.
+fn frame_of(el: &AXUIElement) -> Option<ScreenRect> {
+    let point = copy_attr(el, "AXPosition").and_then(|v| point_of(&v))?;
+    let size = copy_attr(el, "AXSize").and_then(|v| size_of_value(&v))?;
+    Some(ScreenRect::new(point.x, point.y, size.width, size.height))
+}
+
+/// Whether two frames are the same window's (the window server and the
+/// accessibility API round differently).
+fn same_frame(a: &ScreenRect, b: &ScreenRect) -> bool {
+    const TOLERANCE: f64 = 2.0;
+    (a.x - b.x).abs() <= TOLERANCE
+        && (a.y - b.y).abs() <= TOLERANCE
+        && (a.width - b.width).abs() <= TOLERANCE
+        && (a.height - b.height).abs() <= TOLERANCE
+}
+
+/// The app's accessibility element, with every call bounded.
+fn app_element(pid: i32) -> CFRetained<AXUIElement> {
+    bound_accessibility_calls();
+    // SAFETY: creating an element for a pid is always valid; the timeout is a
+    // plain setter on our own reference.
+    unsafe {
+        let app = AXUIElement::new_application(pid);
+        let _ = app.set_messaging_timeout(AX_TIMEOUT_SECONDS);
+        app
+    }
+}
+
+/// The accessibility window that is `w`: the app's window whose frame is the
+/// one the window server gave for the window in front at the press. The tree,
+/// the title and a capture all come from this same window.
+fn ax_window(app: &AXUIElement, w: &FrontWindow) -> Result<CFRetained<AXUIElement>, PlatformError> {
+    let windows = attr_or_missing(app, "AXWindows")
+        .map_err(|e| PlatformError::Failed(format!("the app's windows (AX error {})", e.0)))?
+        .and_then(|list| list.downcast::<CFArray>().ok())
+        .ok_or_else(|| PlatformError::Failed("the app lists no windows".to_string()))?;
+    // SAFETY: the array holds CoreFoundation objects.
+    let windows: &CFArray<CFType> = unsafe { windows.cast_unchecked::<CFType>() };
+    windows
+        .iter()
+        .filter_map(|window| window.downcast::<AXUIElement>().ok())
+        .find(|window| frame_of(window).is_some_and(|frame| same_frame(&frame, &w.bounds)))
+        .ok_or_else(|| PlatformError::Failed("the window in front changed".to_string()))
+}
+
+/// The window's title, through the accessibility API. Fails closed: without
+/// the permission, or when the app does not answer, there is no title, and
+/// the read stops (the private-window check needs it). Only a window that has
+/// no title at all reads as an empty one.
+pub fn window_title(w: &FrontWindow) -> Result<String, PlatformError> {
+    if !accessibility_trusted() {
+        return Err(PlatformError::PermissionNeeded(Permission::Accessibility));
+    }
+    let app = app_element(w.native.pid);
+    let window = ax_window(&app, w)?;
+    match attr_or_missing(&window, "AXTitle") {
+        Ok(None) => Ok(String::new()),
+        Ok(Some(title)) => string_of(&title)
+            .ok_or_else(|| PlatformError::Failed("the window's title is not text".to_string())),
+        Err(e) => Err(PlatformError::Failed(format!(
+            "the window's title (AX error {})",
+            e.0
+        ))),
+    }
+}
+
+/// The frontmost app's pid and its front window, from the window server:
+/// cheap, for the shortcut's handler.
+pub fn front_native() -> Result<NativeWindow, PlatformError> {
+    let pid = NSWorkspace::sharedWorkspace()
         .frontmostApplication()
-        .ok_or_else(|| PlatformError::Failed("no app is in front".to_string()))?;
-    let pid = app.processIdentifier();
+        .ok_or_else(|| PlatformError::Failed("no app is in front".to_string()))?
+        .processIdentifier();
     if pid <= 0 {
         return Err(PlatformError::Failed(
             "the front app has no process".to_string(),
         ));
     }
+    let window = front_window_of(pid).ok_or_else(|| {
+        PlatformError::Failed("the front app has no window on screen".to_string())
+    })?;
+    Ok(NativeWindow {
+        window_id: window.id,
+        pid,
+    })
+}
+
+pub fn describe(native: &NativeWindow) -> Result<FrontWindow, PlatformError> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(native.pid)
+        .ok_or_else(|| PlatformError::Failed("the app has quit".to_string()))?;
     let process = app
         .executableURL()
         .and_then(|url| url.lastPathComponent())
@@ -509,22 +601,23 @@ pub fn front_window() -> Result<FrontWindow, PlatformError> {
         .map(|name| name.to_string())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| process.clone());
-    let window = front_window_of(pid).ok_or_else(|| {
-        PlatformError::Failed("the front app has no window on screen".to_string())
-    })?;
+    let aliases = app
+        .bundleIdentifier()
+        .map(|id| vec![id.to_string()])
+        .unwrap_or_default();
+    let bounds = window_bounds_now(native)
+        .ok_or_else(|| PlatformError::Failed("the window closed".to_string()))?;
     Ok(FrontWindow {
         app: name,
         process,
+        aliases,
         // Asked for separately (`window_title`), once the app is known not to
         // be blocked: the title comes from the app itself.
         title: String::new(),
-        bounds: window.bounds,
-        pid: pid as u32,
-        is_shodh: pid as u32 == std::process::id(),
-        native: NativeWindow {
-            window_id: window.id,
-            pid,
-        },
+        bounds,
+        pid: native.pid as u32,
+        is_shodh: native.pid as u32 == std::process::id(),
+        native: *native,
     })
 }
 
@@ -532,39 +625,32 @@ pub fn read_accessibility(
     w: &FrontWindow,
     limits: WalkLimits,
 ) -> Result<(Option<String>, Vec<RawElement>), PlatformError> {
-    read_accessibility_with(w, limits, accessibility_trusted)
-}
-
-/// [`read_accessibility`] with the permission check given (tests).
-pub(crate) fn read_accessibility_with(
-    w: &FrontWindow,
-    limits: WalkLimits,
-    trusted: impl Fn() -> bool,
-) -> Result<(Option<String>, Vec<RawElement>), PlatformError> {
-    if !trusted() {
+    if !accessibility_trusted() {
         return Err(PlatformError::PermissionNeeded(Permission::Accessibility));
     }
-    // SAFETY: creating an element for a pid is always valid.
-    let app = unsafe { AXUIElement::new_application(w.native.pid) };
-    // SAFETY: plain setters on our own reference. Chromium and Electron
+    let app = app_element(w.native.pid);
+    // SAFETY: a plain setter on our own reference. Chromium and Electron
     // build their tree for an assistive client only when asked.
     unsafe {
-        app.set_messaging_timeout(AX_TIMEOUT_SECONDS);
         let manual = CFString::from_str("AXManualAccessibility");
         let truthy: &CFType = CFBoolean::new(true);
         let _ = app.set_attribute_value(&manual, truthy);
     }
-    let window = copy_element(&app, "AXFocusedWindow")
-        .or_else(|| copy_element(&app, "AXMainWindow"))
-        .ok_or_else(|| PlatformError::Failed("the app has no focused window".to_string()))?;
+    let window = ax_window(&app, w)?;
     let elements = walk_ax(&LiveAx::new(), &window, w.bounds, limits);
-    Ok((selection(&app), elements))
+    Ok((selection(&app, w), elements))
 }
 
-/// The text selected in the app's focused element, unless it is a secure
-/// field.
-fn selection(app: &AXUIElement) -> Option<String> {
+/// The text selected in the app's focused element, when that element is in
+/// `w` and is not a secure field.
+fn selection(app: &AXUIElement, w: &FrontWindow) -> Option<String> {
     let focused = copy_element(app, "AXFocusedUIElement")?;
+    let in_window = copy_element(&focused, "AXWindow")
+        .and_then(|window| frame_of(&window))
+        .is_some_and(|frame| same_frame(&frame, &w.bounds));
+    if !in_window {
+        return None;
+    }
     let secure = |name: &str| {
         copy_attr(&focused, name)
             .and_then(|v| string_of(&v))
@@ -582,13 +668,11 @@ fn selection(app: &AXUIElement) -> Option<String> {
 
 #[cfg_attr(not(test), allow(dead_code))] // Show me's re-check calls it
 pub fn element_bounds_now(h: &ElementHandle) -> Option<ScreenRect> {
-    let point = copy_attr(&h.0, "AXPosition").and_then(|v| point_of(&v))?;
-    let size = copy_attr(&h.0, "AXSize").and_then(|v| size_of_value(&v))?;
-    let bounds = ScreenRect::new(point.x, point.y, size.width, size.height);
-    (!bounds.is_empty()).then_some(bounds)
+    bound_accessibility_calls();
+    frame_of(&h.0).filter(|bounds| !bounds.is_empty())
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Show me's re-check calls it
+/// Where the window is now (`describe` and Show me's re-check).
 pub fn window_bounds_now(w: &NativeWindow) -> Option<ScreenRect> {
     listed_windows(ONE_WINDOW, w.window_id)
         .into_iter()
@@ -985,20 +1069,84 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
+    /// The real permission check, either way: without the grant every read
+    /// and title stops with "Accessibility needed", never an empty read; with
+    /// it, a window that is not there is an error of its own.
     #[test]
     fn untrusted_process_reports_accessibility_needed() {
-        let w = FrontWindow::for_test(
-            "Mail",
-            "Inbox",
-            ScreenRect::new(0.0, 0.0, 800.0, 600.0),
-            false,
+        let w = FrontWindow::for_test("Mail", ScreenRect::new(0.0, 0.0, 800.0, 600.0), false);
+        let read = read_accessibility(&w, WalkLimits::DEFAULT);
+        let title = window_title(&w);
+        let needed = PlatformError::PermissionNeeded(Permission::Accessibility);
+        if accessibility_trusted() {
+            assert!(!matches!(read, Err(ref e) if *e == needed), "{read:?}");
+            assert!(read.is_err(), "pid 4242 has no window to read");
+            assert!(!matches!(title, Err(ref e) if *e == needed), "{title:?}");
+        } else {
+            assert_eq!(read.unwrap_err(), needed);
+            assert_eq!(title.unwrap_err(), needed);
+        }
+    }
+
+    /// A tree that answers slowly: the walk stops at its time budget, long
+    /// before its node limit.
+    #[test]
+    fn a_slow_tree_stops_at_the_time_budget() {
+        struct Slow(RecordedTree);
+
+        impl AxSource for Slow {
+            type Node = usize;
+
+            fn children(&self, node: &usize, max: usize) -> Vec<usize> {
+                self.0.children(node, max)
+            }
+
+            fn attrs(&self, node: &usize) -> AxAttrs {
+                std::thread::sleep(Duration::from_millis(5));
+                self.0.attrs(node)
+            }
+
+            fn handle(&self, _node: &usize) -> Option<ElementHandle> {
+                None
+            }
+        }
+
+        let rows: Vec<Recorded> = (0..2_000)
+            .map(|i| Recorded {
+                role: "AXStaticText".into(),
+                value: format!("row {i}"),
+                position: Some([10.0, 10.0 + i as f64]),
+                size: Some([100.0, 1.0]),
+                ..Default::default()
+            })
+            .collect();
+        let root = Recorded {
+            role: "AXWindow".into(),
+            children: rows,
+            ..Default::default()
+        };
+        let slow = Slow(RecordedTree::new(&root));
+        let limits = WalkLimits {
+            max_nodes: 2_000,
+            max_depth: 40,
+            budget: Duration::from_millis(100),
+        };
+        let started = Instant::now();
+        let elements = walk_ax(
+            &slow,
+            &0,
+            ScreenRect::new(0.0, 0.0, 2_000.0, 3_000.0),
+            limits,
         );
-        assert_eq!(
-            read_accessibility_with(&w, WalkLimits::DEFAULT, || false).unwrap_err(),
-            PlatformError::PermissionNeeded(Permission::Accessibility)
+        let took = started.elapsed();
+        // At 5 ms an element, 100 ms is about 20 elements: the clock stopped
+        // the walk, not the node limit.
+        assert!(elements.len() < 100, "{}", elements.len());
+        assert!(took >= limits.budget, "{took:?}");
+        assert!(
+            took < limits.budget + Duration::from_millis(250),
+            "{took:?}"
         );
-        // The real check answers either way without reading anything.
-        let _ = accessibility_trusted();
     }
 
     #[test]

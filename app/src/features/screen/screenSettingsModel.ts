@@ -14,6 +14,8 @@ export interface ScreenStatus {
   registered: boolean;
   /** The last registration failed: another app or the system has it. */
   taken: boolean;
+  /** The last registration failed for another reason (not usable, or the service did not start). */
+  unavailable: boolean;
   /** Apps the user never wants read (password managers are never read anyway). */
   blockedApps: string[];
 }
@@ -26,6 +28,7 @@ export function parseScreenStatus(value: unknown): ScreenStatus | null {
     || typeof v.shortcut !== 'string'
     || typeof v.registered !== 'boolean'
     || typeof v.taken !== 'boolean'
+    || typeof v.unavailable !== 'boolean'
     || !Array.isArray(v.blockedApps)
     || !v.blockedApps.every(app => typeof app === 'string')
   ) {
@@ -36,6 +39,7 @@ export function parseScreenStatus(value: unknown): ScreenStatus | null {
     shortcut: v.shortcut,
     registered: v.registered,
     taken: v.taken,
+    unavailable: v.unavailable,
     blockedApps: v.blockedApps as string[],
   };
 }
@@ -55,9 +59,14 @@ export function shortcutHint(status: ScreenStatus): string {
   return tr('settings.screenSettings.pressShortcutInAnyApp', { shortcut: status.shortcut });
 }
 
-/** What the shortcut field says beside it: "Taken" when registering it failed. */
+/**
+ * What the shortcut field says beside it: "Taken" when another app has the shortcut,
+ * "Couldn't set" when registering it failed for any other reason.
+ */
 export function shortcutNote(status: ScreenStatus): string | null {
-  return status.taken ? tr('settings.screenSettings.taken') : null;
+  if (status.taken) return tr('settings.screenSettings.taken');
+  if (status.unavailable) return tr('settings.screenSettings.couldNotSet');
+  return null;
 }
 
 /** `list` with `name` added (trimmed; a name already there, in any case, is not added twice). */

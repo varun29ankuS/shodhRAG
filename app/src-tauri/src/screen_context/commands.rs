@@ -27,6 +27,9 @@ pub struct ScreenStatus {
     pub registered: bool,
     /// The last registration failed: another app or the system has it.
     pub taken: bool,
+    /// The last registration failed for another reason (not a usable
+    /// shortcut, or the shortcut service could not be set up).
+    pub unavailable: bool,
     pub blocked_apps: Vec<String>,
 }
 
@@ -37,14 +40,17 @@ fn settings_store(app: &AppHandle) -> Result<SettingsStore, String> {
 }
 
 fn status(app: &AppHandle, prefs: &ScreenPrefs) -> ScreenStatus {
-    let (registered, taken) = app
+    let (registered, taken, unavailable) = app
         .try_state::<HotkeyState>()
-        .map_or((false, false), |s| (s.is_registered(), s.is_taken()));
+        .map_or((false, false, false), |s| {
+            (s.is_registered(), s.is_taken(), s.is_unavailable())
+        });
     ScreenStatus {
         enabled: prefs.enabled,
         shortcut: prefs.shortcut.clone(),
         registered,
         taken,
+        unavailable,
         blocked_apps: prefs.blocked_apps.clone(),
     }
 }
@@ -210,6 +216,7 @@ mod tests {
             shortcut: "Ctrl+Alt+Space".into(),
             registered: false,
             taken: true,
+            unavailable: false,
             blocked_apps: vec!["Slack".into()],
         })
         .unwrap();
@@ -220,6 +227,7 @@ mod tests {
                 "shortcut": "Ctrl+Alt+Space",
                 "registered": false,
                 "taken": true,
+                "unavailable": false,
                 "blockedApps": ["Slack"],
             })
         );

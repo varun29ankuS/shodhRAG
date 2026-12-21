@@ -13,8 +13,10 @@
 
 use super::{ElementHandle, RawElement, ReadOutcome, ScreenElement};
 
-/// Apps never read, whatever the user's list says (it can only add).
-pub const DEFAULT_BLOCKED_APPS: [&str; 7] = [
+/// Apps never read, whatever the user's list says (it can only add):
+/// password managers, Apple's own (Keychain Access, and Passwords from
+/// macOS 15) among them.
+pub const DEFAULT_BLOCKED_APPS: [&str; 12] = [
     "1Password",
     "Bitwarden",
     "KeePass",
@@ -22,6 +24,11 @@ pub const DEFAULT_BLOCKED_APPS: [&str; 7] = [
     "LastPass",
     "Dashlane",
     "Keychain Access",
+    "Passwords",
+    "Proton Pass",
+    "NordPass",
+    "Enpass",
+    "Keeper",
 ];
 
 /// Window titles of private browsing windows (Edge, Chrome, Firefox).
@@ -383,6 +390,11 @@ mod tests {
             "1Password 8",
             "KeePassXC",
             "Keychain Access",
+            "Passwords",
+            "Proton Pass",
+            "NordPass.exe",
+            "Enpass",
+            "Keeper Password Manager",
         ] {
             assert!(
                 matches!(
@@ -392,7 +404,12 @@ mod tests {
                 "{app}"
             );
         }
-        for app in ["Google Chrome", "Bypass Tool", "Microsoft Word"] {
+        for app in [
+            "Google Chrome",
+            "Bypass Tool",
+            "Microsoft Word",
+            "Zookeeper Studio",
+        ] {
             assert!(block_reason(app, "Document", &[]).is_none(), "{app}");
         }
     }

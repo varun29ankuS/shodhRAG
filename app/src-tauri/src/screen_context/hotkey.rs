@@ -15,32 +15,51 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri::{AppHandle, Manager, Wry};
+use tauri_plugin_global_shortcut::{
+    GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+};
 
 use crate::app_settings::{ScreenPrefs, SettingsStore};
 
 /// How long adding the plugin may wait for the main thread.
 const MAIN_THREAD_WAIT: Duration = Duration::from_secs(10);
 
-/// The shortcut could not be registered: another app (or the system) has it,
-/// or it is not a shortcut.
+/// The operating system refused the shortcut: another app (or the system)
+/// has it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{shortcut} could not be registered: {reason}")]
+#[error("{shortcut} is taken: {reason}")]
 pub struct ShortcutTaken {
     pub shortcut: String,
     pub reason: String,
 }
 
+/// Why the shortcut is not registered.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RegisterError {
+    /// Another app or the system has it (Settings: "Taken").
+    #[error(transparent)]
+    Taken(#[from] ShortcutTaken),
+    /// Not a usable shortcut, or the shortcut service could not be set up
+    /// (Settings: "Couldn't set").
+    #[error("the shortcut could not be set: {0}")]
+    Unavailable(String),
+}
+
+/// What went wrong with the last registration, for Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    Taken,
+    Unavailable,
+}
+
 /// The shortcut's state (managed; empty until the user turns the feature on).
 #[derive(Debug, Default)]
 pub struct HotkeyState {
-    /// The global-shortcut plugin has been added to the app.
-    plugin_added: Mutex<bool>,
     /// The shortcut registered now.
     registered: Mutex<Option<Shortcut>>,
-    /// The last registration failed (Settings shows "Taken").
-    taken: AtomicBool,
+    /// Why the last registration failed, if it did.
+    failure: Mutex<Option<Failure>>,
     /// A read is running; presses meanwhile are ignored.
     reading: AtomicBool,
 }
@@ -53,8 +72,18 @@ impl HotkeyState {
             .is_some()
     }
 
+    fn failure(&self) -> Option<Failure> {
+        *self.failure.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The last registration failed because the shortcut is someone else's.
     pub fn is_taken(&self) -> bool {
-        self.taken.load(Ordering::SeqCst)
+        self.failure() == Some(Failure::Taken)
+    }
+
+    /// The last registration failed for any other reason.
+    pub fn is_unavailable(&self) -> bool {
+        self.failure() == Some(Failure::Unavailable)
     }
 }
 
@@ -87,62 +116,93 @@ pub fn saved_prefs(app: &AppHandle) -> Option<ScreenPrefs> {
     }
 }
 
-/// Adds the global-shortcut plugin to the app, once, on the main thread.
-fn ensure_plugin(app: &AppHandle, state: &HotkeyState) -> Result<(), String> {
-    let mut added = state.plugin_added.lock().unwrap_or_else(|e| e.into_inner());
-    if *added {
+/// Whether the global-shortcut plugin is in the app (it manages its state).
+fn plugin_present(app: &AppHandle) -> bool {
+    app.try_state::<GlobalShortcut<Wry>>().is_some()
+}
+
+/// Adds the global-shortcut plugin to the app, on the main thread. The check
+/// is made again there, where the closures run one at a time, so the plugin
+/// is added once even when a caller gave up waiting and another asks again.
+fn ensure_plugin(app: &AppHandle) -> Result<(), String> {
+    if plugin_present(app) {
         return Ok(());
     }
     let (tx, rx) = mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
-        let result = handle
-            .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-            .map_err(|e| e.to_string());
+        let result = if plugin_present(&handle) {
+            Ok(())
+        } else {
+            handle
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+                .map_err(|e| e.to_string())
+        };
         let _ = tx.send(result);
     })
     .map_err(|e| e.to_string())?;
     rx.recv_timeout(MAIN_THREAD_WAIT)
-        .map_err(|_| "the main thread did not answer".to_string())??;
-    *added = true;
-    Ok(())
+        .map_err(|_| "the main thread did not answer".to_string())?
 }
 
-/// Registers `prefs.shortcut` when the feature is on (replacing any shortcut
-/// registered before), or unregisters it when off. Never call it from the
-/// main thread: the plugin waits on it.
-pub fn register(app: &AppHandle, prefs: &ScreenPrefs) -> Result<(), ShortcutTaken> {
-    let state = app.state::<HotkeyState>();
-    let mut current = state.registered.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(previous) = current.take() {
-        if let Err(e) = app.global_shortcut().unregister(previous) {
-            tracing::warn!(error = %e, "the previous screen shortcut could not be unregistered");
-        }
-    }
+/// Makes the registered shortcut what `prefs` says. A new shortcut is
+/// registered before the old one is let go, so a refused change leaves the
+/// old shortcut working.
+fn apply(
+    app: &AppHandle,
+    current: &mut Option<Shortcut>,
+    prefs: &ScreenPrefs,
+) -> Result<(), RegisterError> {
     if !prefs.enabled {
-        state.taken.store(false, Ordering::SeqCst);
+        if let Some(old) = current.take() {
+            if let Err(e) = app.global_shortcut().unregister(old) {
+                tracing::warn!(error = %e, "the screen shortcut could not be unregistered");
+            }
+        }
         return Ok(());
     }
-    let taken = |reason: String| {
-        state.taken.store(true, Ordering::SeqCst);
-        ShortcutTaken {
-            shortcut: prefs.shortcut.clone(),
-            reason,
-        }
-    };
-    let shortcut = parse_shortcut(&prefs.shortcut).map_err(taken)?;
-    ensure_plugin(app, &state).map_err(taken)?;
+    let shortcut = parse_shortcut(&prefs.shortcut).map_err(RegisterError::Unavailable)?;
+    if *current == Some(shortcut) {
+        return Ok(());
+    }
+    ensure_plugin(app).map_err(RegisterError::Unavailable)?;
     app.global_shortcut()
         .on_shortcut(shortcut, |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
                 on_press(app);
             }
         })
-        .map_err(|e| taken(e.to_string()))?;
-    *current = Some(shortcut);
-    state.taken.store(false, Ordering::SeqCst);
+        .map_err(|e| match e {
+            tauri_plugin_global_shortcut::Error::GlobalHotkey(reason) => {
+                RegisterError::Taken(ShortcutTaken {
+                    shortcut: prefs.shortcut.clone(),
+                    reason,
+                })
+            }
+            other => RegisterError::Unavailable(other.to_string()),
+        })?;
+    if let Some(old) = current.replace(shortcut) {
+        if let Err(e) = app.global_shortcut().unregister(old) {
+            tracing::warn!(error = %e, "the previous screen shortcut could not be unregistered");
+        }
+    }
     tracing::info!("screen shortcut registered");
     Ok(())
+}
+
+/// Registers `prefs.shortcut` when the feature is on (replacing the shortcut
+/// registered before only once the new one is registered), or unregisters it
+/// when off. Never call it from the main thread: the plugin waits on it.
+pub fn register(app: &AppHandle, prefs: &ScreenPrefs) -> Result<(), RegisterError> {
+    let state = app.state::<HotkeyState>();
+    let mut current = state.registered.lock().unwrap_or_else(|e| e.into_inner());
+    let result = apply(app, &mut current, prefs);
+    *state.failure.lock().unwrap_or_else(|e| e.into_inner()) = match &result {
+        Ok(()) => None,
+        Err(RegisterError::Taken(_)) => Some(Failure::Taken),
+        Err(RegisterError::Unavailable(_)) => Some(Failure::Unavailable),
+    };
+    result
 }
 
 /// Clears the in-flight flag when the read ends, however it ends.
@@ -157,13 +217,15 @@ impl Drop for ReadingGuard {
     }
 }
 
-/// The shortcut was pressed (on the main thread): read the front window off
-/// it and say what was read.
+/// The shortcut was pressed (on the main thread). The window in front is
+/// taken now, a handle only, before anything else can take the front; it is
+/// described and read off the main thread, and the notice says what was read.
 fn on_press(app: &AppHandle) {
     let state = app.state::<HotkeyState>();
     if state.reading.swap(true, Ordering::SeqCst) {
         return;
     }
+    let pressed = super::platform::front_native();
     let guard = ReadingGuard(app.clone());
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -177,7 +239,7 @@ fn on_press(app: &AppHandle) {
             Ok(Some(prefs)) if prefs.enabled => prefs,
             _ => return,
         };
-        let outcome = super::read::read_front_window(&handle, &prefs).await;
+        let outcome = super::read::read_front_window(&handle, &prefs, pressed).await;
         crate::notifications::app_notice(&handle, "Shodh", &outcome.line());
     });
 }

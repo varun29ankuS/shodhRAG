@@ -20,7 +20,7 @@
 - No screenshot or window pixel is written to disk, ever (this includes the Windows OCR path).
 - Password fields (UIA `IsPassword`, AX `AXSecureTextField`) are never read; blocked apps are never read.
 - Default blocked apps: 1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane, Keychain Access, Passwords (Apple, macOS 15), Proton Pass, NordPass, Enpass, Keeper. Private-title markers: `InPrivate`, `Incognito`, `Private Browsing`.
-- Default shortcut: `Ctrl+Alt+Space` (Windows), `Option+Shift+Space` (macOS); verified against OS built-ins before Task 7 is merged.
+- Default shortcut: ``Alt+` `` (Windows), ``Option+` `` (macOS): two keys, the user's choice 2026-12-21 after the collision research in PR B (Ctrl+Alt+Space is AltGr+Space and Claude's quick entry). Checked on real layouts at the gate before PR C.
 - UI labels 1–3 words, one-line messages, no paragraphs. Exact copy where this plan fixes it.
 - Activity never stores the window title.
 - Hotkey chats: tools exactly `search_documents`, `open_document`, `list_sources`; the scope stays when the chat is opened in Ask.
@@ -312,7 +312,7 @@ windows.
 - Settings copy: row label `Screen`, switch label `Ask about any window`, shortcut field label `Shortcut`, state text `Taken` when `taken`, list label `Never read`.
 
 - [ ] **Step 1: Failing tests**
-  - `screen_prefs_default_off_with_platform_shortcut` (PR B: `enabled == false`; Windows `Ctrl+Alt+Space`, macOS `Option+Shift+Space`). Task 10 changes this test to default on.
+  - `screen_prefs_default_off_with_platform_shortcut` (PR B: `enabled == false`; Windows ``Alt+` ``, macOS ``Option+` ``). Task 10 changes this test to default on.
   - `agent_cannot_write_screen_settings` (extends `denied_keys_are_never_writable`).
   - `registration_happens_only_in_startup_ready` (static scan: `hotkey::register` is called from `startup.rs::startup_ready` and `commands.rs` only, never from `lib.rs` setup).
   - `tip_shows_once` (two registrations → one notice).

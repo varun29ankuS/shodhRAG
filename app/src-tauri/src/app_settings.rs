@@ -552,13 +552,15 @@ where
         .unwrap_or(AgentMode::Ask))
 }
 
-/// The screen context shortcut a new install starts with: Ctrl+Alt+Space on
-/// Windows (Ctrl+Shift+Space is Excel's select-all), Option+Shift+Space on
-/// macOS (Option+Space types a non-breaking space; Cmd+Space is Spotlight).
+/// The screen context shortcut a new install starts with: Alt or Option and
+/// the key under Esc, two keys on both systems. Ctrl+Alt+Space is AltGr+Space
+/// on many layouts and Claude's quick entry; Alt+Space is the window menu,
+/// ChatGPT and PowerToys Run; Win+Space switches the input language; Cmd+Space
+/// is Spotlight and Ctrl+Space the input source.
 pub const DEFAULT_SCREEN_SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "Option+Shift+Space"
+    "Option+`"
 } else {
-    "Ctrl+Alt+Space"
+    "Alt+`"
 };
 
 /// Screen context (Settings → General → Screen): a shortcut that reads the
@@ -1992,9 +1994,9 @@ mod tests {
         assert!(!prefs.tip_shown);
         assert!(prefs.blocked_apps.is_empty());
         let expected = if cfg!(target_os = "macos") {
-            "Option+Shift+Space"
+            "Option+`"
         } else {
-            "Ctrl+Alt+Space"
+            "Alt+`"
         };
         assert_eq!(prefs.shortcut, expected);
         // A file written before screen context existed reads as the default.

@@ -253,6 +253,8 @@ mod tests {
     fn default_shortcuts_parse_and_bare_keys_do_not() {
         assert!(parse_shortcut("Ctrl+Alt+Space").is_ok());
         assert!(parse_shortcut("Option+Shift+Space").is_ok());
+        assert!(parse_shortcut("Alt+`").is_ok());
+        assert!(parse_shortcut("Option+`").is_ok());
         assert!(parse_shortcut(crate::app_settings::DEFAULT_SCREEN_SHORTCUT).is_ok());
         assert!(parse_shortcut(" ctrl+alt+space ").is_ok());
         for bad in ["Space", "Shift+A", "", "Ctrl+", "Hyper+Nothing"] {

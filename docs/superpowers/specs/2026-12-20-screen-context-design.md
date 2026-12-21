@@ -79,8 +79,8 @@ Where Shodh is meant to be better than both:
 
 ### 5.1 Trigger
 - One global shortcut, registered with Tauri's global-shortcut plugin **after the main window's first paint**
-  (never on the launch path). Default: **Ctrl+Alt+Space** on Windows (Ctrl+Shift+Space would steal Excel's select-
-  all), **Option+Shift+Space** on macOS. The builder checks both against the OS's built-in shortcuts and common
+  (never on the launch path). Default: **Alt+`** on Windows and **Option+`** on macOS: two keys, Alt or Option and the key under
+  Esc (user's choice 2026-12-21; Ctrl+Alt+Space is AltGr+Space and Claude's quick entry, Alt+Space is taken). The builder checks both against the OS's built-in shortcuts and common
   apps; changing them is a minor call. If registration fails (taken), Settings shows "Taken" beside the shortcut.
 - The shortcut reads the window that was **in front when it was pressed**, before the panel takes focus.
   If Shodh itself is in front, the panel opens with one line: "Switch to the window you want to ask about."
@@ -187,7 +187,7 @@ A small always-on-top Shodh window (`screen-panel` webview, its own capability),
 
 ### 5.6 Settings and first use
 - Settings gets a **Screen** row: on/off (on by default), the shortcut, blocked apps.
-- After the update, What's new shows one line: "Ctrl+Alt+Space: ask about any window."
+- After the update, What's new shows one line: "Alt+`: ask about any window." (Option+` on macOS)
 - macOS first use: before the OS prompt, the panel shows one line ("Shodh needs Accessibility to read windows") and
   an **Allow** button that triggers the prompt. Screen Recording is asked for only the first time the OCR fallback
   is needed. A lost grant after an update gets the same one line and button.

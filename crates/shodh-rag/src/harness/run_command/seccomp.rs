@@ -10,6 +10,9 @@
 //!   pair could be pointed at a service's socket afterwards;
 //! - no io_uring, whose requests no filter sees;
 //! - no kernel keyrings, which may hold the session's keys;
+//! - no System V shared memory, semaphores or message queues and no POSIX
+//!   message queues ([`IPC`]): they are not files, so Landlock does not close
+//!   those of the user's other programs;
 //! - no system call of another architecture (32-bit x86, x32), whose numbers
 //!   mean other calls.
 
@@ -41,6 +44,29 @@ const KILL: u32 = libc::SECCOMP_RET_KILL_PROCESS;
 const REFUSE: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
 /// As on a kernel without the call: programs fall back to ordinary calls.
 const MISSING: u32 = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
+
+/// The calls that reach other programs' System V and POSIX IPC objects. (POSIX
+/// shared memory and semaphores are files of `/dev/shm`: Landlock's.)
+const IPC: [c_long; 18] = [
+    libc::SYS_shmget,
+    libc::SYS_shmat,
+    libc::SYS_shmctl,
+    libc::SYS_shmdt,
+    libc::SYS_semget,
+    libc::SYS_semop,
+    libc::SYS_semtimedop,
+    libc::SYS_semctl,
+    libc::SYS_msgget,
+    libc::SYS_msgsnd,
+    libc::SYS_msgrcv,
+    libc::SYS_msgctl,
+    libc::SYS_mq_open,
+    libc::SYS_mq_unlink,
+    libc::SYS_mq_timedsend,
+    libc::SYS_mq_timedreceive,
+    libc::SYS_mq_notify,
+    libc::SYS_mq_getsetattr,
+];
 
 const fn code(parts: c_uint) -> u16 {
     parts as u16
@@ -125,7 +151,10 @@ pub fn filter(network: bool) -> Vec<sock_filter> {
         (libc::SYS_add_key, REFUSE),
         (libc::SYS_request_key, REFUSE),
         (libc::SYS_io_uring_setup, MISSING),
-    ] {
+    ]
+    .into_iter()
+    .chain(IPC.map(|call| (call, REFUSE)))
+    {
         program.extend([when(number(call), 1), answer(action)]);
     }
     if network {
@@ -235,6 +264,9 @@ mod tests {
             );
             assert_eq!(ask(libc::SYS_io_uring_setup, [8, 0]), MISSING);
             for call in [libc::SYS_keyctl, libc::SYS_add_key, libc::SYS_request_key] {
+                assert_eq!(ask(call, [0, 0]), REFUSE);
+            }
+            for call in IPC {
                 assert_eq!(ask(call, [0, 0]), REFUSE);
             }
             for call in [

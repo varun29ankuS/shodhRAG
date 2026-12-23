@@ -142,6 +142,30 @@ test("the Linux launch job starts both packages on the glibc floor's Ubuntu and 
   assert.ok(conf.bundle.linux.deb.depends.includes(`libc6 (>= ${floor})`));
 });
 
+test('the AppImage is built with pinned tools, and only those', () => {
+  const build = code(job('build').block);
+  const pins = [...build.matchAll(/^ {6}([A-Z]+(?:_[A-Z]+)*_SHA256): ([0-9a-f]{64})$/gm)].map((m) => m[1]);
+  assert.deepEqual(pins, ['APPRUN_SHA256', 'LINUXDEPLOY_SHA256', 'APPIMAGE_PLUGIN_SHA256', 'APPIMAGE_RUNTIME_SHA256']);
+  const fetched = [...build.matchAll(/^ +fetch "([^"]+)" "\$([A-Z_0-9]+)" \\\n +(https:\S+)$/gm)];
+  assert.deepEqual(fetched.map((m) => m[2]), pins);
+  // Fixed releases: a moving tag's file changes under its hash and stops every build.
+  for (const [, , , url] of fetched) assert.doesNotMatch(url, /\/(continuous|latest|nightly)\//);
+  // Fetched before the bundler runs, which is told the runtime, and proven after it.
+  const order = ['Fetch the AppImage tools', 'Bundle the installers', 'The AppImage was built with the pinned tools']
+    .map((name) => build.indexOf(`- name: ${name}\n`));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.match(build, /export LDAI_RUNTIME_FILE="\$RUNNER_TEMP\/appimage-runtime"/);
+  assert.match(build, /grep -i 'downloading' "\$RUNNER_TEMP\/bundle\.log"/);
+});
+
+test('the clean systems the .deb is installed on are pinned and pulled with retries', () => {
+  const launch = code(job('launch-linux').block);
+  const images = [...launch.matchAll(/^ +((?:ubuntu|debian):\S+?)(?: \\|; do)$/gm)].map((m) => m[1]);
+  assert.deepEqual(images.map((image) => image.split('@')[0]), ['ubuntu:24.04', 'debian:13']);
+  for (const image of images) assert.match(image, /@sha256:[0-9a-f]{64}$/);
+  assert.match(launch, /if docker pull --quiet "\$image"; then break; fi/);
+});
+
 test('the Android build job reads no secret and is not in the release environment', () => {
   const build = code(job('android').block);
   assert.doesNotMatch(build, /^ {4}environment:/m);

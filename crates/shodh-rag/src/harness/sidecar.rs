@@ -953,7 +953,7 @@ impl LaunchSpec {
     /// The child's environment: [`child_env`], plus the guard's folder and
     /// the edit format in Code mode.
     fn environment(&self) -> Vec<(String, EnvValue)> {
-        let mut env = child_env(&self.layout, &self.model, |n| std::env::var(n).ok());
+        let mut env = child_env(&self.layout, &self.model, crate::appimage::system_var);
         if let Some(folder) = &self.code {
             env.push((CODE_ROOT_ENV.to_string(), EnvValue::Plain(folder.display())));
             env.push((
@@ -1030,7 +1030,7 @@ pub async fn omp_settings(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (name, value) in child_env(layout, &no_model, |n| std::env::var(n).ok()) {
+    for (name, value) in child_env(layout, &no_model, crate::appimage::system_var) {
         command.env(name, value.as_str());
     }
     #[cfg(windows)]

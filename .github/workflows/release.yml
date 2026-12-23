@@ -152,7 +152,7 @@ name: Release
 # Linux is built on Ubuntu 24.04, not older: the same prebuilt ONNX Runtime
 # calls glibc 2.38's __isoc23_strtol family, so it does not link on 22.04
 # (glibc 2.35). What the build then needs is checked against
-# LINUX_GLIBC_FLOOR: Ubuntu 24.04, Debian 13, Fedora 40 or newer.
+# LINUX_GLIBC_FLOOR: Ubuntu 24.04, Debian 13 or newer.
 
 on:
   push:
@@ -452,6 +452,11 @@ jobs:
       # The newest glibc the Linux app may need: Ubuntu 24.04's. README.md and
       # the .deb's own dependency (app/src-tauri/tauri.linux.conf.json) say it.
       LINUX_GLIBC_FLOOR: '2.39'
+      # The files the AppImage is built with ("Fetch the AppImage tools").
+      APPRUN_SHA256: f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f
+      LINUXDEPLOY_SHA256: 36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62
+      APPIMAGE_PLUGIN_SHA256: 992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3
+      APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
       PUBLISH: ${{ needs.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -702,6 +707,33 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # What the bundler builds the AppImage with. It downloads the first three
+      # itself, unchecked, unless its tools folder has them; the plugin would
+      # then fetch the runtime, the program every AppImage starts with. All of
+      # it is in, or writes, the file the release key signs, so each is a fixed
+      # release with its SHA-256 here. The names and the linuxdeploy commit are
+      # tauri-bundler's (linuxdeploy.rs, prepare_tools): when a new Tauri CLI
+      # wants others, "The AppImage was built with the pinned tools" fails.
+      - name: Fetch the AppImage tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          tools="$HOME/.cache/tauri"
+          mkdir -p "$tools"
+          fetch() {
+            curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o "$1" "$3"
+            echo "$2  $1" | sha256sum --check --strict
+            chmod 0755 "$1"
+          }
+          fetch "$tools/AppRun-x86_64" "$APPRUN_SHA256" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          fetch "$tools/linuxdeploy-07333c6-x86_64.AppImage" "$LINUXDEPLOY_SHA256" \
+            https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage
+          fetch "$tools/linuxdeploy-plugin-appimage.AppImage" "$APPIMAGE_PLUGIN_SHA256" \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+          fetch "$RUNNER_TEMP/appimage-runtime" "$APPIMAGE_RUNTIME_SHA256" \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+
       # The installers and the update bundles. With update bundles enabled
       # the bundler signs them and needs a key: always this run's throwaway
       # key, never the release key, and the .sig files it writes are not
@@ -718,7 +750,50 @@ jobs:
           set -euo pipefail
           export TAURI_SIGNING_PRIVATE_KEY="${RUNNER_TEMP}/pr-key/updater.key"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-          npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # linuxdeploy-plugin-appimage's variable for the runtime to use.
+            export LDAI_RUNTIME_FILE="$RUNNER_TEMP/appimage-runtime"
+            npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF" 2>&1 | tee "$RUNNER_TEMP/bundle.log"
+          else
+            npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF"
+          fi
+
+      # The bundler downloaded nothing, its tools are still the pinned files
+      # (it blanks linuxdeploy's three AppImage marker bytes, 8 to 10, itself),
+      # and the two of them that are inside the AppImage are byte for byte the
+      # pinned ones: the launcher, and the runtime but for the digest that
+      # appimagetool writes into its .digest_md5 section.
+      - name: The AppImage was built with the pinned tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          tools="$HOME/.cache/tauri"
+          if grep -i 'downloading' "$RUNNER_TEMP/bundle.log"; then
+            echo "::error::The bundler downloaded a tool this workflow does not pin (the lines above)"
+            exit 1
+          fi
+          work=$(mktemp -d)
+          cp "$tools/linuxdeploy-07333c6-x86_64.AppImage" "$work/linuxdeploy"
+          printf 'AI\002' | dd of="$work/linuxdeploy" bs=1 seek=8 conv=notrunc status=none
+          images=(target/release/bundle/appimage/*.AppImage)
+          image="$PWD/${images[0]}"
+          (cd "$work" && "$image" --appimage-extract AppRun.wrapped >/dev/null)
+          sha256sum --check --strict <<EOF
+          $APPRUN_SHA256  $tools/AppRun-x86_64
+          $LINUXDEPLOY_SHA256  $work/linuxdeploy
+          $APPIMAGE_PLUGIN_SHA256  $tools/linuxdeploy-plugin-appimage.AppImage
+          $APPIMAGE_RUNTIME_SHA256  $RUNNER_TEMP/appimage-runtime
+          $APPRUN_SHA256  $work/squashfs-root/AppRun.wrapped
+          EOF
+          runtime="$RUNNER_TEMP/appimage-runtime"
+          read -r offset size < <(readelf -SW "$runtime" | awk '{ for (i = 1; i <= NF; i++) if ($i == ".digest_md5") print $(i + 3), $(i + 4) }')
+          offset=$((16#$offset)); size=$((16#$size))
+          [ "$size" -eq 16 ] || { echo "::error::The runtime's digest section has $size bytes, not 16"; exit 1; }
+          head -c "$(stat -c %s "$runtime")" "$image" > "$work/runtime"
+          dd if=/dev/zero of="$work/runtime" bs=1 seek="$offset" count="$size" conv=notrunc status=none
+          cmp "$runtime" "$work/runtime" || { echo "::error::The AppImage does not start with the pinned runtime"; exit 1; }
+          rm -rf "$work"
+          echo "The AppImage has the pinned launcher and runtime, and the bundler downloaded nothing"
 
       # What the installer ships: the app binary's non-system libraries and
       # the installer's file list. Search and OCR models are downloaded at
@@ -818,10 +893,11 @@ jobs:
           ls -la "$mount"
           hdiutil detach "$mount" >/dev/null
 
-      # The newest glibc and libstdc++ symbols the app asks for (what decides
-      # the oldest distribution it starts on), that every library it links is
-      # the .deb's own dependency or in the AppImage, and both packages' files.
-      # launch-linux installs and starts them.
+      # The newest glibc the app and the AppImage's libraries ask for (what
+      # decides the oldest distribution they start on), the tray library, which
+      # is loaded while the app runs, the AppImage's xdg-open, and that neither
+      # package holds a model. Whether every library the app links is there
+      # shows in launch-linux, which installs and starts both.
       - name: Check the packages (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -2325,8 +2401,16 @@ jobs:
           set -euo pipefail
           deb="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
           test -s "$deb"
-          for image in ubuntu:24.04 debian:13; do
-            echo "::group::${image}"
+          # Tags of 2026-12-20, by digest.
+          for image in \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+            debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c; do
+            echo "::group::${image%@*}"
+            for attempt in 1 2 3 4 5; do
+              if docker pull --quiet "$image"; then break; fi
+              if [ "$attempt" -eq 5 ]; then echo "::error::${image%@*} could not be pulled in 5 attempts"; exit 1; fi
+              sleep $(( attempt * 15 ))
+            done
             docker run --rm -v "$deb:/shodh.deb:ro" "$image" sh -euc '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq -o Acquire::Retries=3
@@ -2337,7 +2421,7 @@ jobs:
               test -s /usr/share/applications/Shodh.desktop
               cat /usr/share/applications/Shodh.desktop'
             echo "::endgroup::"
-            echo "- \`$(basename "$deb")\` installs on ${image} with every library it links" >> "$GITHUB_STEP_SUMMARY"
+            echo "- \`$(basename "$deb")\` installs on ${image%@*} with every library it links" >> "$GITHUB_STEP_SUMMARY"
           done
 
       - name: Install the virtual desktop
@@ -2383,20 +2467,25 @@ jobs:
           openbox >"$evidence/openbox.log" 2>&1 &
 
           # The AppImage's xdg-open comes first on the app's PATH and starts the
-          # system's (here one that prints its environment) without the
-          # AppImage's own files in it.
+          # system's (here one that prints its environment), given the app's
+          # whole environment, without anything of the AppImage's in it.
           opens_links_with_the_systems_libraries() {
-            local app path library own system="$RUNNER_TEMP/system-bin"
+            local app path name environment own system="$RUNNER_TEMP/system-bin"
             app=$(pgrep -o -x Shodh) || return 1
-            path=$(tr '\0' '\n' <"/proc/$app/environ" | sed -n 's/^PATH=//p')
-            library=$(tr '\0' '\n' <"/proc/$app/environ" | sed -n 's/^LD_LIBRARY_PATH=//p')
+            mapfile -d '' -t environment <"/proc/$app/environ"
+            printf '%s\n' "${environment[@]}" >"$evidence/appimage-environment.txt"
+            path=$(sed -n 's/^PATH=//p' "$evidence/appimage-environment.txt")
+            # Its launcher and GTK's set these: without them nothing is tested.
+            for name in LD_LIBRARY_PATH GTK_PATH GTK_EXE_PREFIX GIO_MODULE_DIR GDK_PIXBUF_MODULE_FILE; do
+              grep -q "^$name=.*/\.mount_" "$evidence/appimage-environment.txt" || { echo "$name does not name the AppImage"; return 1; }
+            done
             own=$(env PATH="$path" /bin/sh -c 'command -v xdg-open') || return 1
             echo "xdg-open: $own"
             case "$own" in /tmp/.mount_*) ;; *) return 1 ;; esac
             mkdir -p "$system"
             printf '%s\n' '#!/bin/sh' env "echo \"opened \$1\"" > "$system/xdg-open"
             chmod +x "$system/xdg-open"
-            env -i PATH="${own%/*}:$system:/usr/bin:/bin" LD_LIBRARY_PATH="$library" "$own" https://example.com \
+            env -i "${environment[@]}" PATH="${own%/*}:$system:/usr/bin:/bin" "$own" https://example.com \
               >"$evidence/appimage-xdg-open.txt" || return 1
             grep -qx 'opened https://example.com' "$evidence/appimage-xdg-open.txt" || return 1
             ! grep -F '/.mount_' "$evidence/appimage-xdg-open.txt"

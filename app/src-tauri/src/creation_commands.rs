@@ -7,7 +7,7 @@
 //! creations with `open_artifact` and lists them with `list_artifacts`.
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, Url};
+use tauri::{AppHandle, Emitter, State, Url};
 
 use crate::agent_session_commands::AgentSessions;
 use crate::agent_tools::export::EXPORTS_FOLDER;
@@ -53,9 +53,7 @@ fn data_dir(app: &AppHandle) -> CreationResult<std::path::PathBuf> {
 }
 
 fn documents(app: &AppHandle) -> CreationResult<std::path::PathBuf> {
-    app.path()
-        .document_dir()
-        .map_err(|e| CreationError::from(format!("The Documents folder is unavailable ({e})")))
+    Ok(crate::profile::documents_dir(app)?)
 }
 
 fn store(app: &AppHandle) -> CreationResult<CreationStore> {
@@ -64,11 +62,7 @@ fn store(app: &AppHandle) -> CreationResult<CreationStore> {
 
 /// The resolved `Shodh Creations` folder.
 pub(crate) fn root(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    let documents = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("The Documents folder is unavailable ({e})"))?;
-    creations_root(&documents)
+    creations_root(&crate::profile::documents_dir(app)?)
 }
 
 fn checked_id(id: &str) -> CreationResult<&str> {
@@ -309,8 +303,8 @@ pub struct PreviewInfo {
 
 /// Show a preview in its own window and bring it to the front. The same
 /// preview already open is only brought to the front (its page keeps its
-/// state); any other one closes first. `dark`: the app's theme, for the
-/// window before its page paints.
+/// state), or, when `dark` (the app's theme) is what changed, takes the new
+/// theme where it is; any other one closes first.
 #[tauri::command]
 pub async fn creation_preview(
     app: AppHandle,
@@ -378,7 +372,7 @@ pub async fn creation_preview_pop_out(
 
 /// Show the preview of `id` (a version, or the folder now) at `place`. The
 /// same preview already showing there is kept (a window comes to the
-/// front); any other one closes first.
+/// front, unless only the theme changed); any other one closes first.
 pub(crate) async fn show_preview(
     app: &AppHandle,
     id: &str,
@@ -420,7 +414,11 @@ pub(crate) async fn show_preview(
         // One that went away meanwhile is opened again below.
         let kept = same
             && match place {
-                Place::Window => preview_window::focus(app, &shown.label).is_ok(),
+                Place::Window => match preview_window::retheme(app, &shown.label, dark) {
+                    Ok(true) => true,
+                    Ok(false) => preview_window::focus(app, &shown.label).is_ok(),
+                    Err(_) => false,
+                },
                 Place::Embedded => {
                     preview_embed::current().0.as_deref() == Some(shown.label.as_str())
                 }

@@ -427,11 +427,24 @@ pub const SANDBOX_MAC: &str = "Sandboxed: no network, only this project folder (
      rest of your home folder, your keychain or Shodh's data. It can still read files outside \
      your home folder, such as other drives.";
 
+/// [`SANDBOX_LINUX`], then `$more`.
+macro_rules! sandbox_linux {
+    ($more:literal) => {
+        concat!(
+            "Sandboxed: no network, only this project folder (with its .git folder and hooks) \
+             and this conversation's scratch folder can change. It cannot read the rest of your \
+             home folder or Shodh's data. It can still read files outside your home folder, such \
+             as other drives, and change the permissions and dates of your files.",
+            $more
+        )
+    };
+}
+
 /// What they say on Linux: what `landlock.rs` and `seccomp.rs` enforce.
-pub const SANDBOX_LINUX: &str = "Sandboxed: no network, only this project folder (with its .git \
-     folder and hooks) and this conversation's scratch folder can change. It cannot read the \
-     rest of your home folder or Shodh's data. It can still read files outside your home folder, \
-     such as other drives, and change the permissions and dates of your files.";
+pub const SANDBOX_LINUX: &str = sandbox_linux!("");
+
+/// What they say on Linux where [`commands_can_signal`].
+pub const SANDBOX_LINUX_SIGNALS: &str = sandbox_linux!(" It can stop your other programs.");
 
 /// What they say on Windows, which has no sandbox yet.
 pub const SANDBOX_WINDOWS: &str = "Not sandboxed on Windows yet — runs with your account's \
@@ -449,11 +462,25 @@ pub fn commands_sandboxed() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
+/// Whether a sandboxed command can still signal, and so stop, the user's other
+/// programs on this computer: Linux before 6.12, whose Landlock does not keep
+/// signals in.
+#[cfg(target_os = "linux")]
+pub fn commands_can_signal() -> bool {
+    landlock::abi().is_some_and(|abi| (landlock::OLDEST_ABI..landlock::SIGNALS_ABI).contains(&abi))
+}
+#[cfg(not(target_os = "linux"))]
+pub fn commands_can_signal() -> bool {
+    false
+}
+
 /// What the approval prompt and the live panel say about the sandbox
 /// commands run in on this system.
 pub fn sandbox_text() -> &'static str {
     if cfg!(target_os = "macos") {
         SANDBOX_MAC
+    } else if commands_can_signal() {
+        SANDBOX_LINUX_SIGNALS
     } else if cfg!(target_os = "linux") {
         SANDBOX_LINUX
     } else if cfg!(windows) {
@@ -508,9 +535,21 @@ pub fn failure_hint(output: &str) -> Option<&'static str> {
 }
 
 /// What every command prompt says about processes left at the end.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
      except programs it has the system start for it (scheduled tasks, services, launch agents, \
      apps).";
+/// On macOS a process that left the command's group and tree is found by its
+/// environment ([`RUN_ID_ENV`]), so one that cleared it is not (`mac.rs`).
+#[cfg(target_os = "macos")]
+pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
+     except programs it has the system start for it (scheduled tasks, services, launch agents, \
+     apps) and any that detach and clear their environment.";
+/// The same on Linux (`linux.rs`), where the sandbox has no way to ask the
+/// system to start a program.
+#[cfg(target_os = "linux")]
+pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
+     except any that detach and clear their environment.";
 
 fn duration_words(time: Duration) -> String {
     let secs = time.as_secs();
@@ -1469,7 +1508,7 @@ pub async fn run_bounded(
     let mut env = command_env(
         &spec.scratch,
         &control.command_id,
-        |name| std::env::var(name).ok(),
+        crate::appimage::system_var,
         home.as_deref(),
     );
     for (name, value) in env.iter_mut() {

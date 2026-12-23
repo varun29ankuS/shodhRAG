@@ -21,6 +21,8 @@
 //!   still found, whoever its parent is now.
 //! - The watchdog, on its own thread, counts the run's processes and sums
 //!   their memory every [`WATCH_INTERVAL`]: over a limit, the run is stopped.
+//!   It counts what a process has mapped: memory written to a `memfd` and not
+//!   mapped belongs to no process and is not counted.
 //! - `RLIMIT_NPROC` is only a backstop against a fork bomb outrunning the
 //!   watchdog ([`TASK_BACKSTOP`]).
 //! - The command runs at a lower CPU priority (nice 10): without a control
@@ -30,8 +32,9 @@
 //!   finds none.
 //!
 //! A process that left the group and also dropped the marker (re-executed
-//! with an empty environment) is not found; the sandbox it inherited bounds
-//! what it can do.
+//! with an empty environment) is not found, and the prompt says so
+//! ([`super::STOPPED_AT_END`]); the sandbox and the CPU-time limit it inherited
+//! bound what it can do.
 
 use std::collections::{HashMap, HashSet};
 use std::io;

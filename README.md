@@ -54,7 +54,7 @@ The full list, by area, is in [docs/FEATURES.md](docs/FEATURES.md).
 | Windows 10 or 11, 64-bit | [`Shodh_x64-setup.exe`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_x64-setup.exe) |
 | macOS 13.3 or later on Apple silicon (no Intel build) | [`Shodh_aarch64.dmg`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_aarch64.dmg) |
 | Linux, x64: Ubuntu 24.04, Debian 13 or later (from Shodh 0.0.13) | `Shodh_amd64.deb` in the [latest release](https://github.com/varun29ankuS/shodhRAG/releases/latest) |
-| Linux, x64: other distributions with glibc 2.39 or later, such as Fedora 40 (from Shodh 0.0.13) | `Shodh_amd64.AppImage` in the [latest release](https://github.com/varun29ankuS/shodhRAG/releases/latest) |
+| Linux, x64: other distributions with glibc 2.39 or later, untested (from Shodh 0.0.13) | `Shodh_amd64.AppImage` in the [latest release](https://github.com/varun29ankuS/shodhRAG/releases/latest) |
 | Android 7 or later, 64-bit (pairs with Shodh on your computer) | [`Shodh_android.apk`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_android.apk) |
 
 Each [release](https://github.com/varun29ankuS/shodhRAG/releases/latest) also lists every file under its versioned name, with SHA-256 checksums.

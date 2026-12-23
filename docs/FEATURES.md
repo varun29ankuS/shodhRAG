@@ -217,12 +217,14 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 ### Linux
 
-- **Systems:** x64 with glibc 2.39 or later: Ubuntu 24.04, Debian 13, Fedora 40 and newer. Ubuntu 22.04 and Debian 12 are too old. CI starts both packages on Ubuntu 24.04 and 26.04, and installs the `.deb` on clean Ubuntu 24.04 and Debian 13.
+- **Systems:** x64 with glibc 2.39 or later: Ubuntu 24.04, Debian 13 and newer. Ubuntu 22.04 and Debian 12 are too old. CI starts both packages on Ubuntu 24.04 and 26.04, and installs the `.deb` on clean Ubuntu 24.04 and Debian 13. Other distributions, such as Fedora 40 or newer, should run the AppImage but are not tested.
 - **Code mode commands** run in a sandbox the kernel enforces (Landlock and seccomp), and need Linux 6.2 or later with Landlock on. Without it, commands are refused, never run outside it.
   - No network, no connection to a local service (Docker, an SSH agent) and no `sudo`. Commands change only the project folder and the conversation's scratch folder, and read nothing of the rest of your home folder or Shodh's data.
   - Files outside your home folder stay readable. A command can also change the permissions and dates of your files, and before Linux 6.12 it can stop your other programs.
   - A project folder that contains credentials (such as `~/.config`) is refused.
-  - Python's `multiprocessing` locks do not work, because `/dev/shm` is closed.
+  - Python's `multiprocessing` locks do not work, because `/dev/shm` is closed. System V shared memory, semaphores and message queues and POSIX message queues are refused too (`fakeroot` and a local PostgreSQL server need them).
+  - The memory limit counts what a command's processes have mapped. Memory a command writes to a `memfd` without mapping it is not counted.
+  - What a command starts is stopped when it ends, except a process that detaches and clears its environment. It stays in the sandbox and under the CPU-time limit.
 - **API keys, connector sign-ins and phone pairing** are saved in the desktop's keyring (GNOME Keyring or KWallet), and cannot be saved without one. For a model, set the provider's environment variable, such as `OPENROUTER_API_KEY`, before starting Shodh.
 - **Artifacts previews** open in their own window, not beside the conversation.
 - **Not on Linux:** search on the graphics card, the table-structure model, saving a PDF directly (the print dialog does it), and keeping the computer available for the phone.

@@ -6,10 +6,12 @@
 //! around what stays closed:
 //! - reads: every folder outside the user's home, walked from `/` ([`around`]):
 //!   a folder that holds something closed is never allowed itself, only what
-//!   is in it. The home, the policy's deny list, `/dev` and the user's runtime
-//!   folders (`/run/user`: sockets, mounted shares) are left out, and so is
-//!   every other mount point that shows them (a bind mount, a btrfs
-//!   subvolume: [`aliases`]);
+//!   is in it. The home, Shodh's data, the policy's deny list, `/dev` and the
+//!   user's runtime folders (`/run/user`: sockets, mounted shares) are left
+//!   out. So are the other places the same file system shows the home, Shodh's
+//!   data and the deny list at (a bind mount, a btrfs subvolume: [`aliases`]).
+//!   Not found, so readable there: another disk mounted inside the home and
+//!   outside it too, and a second mount of `/dev` or `/run/user`;
 //! - inside the home, only the policy's readable folders, again around the
 //!   deny list (a toolchain's `credentials.toml`);
 //! - changes: only the code folder and the scratch folder. They are allowed
@@ -23,7 +25,8 @@
 //! The kernel also keeps a confined process from reading the environment and
 //! memory of a process outside its sandbox through `/proc`, and from mounting
 //! anything. Landlock does not cover a file's permissions, owner and dates
-//! ([`super::SANDBOX_LINUX`] says so).
+//! ([`super::SANDBOX_LINUX`] says so), nor, before [`SIGNALS_ABI`], signals to
+//! the user's other programs ([`super::SANDBOX_LINUX_SIGNALS`]).
 
 use std::ffi::{CString, OsString};
 use std::io;

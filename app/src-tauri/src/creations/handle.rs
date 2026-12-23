@@ -203,8 +203,9 @@ pub fn identity(path: &Path) -> io::Result<String> {
 }
 
 /// Linux gives a deleted folder's inode number to the next one made, so device
-/// and inode do not tell the two apart. Where the file system has no handles,
-/// the time the folder was made is added; with neither, it has no identity.
+/// and inode do not tell the two apart: [`file_handle`] does. Where the file
+/// system has no lasting handles, device and inode with the time the folder was
+/// made; without that time either, the folder has no identity (an error).
 #[cfg(target_os = "linux")]
 pub fn identity(path: &Path) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
@@ -222,10 +223,19 @@ pub fn identity(path: &Path) -> io::Result<String> {
     Ok(format!("{}:{}:{}", meta.dev(), meta.ino(), made.as_nanos()))
 }
 
-/// The kernel's handle of the file at `path` (a link is not followed): its
-/// inode with the generation number that changes when the inode is reused. It
-/// stays the same across restarts, which a device number may not. `None` where
-/// the file system has no handles.
+/// The kernel's handle of the file at `path` (a link is not followed): on a
+/// disk's file system its inode with the generation number that changes when
+/// the inode is reused, the same after a remount or a restart.
+///
+/// `None` where the file system has no handles, and on FUSE (NTFS through
+/// ntfs-3g, sshfs), whose handles number the files afresh at each mount, so
+/// that a later folder could get an earlier one's.
+///
+/// The device is not part of it: its number follows the order disks are found
+/// in, and btrfs and network shares get any free one at each mount, so after a
+/// restart a creation would lose its own folder. Two file systems could give
+/// the same handle only for the same inode and generation, and generations are
+/// random or count up per file system.
 #[cfg(target_os = "linux")]
 fn file_handle(path: &Path) -> io::Result<Option<String>> {
     use std::os::unix::ffi::OsStrExt;
@@ -236,6 +246,9 @@ fn file_handle(path: &Path) -> io::Result<Option<String>> {
         bytes: libc::c_uint,
         kind: libc::c_int,
         data: [u8; ROOM],
+    }
+    if rustix::fs::statfs(path)?.f_type == libc::FUSE_SUPER_MAGIC {
+        return Ok(None);
     }
     let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut handle = Handle {
@@ -259,7 +272,9 @@ fn file_handle(path: &Path) -> io::Result<Option<String>> {
     if done != 0 {
         let error = io::Error::last_os_error();
         return match error.raw_os_error() {
-            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EPERM) => Ok(None),
+            // No handles here, none allowed (a container), or, with room for the
+            // longest, EOVERFLOW: the file system could not make one.
+            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EPERM | libc::EOVERFLOW) => Ok(None),
             _ => Err(error),
         };
     }

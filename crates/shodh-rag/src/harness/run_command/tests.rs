@@ -188,7 +188,10 @@ fn a_call_may_ask_for_less_time_never_more() {
     // Only what this system enforces is promised.
     let limits = &rows[1].1;
     assert!(limits.ends_with(STOPPED_AT_END), "{limits}");
+    #[cfg(not(target_os = "linux"))]
     assert!(STOPPED_AT_END.contains("except programs it has the system start"));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(STOPPED_AT_END.ends_with("any that detach and clear their environment."));
     #[cfg(windows)]
     assert_eq!(
         limits.as_str(),
@@ -264,7 +267,16 @@ fn the_sandbox_is_described_as_this_system_enforces_it() {
     }
     #[cfg(target_os = "linux")]
     {
-        assert_eq!(sandbox_text(), SANDBOX_LINUX);
+        let signals = super::landlock::abi().unwrap() < super::landlock::SIGNALS_ABI;
+        assert_eq!(commands_can_signal(), signals);
+        assert_eq!(
+            sandbox_text(),
+            if signals {
+                SANDBOX_LINUX_SIGNALS
+            } else {
+                SANDBOX_LINUX
+            }
+        );
         assert!(description().contains("no network"));
         assert!(description().contains("files outside the home folder stay readable"));
         assert!(description().contains(".git folder included"));
@@ -272,6 +284,12 @@ fn the_sandbox_is_described_as_this_system_enforces_it() {
     assert!(SANDBOX_LINUX.starts_with("Sandboxed: no network, only this project folder"));
     // Landlock does not cover them, so the prompt says so.
     assert!(SANDBOX_LINUX.ends_with("change the permissions and dates of your files."));
+    assert_eq!(
+        SANDBOX_LINUX_SIGNALS,
+        format!("{SANDBOX_LINUX} It can stop your other programs.")
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert!(!commands_can_signal());
     assert!(!SANDBOX_LINUX.contains("keychain"));
     assert!(SANDBOX_MAC.starts_with("Sandboxed: no network, only this project folder"));
     // What it does not cover is said too: the project's .git folder changes,
@@ -279,7 +297,12 @@ fn the_sandbox_is_described_as_this_system_enforces_it() {
     assert!(SANDBOX_MAC.contains("(with its .git folder and hooks)"));
     assert!(SANDBOX_MAC
         .ends_with("It can still read files outside your home folder, such as other drives."));
-    for text in [SANDBOX_MAC, SANDBOX_LINUX, SANDBOX_WINDOWS, SANDBOX_NONE] {
+    for text in [
+        SANDBOX_MAC,
+        SANDBOX_LINUX_SIGNALS,
+        SANDBOX_WINDOWS,
+        SANDBOX_NONE,
+    ] {
         assert!(!text.contains("  "), "{text}");
     }
 }

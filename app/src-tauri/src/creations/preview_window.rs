@@ -79,6 +79,25 @@ const MIN_VISIBLE: (i64, i64) = (120, 80);
 const DARK_SURFACE: Color = Color(18, 18, 21, 255);
 const LIGHT_SURFACE: Color = Color(255, 255, 255, 255);
 
+fn surface(dark: bool) -> Color {
+    if dark {
+        DARK_SURFACE
+    } else {
+        LIGHT_SURFACE
+    }
+}
+
+fn theme(dark: bool) -> Theme {
+    if dark {
+        Theme::Dark
+    } else {
+        Theme::Light
+    }
+}
+
+/// The theme the preview window has now ([`retheme`]).
+static DARK: AtomicBool = AtomicBool::new(false);
+
 /// What the main window hears about its preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -479,11 +498,7 @@ macro_rules! locked {
                     }
                 }
             })
-            .background_color(if opening.dark {
-                DARK_SURFACE
-            } else {
-                LIGHT_SURFACE
-            })
+            .background_color(surface(opening.dark))
     }};
 }
 
@@ -503,11 +518,7 @@ fn locked_builder<'a, R: Runtime, M: Manager<R>>(
         opening
     )
     .title(window_title(opening.title, opening.version))
-    .theme(Some(if opening.dark {
-        Theme::Dark
-    } else {
-        Theme::Light
-    }))
+    .theme(Some(theme(opening.dark)))
     .decorations(true)
     .resizable(true)
     .min_inner_size(320.0, 240.0)
@@ -624,6 +635,7 @@ pub fn open<R: Runtime>(
         destroy(&window);
         return Err(format!("The preview window could not be locked ({e})"));
     }
+    DARK.store(opening.dark, Ordering::SeqCst);
     set_shown(Shown {
         label: opening.label.to_string(),
         creation_id: creation_id.to_string(),
@@ -659,6 +671,28 @@ fn preview_webview<R: Runtime>(
     app.get_webview(label)
         .filter(|w| preview::is_preview_webview(w.label()))
         .ok_or_else(|| "This preview has closed.".to_string())
+}
+
+/// Give the preview window `label` the app's theme when that changed since,
+/// without raising it: its frame, the colour scheme its page is told and, until
+/// its page painted, its surface. `false`: it has that theme already. An error:
+/// the window is gone.
+pub fn retheme<R: Runtime>(app: &AppHandle<R>, label: &str, dark: bool) -> Result<bool, String> {
+    let window =
+        preview_window(app, label).ok_or_else(|| "This preview has closed.".to_string())?;
+    if DARK.swap(dark, Ordering::SeqCst) == dark {
+        return Ok(false);
+    }
+    let themed = window.set_theme(Some(theme(dark))).and_then(|()| {
+        if has_loaded(label) {
+            return Ok(());
+        }
+        window.set_background_color(Some(surface(dark)))
+    });
+    if let Err(e) = themed {
+        tracing::warn!(window = %label, error = %e, "the preview window kept its old theme");
+    }
+    Ok(true)
 }
 
 /// Bring the preview `label` to the front, with the keyboard focus. An

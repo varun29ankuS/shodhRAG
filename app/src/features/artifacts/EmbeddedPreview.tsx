@@ -129,7 +129,8 @@ export function EmbeddedPreview({ creationId, version, network, reloadSeq, focus
     setStatus(previewLoadAtEmbed(info.loaded, before));
   }, []);
 
-  // Embed (again) for this version and switch; Rust keeps the same page when nothing changed.
+  // Embed (again) for this version and switch; Rust keeps the same page when nothing changed,
+  // and gives a window that is already open a new theme without raising it.
   useEffect(() => {
     if (poppedOut && EMBEDS) return;
     let active = true;

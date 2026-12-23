@@ -902,6 +902,7 @@ mod tests {
             connected: &connected,
             lmstudio: &["qwen3-8b".to_string()],
             endpoints: &[],
+            built_in: &[],
             local_only: false,
         });
         assert!(catalog
@@ -949,6 +950,7 @@ mod tests {
             connected: &[ProviderId::LmStudio, ProviderId::Anthropic],
             lmstudio: &["qwen3-8b".to_string(), "--bad".to_string()],
             endpoints: &[],
+            built_in: &[],
             local_only: false,
         });
         let local: Vec<&CatalogModel> = with_lm
@@ -966,10 +968,34 @@ mod tests {
             connected: &[ProviderId::LmStudio, ProviderId::OpenRouter],
             lmstudio: &["qwen3-8b".to_string()],
             endpoints: &[],
+            built_in: &[],
             local_only: true,
         });
         assert_eq!(local_only.len(), 1);
         assert_eq!(local_only[0].provider, ProviderId::LmStudio);
+    }
+
+    #[test]
+    fn a_built_in_model_is_on_device_and_kept_in_local_only_mode() {
+        let built_in = [("qwen3.5-4b".to_string(), "Qwen3.5 4B".to_string())];
+        let catalog = |connected: &[ProviderId]| {
+            build_catalog(&CatalogInputs {
+                openrouter: None,
+                connected,
+                lmstudio: &[],
+                endpoints: &[],
+                built_in: &built_in,
+                local_only: true,
+            })
+        };
+        let listed = catalog(&[ProviderId::BuiltIn, ProviderId::Anthropic]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].provider, ProviderId::BuiltIn);
+        assert_eq!(listed[0].id, "qwen3.5-4b");
+        assert_eq!(listed[0].name, "Qwen3.5 4B");
+        assert_eq!(listed[0].tier, ModelTier::Local);
+        assert_eq!(listed[0].privacy, PrivacyNote::OnDevice);
+        assert!(catalog(&[]).is_empty());
     }
 
     fn catalog_for(connected: &[ProviderId]) -> Vec<CatalogModel> {
@@ -979,6 +1005,7 @@ mod tests {
             connected,
             lmstudio: &[],
             endpoints: &[],
+            built_in: &[],
             local_only: false,
         })
     }
@@ -1122,6 +1149,7 @@ mod tests {
             connected: &connected,
             lmstudio: &models,
             endpoints: &[],
+            built_in: &[],
             local_only: true,
         });
         let cloud = ModelRef::new(ProviderId::OpenAI, "gpt-5-mini");

@@ -250,12 +250,8 @@ async fn one_download_at_a_time() {
         ..Source::of(&model.artifact(), BODY)
     };
     let started = AtomicBool::new(false);
-    let first = models.download_with(
-        Some(&model),
-        &hanging,
-        &|_| started.store(true, Ordering::SeqCst),
-        &plenty,
-    );
+    let start = |_: DownloadProgress| started.store(true, Ordering::SeqCst);
+    let first = models.download_with(Some(&model), &hanging, &start, &plenty);
     let second = async {
         while !started.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(5)).await;

@@ -313,8 +313,27 @@ export interface SideRunInfo {
   label: string;
 }
 
-const ChatSessionContext = createContext<ChatSessionValue | null>(null);
+/**
+ * The chat session without what a running answer changes on every frame. What
+ * does not show the answer itself reads this, so the window, its sidebar and
+ * the view beside the chat are not drawn again for each piece of text.
+ */
+export type ChatShellValue = Omit<ChatSessionValue, 'messages' | 'liveRun'>;
 
+const NO_MESSAGES: ChatMessage[] = [];
+
+const ChatSessionContext = createContext<ChatSessionValue | null>(null);
+const ChatShellContext = createContext<ChatShellValue | null>(null);
+
+export function useChatShell(): ChatShellValue {
+  const value = useContext(ChatShellContext);
+  if (!value) {
+    throw new Error('useChatShell must be used inside <ChatSessionProvider>');
+  }
+  return value;
+}
+
+/** The whole session, with the running answer: read it only to show that answer. */
 export function useChatSession(): ChatSessionValue {
   const value = useContext(ChatSessionContext);
   if (!value) {
@@ -1148,7 +1167,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
 
   const streamingConversationId = liveRun?.conversationId ?? null;
 
-  const value = useMemo<ChatSessionValue>(() => ({
+  const shell = useMemo<ChatShellValue>(() => ({
     conversations: conv.conversations,
     conversationsLoaded: conv.loaded,
     activeConversationId: conv.activeConversationId,
@@ -1161,10 +1180,8 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     pinConversation: conv.pinConversation,
     updateConversationMeta: conv.updateConversationMeta,
     detachWorkspace: conv.detachWorkspace,
-    messages: view.conversationId === conv.activeConversationId ? view.messages : [],
     isStreaming: streamingConversationId !== null && streamingConversationId === conv.activeConversationId,
     streamingConversationId,
-    liveRun,
     navigation,
     heldNavigation,
     goToHeldNavigation,
@@ -1187,14 +1204,19 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     releaseSideRun,
     updateThreads,
     updateFocusThreads: conv.updateFocusThreads,
-  }), [conv, view, streamingConversationId, liveRun, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
+  }), [conv, streamingConversationId, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
+
+  const messages = view.conversationId === conv.activeConversationId ? view.messages : NO_MESSAGES;
+  const value = useMemo<ChatSessionValue>(() => ({ ...shell, messages, liveRun }), [shell, messages, liveRun]);
 
   return (
-    <ChatSessionContext.Provider value={value}>
-      {children}
-      {conv.loadFailure && !conv.loadFailureSeen && (
-        <ConversationsUnavailable notice={conv.loadFailure} onContinue={conv.acknowledgeLoadFailure} />
-      )}
-    </ChatSessionContext.Provider>
+    <ChatShellContext.Provider value={shell}>
+      <ChatSessionContext.Provider value={value}>
+        {children}
+        {conv.loadFailure && !conv.loadFailureSeen && (
+          <ConversationsUnavailable notice={conv.loadFailure} onContinue={conv.acknowledgeLoadFailure} />
+        )}
+      </ChatSessionContext.Provider>
+    </ChatShellContext.Provider>
   );
 }

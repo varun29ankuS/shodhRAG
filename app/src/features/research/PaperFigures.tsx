@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, FileText, Loader2, MessageSquare, MessageSquareText } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
 import { figureTarget } from '../focus/targets';
 import { FigureImage } from './FigureImage';
@@ -38,7 +38,7 @@ function useNearViewport(ref: React.RefObject<HTMLElement | null>): boolean {
 
 function FigureCard({ figure, parts, paperTitle }: { figure: PaperFigure; parts: PaperParts; paperTitle: string }) {
   const focus = useFocus();
-  const { activeConversationId } = useChatSession();
+  const { activeConversationId } = useChatShell();
   const ref = useRef<HTMLLIElement>(null);
   const near = useNearViewport(ref);
   const canDiscuss = Boolean(focus && activeConversationId);

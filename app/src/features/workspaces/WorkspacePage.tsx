@@ -4,7 +4,7 @@ import { Archive, ArchiveRestore, ArrowLeft, MessageSquarePlus, MoreHorizontal, 
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import { relativeTime } from '../../utils/time';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import MemorySettings from '../../components/MemorySettings';
 import { VisualGallery } from '../visuals/VisualGallery';
 import { CompareResults } from '../research/CompareResults';
@@ -40,7 +40,7 @@ function fileFilter(workspace: WorkspaceDetail): (filePath: string) => boolean {
 }
 
 function ChatsTab({ workspace, onNewChat, onOpenChat }: { workspace: WorkspaceDetail; onNewChat: () => void; onOpenChat: (id: string) => void }) {
-  const { conversations } = useChatSession();
+  const { conversations } = useChatShell();
   const chats = useMemo(
     () => conversations
       .filter(c => c.workspaceId === workspace.id)
@@ -139,7 +139,7 @@ export function WorkspacePage({
   onNewChat: (workspaceId: string) => void;
   onOpenChat: (conversationId: string) => void;
 }) {
-  const { conversations, switchConversation, detachWorkspace } = useChatSession();
+  const { conversations, switchConversation, detachWorkspace } = useChatShell();
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   const slack = useSlackAnswerSource();
   const [error, setError] = useState<string | null>(null);

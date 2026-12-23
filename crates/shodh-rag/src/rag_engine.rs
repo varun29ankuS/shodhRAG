@@ -2337,6 +2337,23 @@ impl RAGEngine {
         self.embedder.clone()
     }
 
+    /// Loads the E5 model ahead of a question and runs a short query, so the question's
+    /// own does not wait for the load or for a graphics card to compile the model.
+    /// Returns whether it was loaded now: `false` when it was loaded already or is not
+    /// installed. Blocking (seconds): call from a blocking thread, without the engine lock.
+    pub fn warm_up(embedder: &SharedEmbedder) -> bool {
+        if embedder.is_loaded() {
+            return false;
+        }
+        let Some(model) = embedder.get() else {
+            return false;
+        };
+        if let Err(e) = model.embed_query("ready") {
+            tracing::warn!(error = %format!("{e:#}"), "The search model did not run ahead of a question");
+        }
+        true
+    }
+
     /// Whether the search models are attached (search and indexing work). The
     /// E5 model may not be in memory yet: it loads on first use. A model that
     /// failed to load counts as missing, so setup is offered again.
@@ -6035,6 +6052,13 @@ Language models trained on long documents reach lower perplexity.
         config.embedding.dimension = crate::statements::testing::DIM;
         config.search.min_score_threshold = 0.0;
         config
+    }
+
+    #[test]
+    fn warming_up_without_an_installed_search_model_does_nothing() {
+        let embedder: SharedEmbedder = Arc::new(LazyModel::new("embedder"));
+        assert!(!RAGEngine::warm_up(&embedder));
+        assert!(!embedder.is_loaded());
     }
 
     async fn test_engine(dir: &Path) -> RAGEngine {

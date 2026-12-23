@@ -555,6 +555,25 @@ fn fixed_shape(accelerator: Accelerator, on_gpu: bool) -> Option<FixedShape> {
     (on_gpu && accelerator == Accelerator::CoreMl).then_some(CORE_ML_SHAPE)
 }
 
+/// The lengths a lone text is padded to on DirectML, which compiles the model again
+/// for every input shape it has not run: about 2 s for each new length of question on
+/// an integrated card (Iris Xe), against 0.15 s at a length it knows. Batches keep their
+/// own shape: their inference takes longer than the compile, and padding slowed them.
+const LONE_TEXT_LENGTHS: [usize; 5] = [32, 64, 128, 256, 512];
+
+/// The shape `sequences` run at on `accelerator` when they are one text on DirectML.
+fn lone_text_shape(accelerator: Accelerator, sequences: &[&[u32]]) -> Option<FixedShape> {
+    let [ids] = sequences else { return None };
+    if accelerator != Accelerator::DirectMl {
+        return None;
+    }
+    let tokens = LONE_TEXT_LENGTHS
+        .into_iter()
+        .find(|&len| len >= ids.len())
+        .unwrap_or(512);
+    Some(FixedShape { rows: 1, tokens })
+}
+
 /// Whether `rows` sequences in `mode` go to the CPU session rather than to
 /// the fixed-shape one. While llama.cpp generates (`generating`) every batch
 /// does: Core ML and llama.cpp share the graphics card, and together chat
@@ -1625,6 +1644,7 @@ impl E5Embeddings {
         let result = {
             let mut active = self.active.lock();
             let shape = active.shape();
+            let lone = lone_text_shape(active.accelerator, all_token_ids);
             let Active {
                 session,
                 on_gpu,
@@ -1641,7 +1661,7 @@ impl E5Embeddings {
                 let ran = choose::run_or_fall_back(
                     session,
                     on_gpu,
-                    |s, on_gpu| run(s, shape.filter(|_| on_gpu)),
+                    |s, on_gpu| run(s, shape.or(lone).filter(|_| on_gpu)),
                     || cpu.take().map_or_else(cpu_session, Ok),
                 );
                 match ran {
@@ -1813,6 +1833,24 @@ mod tests {
             );
         }
         assert_eq!(CALIBRATION_PASSAGES, CORE_ML_SHAPE.rows);
+    }
+
+    #[test]
+    fn a_lone_text_on_directml_runs_at_one_of_a_few_lengths() {
+        let tokens = |n: usize| {
+            let ids = vec![7u32; n];
+            lone_text_shape(Accelerator::DirectMl, &[&ids]).map(|s| (s.rows, s.tokens))
+        };
+        for (n, len) in [(1, 32), (9, 32), (32, 32), (33, 64), (200, 256), (512, 512)] {
+            assert_eq!(tokens(n), Some((1, len)), "{n} tokens");
+        }
+        // Longer than the model reads: cut to 512, as a batch is.
+        assert_eq!(tokens(900), Some((1, 512)));
+        let ids = [7u32; 9];
+        assert_eq!(lone_text_shape(Accelerator::DirectMl, &[&ids, &ids]), None);
+        assert_eq!(lone_text_shape(Accelerator::DirectMl, &[]), None);
+        assert_eq!(lone_text_shape(Accelerator::Cpu, &[&ids]), None);
+        assert_eq!(lone_text_shape(Accelerator::CoreMl, &[&ids]), None);
     }
 
     /// Core ML's compiled model is kept per file and shape; folders of other

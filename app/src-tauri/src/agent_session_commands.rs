@@ -1618,6 +1618,7 @@ pub async fn agent_start(
     learn: State<'_, LearnState>,
     answer_check: State<'_, AnswerCheckState>,
 ) -> CommandResult<String> {
+    warm_search(&rag);
     start_session(
         Origin::Desktop,
         app,
@@ -1638,6 +1639,20 @@ pub async fn agent_start(
         answer_check,
     )
     .await
+}
+
+/// Loads the search model while the user types: the question's memories and its first
+/// search need it, and memories not found in time are left out of the answer. In the
+/// background; waits for nothing the start needs.
+fn warm_search(rag: &RagState) {
+    let engine = rag.rag.clone();
+    tauri::async_runtime::spawn(async move {
+        let embedder = engine.read().await.embedder_handle();
+        let warmed = tokio::task::spawn_blocking(move || RAGEngine::warm_up(&embedder)).await;
+        if let Err(e) = warmed {
+            tracing::warn!(target: "shodh::harness", error = %e, "the search model was not loaded ahead of the question");
+        }
+    });
 }
 
 /// [`agent_start`] for whoever starts it: only the window's own start is

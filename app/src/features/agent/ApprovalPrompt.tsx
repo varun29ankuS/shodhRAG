@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { StepApproval } from './reducer';
@@ -125,6 +125,7 @@ interface ApprovalPromptProps {
  * a destructive step focuses Deny, so approving it is always deliberate.
  */
 export function ApprovalPrompt({ approval, onDecide, compact = false }: ApprovalPromptProps) {
+  const promptRef = useRef<HTMLDivElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
   const pending = approval.decision === 'pending';
@@ -143,6 +144,13 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
   const unreviewed = unreviewedFiles(approval.preview);
   // The whole list is rendered below, so this prompt may send the token.
   const reviewToken = reviewTokenFor(approval.preview, true);
+
+  // The dock may still be scrolled to the end of the prompt before: what is asked is
+  // shown before the buttons that answer it.
+  useLayoutEffect(() => {
+    const dock = promptRef.current?.parentElement;
+    if (dock) dock.scrollTop = 0;
+  }, []);
 
   useEffect(() => {
     // The mail prompt has a focus of its own: its No.
@@ -175,6 +183,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
 
   return (
     <div
+      ref={promptRef}
       role="group"
       aria-label={`Approval needed: ${approval.label}`}
       // A key held down answers one prompt, not the ones that follow it.

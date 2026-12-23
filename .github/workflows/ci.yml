@@ -1293,7 +1293,7 @@ jobs:
   frontend:
     name: Frontend Typecheck + Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15  # under 1 minute
+    timeout-minutes: 15  # about 3 minutes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -1337,6 +1337,12 @@ jobs:
       - name: Unit tests
         working-directory: app
         run: npm test
+
+      # The app in the runner's own Chrome, with a stand-in for its backend: a click
+      # or a key answers one approval, never the next one.
+      - name: Approvals in a browser
+        working-directory: app
+        run: npm run test:browser
 
   # Memory and startup budget of the release build, on a fresh profile with
   # the search models installed (they load only when used).

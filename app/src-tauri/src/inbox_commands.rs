@@ -18,7 +18,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde_json::json;
 use shodh_rag::audit::AuditKey;
-use shodh_rag::harness::code_mode::REVIEW_NOTE_KEY;
+use shodh_rag::harness::code_mode::{REVIEW_NOTE_KEY, REVIEW_TOKEN_KEY};
 use shodh_rag::inbox::{
     aggregate, InboxItem, InboxKind, InboxLink, InboxResult, InboxStatus, InboxStore, NewInboxItem,
 };
@@ -260,7 +260,10 @@ pub fn approval_item(
     preview: &serde_json::Value,
 ) -> NewInboxItem {
     let unreviewed = preview.get(REVIEW_NOTE_KEY).is_some();
-    let detail = if unreviewed {
+    let own_prompt = preview.get(REVIEW_TOKEN_KEY).is_some() && !unreviewed;
+    let detail = if own_prompt {
+        "Open the conversation to see all of it and answer.".to_string()
+    } else if unreviewed {
         format!(
             "The assistant waits for your approval ({tool}). Files changed without your review are listed in the conversation; approving here runs it but does not mark them reviewed."
         )
@@ -286,6 +289,8 @@ pub fn approval_item(
             "stepId": step_id,
             "tool": tool,
             "conversationId": conversation_id,
+            // Answered only in the prompt that shows everything (sending mail).
+            "ownPrompt": own_prompt,
         }),
     }
 }
@@ -492,6 +497,24 @@ mod tests {
             .detail
             .unwrap()
             .contains("approving here runs it but does not mark them reviewed"));
+    }
+
+    /// Sending mail: the Inbox points to the prompt that shows it, and offers no yes.
+    #[test]
+    fn an_approval_with_its_own_prompt_is_answered_there() {
+        let send = approval_item(
+            "s1",
+            "c",
+            "a",
+            "Send an email",
+            "email_send",
+            &json!({ REVIEW_TOKEN_KEY: "t", "email": { "text": "private words" } }),
+        );
+        assert_eq!(send.data["ownPrompt"], true);
+        let stored = format!("{send:?}");
+        assert!(!stored.contains("private words"), "{stored}");
+        let plain = approval_item("s1", "c", "a", "Run: pytest", "run_command", &json!({}));
+        assert_eq!(plain.data["ownPrompt"], false);
     }
 
     #[test]

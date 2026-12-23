@@ -113,6 +113,8 @@ export const CHOICE_LABEL: Record<InboxChoice, string> = {
 
 /** What an item offers. Work still running has nothing to decide or dismiss. */
 export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: Record<string, unknown> }): ItemActions {
+  // Sending mail is answered only in the prompt that shows all of it (Open).
+  if (item.kind === 'approval' && item.data?.ownPrompt === true) return { primary: null, secondary: 'deny' };
   if (item.kind === 'approval') return { primary: 'approve', secondary: 'deny' };
   // A repeating task's question is answered, never dismissed: the series waits on it.
   if (item.kind === 'reminder' && item.status === 'needs_you' && Array.isArray(item.data?.choices)) {

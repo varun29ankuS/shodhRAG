@@ -32,6 +32,8 @@ use shodh_rag::harness::tools::{
 };
 use shodh_rag::harness::web::{SafeClient, WebError};
 use shodh_rag::harness::RiskTier;
+use shodh_rag::RAGEngine;
+use tokio::sync::RwLock;
 
 use super::files::{
     absolute_arg, is_reserved_windows_name, is_within, sanitize_name, SourceRoot, MAX_NAME_CHARS,
@@ -147,8 +149,8 @@ fn split_existing(path: &Path) -> Result<(PathBuf, Vec<String>), ToolError> {
 }
 
 /// A folder inside a source root, possibly not created yet.
-struct FolderPlan {
-    root: SourceRoot,
+pub(super) struct FolderPlan {
+    pub(super) root: SourceRoot,
     /// Canonical existing ancestor.
     existing: PathBuf,
     /// Folders still to create below `existing`.
@@ -156,14 +158,18 @@ struct FolderPlan {
 }
 
 impl FolderPlan {
-    fn target(&self) -> PathBuf {
+    pub(super) fn target(&self) -> PathBuf {
         self.missing
             .iter()
             .fold(self.existing.clone(), |p, s| p.join(s))
     }
 }
 
-fn plan_folder(tool: &str, path: &Path, roots: &[SourceRoot]) -> Result<FolderPlan, ToolError> {
+pub(super) fn plan_folder(
+    tool: &str,
+    path: &Path,
+    roots: &[SourceRoot],
+) -> Result<FolderPlan, ToolError> {
     let (existing, missing) = split_existing(path)?;
     for segment in &missing {
         if let Some(why) = invalid_segment(segment) {
@@ -182,7 +188,7 @@ fn plan_folder(tool: &str, path: &Path, roots: &[SourceRoot]) -> Result<FolderPl
 
 /// Create the plan's missing folders one level at a time, re-checking
 /// confinement after each (a concurrently planted symlink cannot lead out).
-fn create_planned(plan: &FolderPlan) -> Result<PathBuf, ToolError> {
+pub(super) fn create_planned(plan: &FolderPlan) -> Result<PathBuf, ToolError> {
     let mut current = plan.existing.clone();
     for segment in &plan.missing {
         let next = current.join(segment);
@@ -215,12 +221,16 @@ pub struct CreateFolderTool {
 
 /// A folder argument: a folder as list_sources names it ("<folder name>/<path inside
 /// it>", the only form the model is shown), or a full path (as the user may type one).
-async fn folder_arg(host: &AgentHost, tool: &str, raw: &str) -> Result<PathBuf, ToolError> {
+pub(super) async fn folder_arg(
+    rag: &RwLock<RAGEngine>,
+    tool: &str,
+    raw: &str,
+) -> Result<PathBuf, ToolError> {
     if Path::new(raw.trim()).is_absolute() {
         return absolute_arg(tool, raw);
     }
     let sources = {
-        let engine = host.rag.read().await;
+        let engine = rag.read().await;
         shodh_rag::harness::tools::sources::load_sources(&engine).await?
     };
     match shodh_rag::harness::tools::sources::unshown_paths(raw.trim(), &sources).as_slice() {
@@ -245,7 +255,7 @@ async fn create_folder_target(
 ) -> Result<PathBuf, ToolError> {
     let parent = str_arg(args, "parent").ok_or_else(|| invalid(tool, "`parent` is required"))?;
     let name = str_arg(args, "name").ok_or_else(|| invalid(tool, "`name` is required"))?;
-    let parent = folder_arg(host, tool, parent).await?;
+    let parent = folder_arg(&host.rag, tool, parent).await?;
     let segments = relative_segments(tool, name)?;
     Ok(segments.iter().fold(parent, |p, s| p.join(s)))
 }
@@ -471,7 +481,7 @@ fn url_file_name(url: &url::Url) -> Option<String> {
 }
 
 /// Split a name into stem and lower-cased extension.
-fn split_name(name: &str) -> (String, Option<String>) {
+pub(super) fn split_name(name: &str) -> (String, Option<String>) {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() && ext.len() <= 5 => {
             (stem.to_string(), Some(ext.to_ascii_lowercase()))
@@ -730,7 +740,7 @@ impl DownloadFileTool {
         })?;
         let folder =
             str_arg(args, "folder").ok_or_else(|| invalid(tool, "`folder` is required"))?;
-        let folder = folder_arg(&self.host, tool, folder).await?;
+        let folder = folder_arg(&self.host.rag, tool, folder).await?;
         let roots = self.host.roots.roots().await?;
         let plan = plan_folder(tool, &folder, &roots)?;
         Ok((url, plan))
@@ -1038,7 +1048,7 @@ impl HostTool for ListDirectoryTool {
         let tool = app_tools::LIST_DIRECTORY;
         let requested =
             str_arg(&args, "path").ok_or_else(|| invalid(tool, "`path` is required"))?;
-        let path = folder_arg(&self.host, tool, requested).await?;
+        let path = folder_arg(&self.host.rag, tool, requested).await?;
         let recursive = args
             .get("recursive")
             .and_then(Value::as_bool)

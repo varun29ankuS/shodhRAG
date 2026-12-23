@@ -220,6 +220,13 @@ const ENTRIES: readonly DescribedEvent[] = [
     eventType: 'screen_control',
     payload: { action: 'act', app: 'Notepad', element: null, role: 'button', kind: 'press', result },
   })),
+  // The email connector: what went out and to whom, never the words
+  { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], cc: [], bcc: ['meera@example.com'], files: 1, ok: true } },
+  { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], ok: false, error: 'offline' } },
+  { eventType: 'email', payload: { action: 'save_draft', to: ['ravi@example.com'], ok: true } },
+  { eventType: 'email', payload: { action: 'save_draft', to: [], ok: false, error: 'no_drafts' } },
+  { eventType: 'email', payload: { action: 'save_attachment', ok: true } },
+  { eventType: 'email', payload: { action: 'save_attachment', ok: false, error: 'offline' } },
 ];
 
 test('a library sharing change says what is shared, and the switch only when it moved', () => {

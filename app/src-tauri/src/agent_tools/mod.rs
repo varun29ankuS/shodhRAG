@@ -17,6 +17,7 @@ mod code_intel;
 mod code_map;
 mod code_review;
 pub(crate) mod design_check;
+pub(crate) mod email_files;
 pub(crate) mod export;
 mod figures;
 pub(crate) mod files;

@@ -449,6 +449,12 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     case 'slack_delete_memory':
       return sentence('forget', 'Slack memory deleted', [text(`From #${str(p.channel) ?? 'channel'}${str(p.author) ? `, by ${str(p.author)}` : ''}`)]);
     // Telegram
+    case 'email_connect':
+      return sentence('connector', 'Email connected', [strong(str(p.address) ?? 'A mailbox')]);
+    case 'email_connect_failed':
+      return sentence('connector', 'Email sign-in refused', [text(humanize(str(p.error) ?? 'failed').toLowerCase())]);
+    case 'email_disconnect':
+      return sentence('connector', 'Email disconnected', [strong(str(p.address) ?? 'The mailbox')]);
     case 'telegram_connect':
       return sentence('connector', 'Telegram connected', [text('Bot '), strong(`@${str(p.bot) ?? 'bot'}`)]);
     case 'telegram_link_code':
@@ -694,6 +700,26 @@ function screenControl(p: Record<string, unknown>): EventSentence {
       return sentence('control', did ?? 'Acted on', join([[strong(target)], [text(app)], ended]), did !== undefined);
     default:
       return sentence('control', 'Desktop control', [text(app)], false);
+  }
+}
+
+/** What the email connector did; the record never holds a subject or text. */
+function emailEvent(p: Record<string, unknown>): EventSentence {
+  const ok = p.ok === true;
+  const list = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+  const to = [...list(p.to), ...list(p.cc), ...list(p.bcc)];
+  const reason = ok ? null : str(p.error);
+  const why = reason ? [text(humanize(reason).toLowerCase())] : [];
+  const whom = to.length > 0 ? [strong(clip(to.join(', '), 120))] : [];
+  switch (p.action) {
+    case 'send':
+      return sentence('connector', ok ? 'Sent an email' : 'Email not sent', join([whom, why]));
+    case 'save_draft':
+      return sentence('connector', ok ? 'Saved a draft to the mailbox' : 'Draft not saved to the mailbox', join([whom, why]));
+    case 'save_attachment':
+      return sentence('connector', ok ? 'Saved an email attachment' : 'Email attachment not saved', join([why]));
+    default:
+      return sentence('connector', 'Email', [], false);
   }
 }
 
@@ -953,6 +979,8 @@ export function describeEvent(row: DescribedEvent): EventSentence {
       return screenRead(p);
     case 'screen_control':
       return screenControl(p);
+    case 'email':
+      return emailEvent(p);
     default:
       return sentence('other', humanize(row.eventType || 'event'), [], false);
   }

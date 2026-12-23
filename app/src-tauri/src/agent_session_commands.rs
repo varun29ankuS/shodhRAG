@@ -20,6 +20,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord, RunAuditTap};
+use shodh_rag::connectors::telegram::CancellationToken;
 use shodh_rag::harness::code_mode::{
     code_system_prompt, discard_changes, reserved_tool_names, CodeBranch, CodeBranchStore,
     CodeFolder, CodeSettings, CODE_BUILTIN_TOOLS,
@@ -130,8 +131,8 @@ pub struct AgentEventEnvelope {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCommandError {
     /// `runtime_missing`, `runtime_invalid`, `model_config`, `model_cooling`, `busy`,
-    /// `invalid_request`, `session_closed`, `offline` (a download could not connect)
-    /// or `runtime_error`.
+    /// `invalid_request`, `session_closed`, `offline` (a download could not connect),
+    /// [`STOPPED`] or `runtime_error`.
     pub code: &'static str,
     pub message: String,
     /// For `model_cooling`: the model that failed moments ago (as runs name it) and how,
@@ -144,6 +145,9 @@ pub struct AgentCommandError {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub turn_saved: bool,
 }
+
+/// The error code of what the person stopped: not a failure, so nothing is shown.
+pub const STOPPED: &str = "stopped";
 
 /// The configured model of a `model_cooling` refusal.
 #[derive(Debug, Clone, Serialize)]
@@ -172,8 +176,7 @@ impl From<HarnessError> for AgentCommandError {
             HarnessError::HashMismatch { .. }
             | HarnessError::NoPinnedHash(_)
             | HarnessError::UnsupportedPlatform(_) => "runtime_invalid",
-            HarnessError::UnsupportedLocalModel
-            | HarnessError::LlmDisabled
+            HarnessError::LlmDisabled
             | HarnessError::UnsupportedProvider(_)
             | HarnessError::MissingApiKey(_)
             | HarnessError::InvalidModel(_)
@@ -418,6 +421,8 @@ pub struct AgentSessions {
     start_locks: DashMap<String, Arc<AsyncMutex<()>>>,
     /// One runtime download at a time.
     install_lock: AsyncMutex<()>,
+    /// Stops that download.
+    install_stop: Mutex<Option<CancellationToken>>,
     /// Sessions being launched right now (counted against the cap).
     starting: AtomicUsize,
     /// Side-thread sessions being launched right now (counted against the side cap).
@@ -501,6 +506,14 @@ pub struct RemoteFacts {
 }
 
 impl AgentSessions {
+    /// Stop the running download of the agent runtime, if there is one.
+    pub fn stop_runtime_install(&self) {
+        let stop = self.install_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stop) = stop.as_ref() {
+            stop.cancel();
+        }
+    }
+
     /// [`RemoteFacts`] of a live session; `None` for one that is not live.
     pub fn remote_facts(&self, session_id: &str) -> Option<RemoteFacts> {
         self.sessions.get(session_id).map(|entry| RemoteFacts {
@@ -665,6 +678,13 @@ impl AgentSessions {
         };
         self.stop_if_idle(&session_id, "agent session closed", |_| true)
             .await
+    }
+
+    /// Whether a session whose model answers through `provider` is answering now.
+    pub(crate) fn provider_is_answering(&self, provider: ProviderId) -> bool {
+        self.sessions
+            .iter()
+            .any(|e| e.provider == Some(provider) && e.session.active_run_id().is_some())
     }
 
     /// Stop every session whose model answers through `provider`, because
@@ -2326,6 +2346,42 @@ async fn start_attempt(
             model.is_local = endpoint.is_on_device();
             model.config_digest = Some(endpoint.config_digest());
         }
+    }
+    // A built-in model: its server runs before the session starts (the connection is
+    // held until then, so no other model takes its place), and the runtime gets its
+    // address in `models.yml` and its key in this session's environment only.
+    let built_in = match &mode {
+        LLMMode::External {
+            provider: ApiProvider::BuiltIn,
+            model: model_id,
+            ..
+        } => {
+            let connection = app
+                .state::<crate::builtin_model_commands::BuiltInModelState>()
+                .models()
+                .connect(model_id.trim())
+                .await
+                .map_err(|e| AgentCommandError {
+                    code: "model_config",
+                    message: e.to_string(),
+                    cooling: None,
+                    turn_saved: false,
+                })?;
+            crate::connect_commands::write_models_config(
+                &app_data_dir(&app)?,
+                &settings.models.clone().sanitized(),
+            )
+            .map_err(AgentCommandError::invalid)?;
+            model
+                .env
+                .extend(connection.runtime_env(std::env::var("NO_PROXY").ok().as_deref()));
+            model.config_digest = Some(connection.config_digest());
+            Some(connection)
+        }
+        _ => None,
+    };
+    if built_in.is_some() {
+        profile = profile.for_small_context();
     }
     // A local server (LM Studio, Ollama) is on this computer only at a loopback
     // address: an address in Advanced or the environment can name another one.
@@ -4534,9 +4590,32 @@ pub async fn agent_install_runtime(
             tracing::debug!(target: "shodh::harness", error = %e, "emitting runtime progress failed");
         }
     };
-    let installed = match fetch_omp(&dir, &progress).await {
-        Ok(installed) => installed,
-        Err(e) => {
+    let stop = CancellationToken::new();
+    let install_stop = || {
+        sessions
+            .install_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    *install_stop() = Some(stop.clone());
+    // What arrived is kept: the next download goes on from there.
+    let fetched = tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        fetched = fetch_omp(&dir, &progress) => Some(fetched),
+    };
+    *install_stop() = None;
+    let installed = match fetched {
+        None => {
+            return Err(AgentCommandError {
+                code: STOPPED,
+                message: "Stopped".into(),
+                cooling: None,
+                turn_saved: false,
+            })
+        }
+        Some(Ok(installed)) => installed,
+        Some(Err(e)) => {
             // A checksum mismatch is the most security-relevant outcome here.
             audit.record(AuditRecord::new(
                 AuditEventType::RuntimeInstall,
@@ -5132,7 +5211,6 @@ mod tests {
                 ..shodh_rag::llm::LLMConfig::default()
             })),
             api_keys: Arc::new(Mutex::new(crate::llm_commands::ApiKeys::default())),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 

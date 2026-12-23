@@ -34,13 +34,10 @@ pub enum HarnessError {
     #[error("Couldn't reach {0} to download the answer engine. Check the internet connection and try again.")]
     Unreachable(&'static str),
 
-    #[error("The local in-process model cannot drive the agent yet. Choose a cloud provider or Ollama in Settings → Models.")]
-    UnsupportedLocalModel,
-
     #[error("No language model is configured. Choose a provider in Settings → Models.")]
     LlmDisabled,
 
-    #[error("The {0} provider is not supported by the agent runtime. Choose OpenRouter, Anthropic, OpenAI, Google, xAI or Ollama.")]
+    #[error("The {0} provider is not supported by the agent runtime. Choose OpenRouter, Anthropic, OpenAI, Google, xAI or a built-in model.")]
     UnsupportedProvider(String),
 
     #[error("No API key is set for {0}. Add it in Settings → Models.")]

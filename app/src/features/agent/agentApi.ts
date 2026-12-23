@@ -34,17 +34,20 @@ export interface AgentError {
   turnSaved?: boolean;
 }
 
-const CODES: readonly FailureCode[] = [
-  'runtime_missing',
-  'offline',
-  'runtime_invalid',
-  'model_config',
-  'model_cooling',
-  'busy',
-  'invalid_request',
-  'session_closed',
-  'runtime_error',
-];
+/** Every code: the compiler refuses one that is left out. */
+const CODES: Record<FailureCode, true> = {
+  runtime_missing: true,
+  offline: true,
+  stopped: true,
+  runtime_invalid: true,
+  model_config: true,
+  model_cooling: true,
+  busy: true,
+  invalid_request: true,
+  session_closed: true,
+  runtime_error: true,
+};
+const isCode = (code: unknown): code is FailureCode => typeof code === 'string' && Object.prototype.hasOwnProperty.call(CODES, code);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,7 +56,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Normalise anything a command rejected with. */
 export function toAgentError(error: unknown): AgentError {
   if (isRecord(error) && typeof error.message === 'string') {
-    const code = CODES.includes(error.code as FailureCode) ? (error.code as FailureCode) : 'runtime_error';
+    const code = isCode(error.code) ? error.code : 'runtime_error';
     const cooling = isRecord(error.cooling) && typeof error.cooling.model === 'string' ? error.cooling : null;
     const providerError = cooling ? readProviderError(cooling.providerError) : null;
     const saved = error.turnSaved === true ? { turnSaved: true } : {};

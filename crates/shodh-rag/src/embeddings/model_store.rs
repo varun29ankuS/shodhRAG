@@ -503,7 +503,7 @@ pub struct InstallProgress {
 }
 
 /// Progress callback for [`ModelStore::install`].
-pub type ProgressFn = dyn Fn(&InstallProgress) + Send + Sync;
+pub type ProgressFn<'a> = dyn Fn(&InstallProgress) + Send + Sync + 'a;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -645,7 +645,7 @@ impl ModelStore {
     pub async fn install(
         &self,
         source: &dyn ByteSource,
-        progress: &ProgressFn,
+        progress: &ProgressFn<'_>,
     ) -> Result<InstallReport, ModelStoreError> {
         let overall_total = self.total_bytes();
         let mut overall_done: u64 = 0;

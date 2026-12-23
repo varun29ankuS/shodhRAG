@@ -897,12 +897,13 @@ pub async fn connect_remove_key(
 /// removing, and every endpoint session's start).
 static MODELS_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Write the runtime's `models.yml` for the endpoints in `prefs` (removed when there
-/// are none).
+/// Write the runtime's `models.yml` for the endpoints in `prefs` and the running
+/// built-in model's server (removed when there are none).
 pub(crate) fn write_models_config(dir: &Path, prefs: &ModelPrefs) -> Result<(), String> {
     let _one = lock(&MODELS_CONFIG_LOCK);
+    let built_in = shodh_rag::local_models::shared().and_then(|models| models.provider_config());
     OmpLayout::new(dir)
-        .write_models_config(models_config(&prefs.endpoints).as_ref())
+        .write_models_config(models_config(&prefs.endpoints, built_in).as_ref())
         .map_err(|e| format!("The assistant's model settings could not be written: {e}"))
 }
 

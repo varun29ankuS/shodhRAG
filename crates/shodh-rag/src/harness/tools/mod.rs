@@ -42,6 +42,12 @@ use crate::audit::{
     payload as audit_payload, AuditEventType, AuditLog, AuditScope, SYSTEM_PRINCIPAL,
 };
 
+/// What the capability section says to a model that is given only some of Shodh's tools
+/// ([`AgentProfile::for_small_context`]).
+const OTHER_TOOLS_NOTE: &str = "Shodh's other tools (projects, snippets, workspaces, figures, \
+     exports, GitHub, automations, settings) are not given to this model. When asked for one of \
+     them, say so, and that the user can do it in the app or pick another model for it.\n";
+
 /// What every system prompt adds after the mode's note: the mode is the
 /// user's to change.
 pub const MODE_IS_THE_USERS: &str =
@@ -707,6 +713,7 @@ pub struct ToolContext {
     plan: Arc<RunPlan>,
     audit: Option<ToolAudit>,
     scope: Arc<RunScope>,
+    output_chars: usize,
 }
 
 /// The task list of one run, as last sent by the model and annotated by the
@@ -786,7 +793,21 @@ impl ToolContext {
             plan: Arc::new(RunPlan::new()),
             audit: None,
             scope: Arc::new(RunScope::default()),
+            output_chars: MAX_MODEL_OUTPUT_CHARS,
         }
+    }
+
+    /// Give the model at most `chars` characters of a result
+    /// ([`AgentProfile::max_output_chars`]).
+    pub fn with_output_chars(mut self, chars: usize) -> Self {
+        self.output_chars = chars;
+        self
+    }
+
+    /// The most characters of a result the model is given: a tool that returns
+    /// numbered passages fits them in it, so none is cut off after it was numbered.
+    pub fn output_chars(&self) -> usize {
+        self.output_chars
     }
 
     /// Record this call's events in `audit`.
@@ -1376,11 +1397,19 @@ impl ToolRegistry {
                 (RiskTier::Write, Gate::Ask | Gate::Hidden) => "write, asks the user first",
                 (RiskTier::Destructive, _) => "destructive, always asks the user first",
             };
+            if profile.small_context {
+                // Its description comes with the tool itself.
+                out.push_str(&format!("- {} ({tier})\n", r.tool.name()));
+                continue;
+            }
             out.push_str(&format!(
                 "- {} ({tier}): {}\n",
                 r.tool.name(),
                 r.tool.description()
             ));
+        }
+        if profile.small_context {
+            out.push_str(OTHER_TOOLS_NOTE);
         }
         out.push_str(
             "If the user declines an approval, accept it and continue without that action.\n",
@@ -1463,7 +1492,7 @@ impl ToolRegistry {
             Ok(output) => DispatchOutcome {
                 ok: true,
                 text_for_model: {
-                    let shown = cap_for_model(&output.text_for_model);
+                    let shown = cap_for_model(&output.text_for_model, profile.max_output_chars());
                     // Addresses the model was shown are not ones it made up.
                     ctx.note_tool_urls(&shown);
                     shown
@@ -1879,16 +1908,13 @@ pub(crate) fn unset_markers_as_null(args: Value, schema: &Value) -> Value {
     Value::Object(map)
 }
 
-fn cap_for_model(text: &str) -> String {
+fn cap_for_model(text: &str, most: usize) -> String {
     let total = text.chars().count();
-    if total <= MAX_MODEL_OUTPUT_CHARS {
+    if total <= most {
         return text.to_string();
     }
-    let kept: String = text.chars().take(MAX_MODEL_OUTPUT_CHARS).collect();
-    format!(
-        "{kept}\n[truncated, {} more characters]",
-        total - MAX_MODEL_OUTPUT_CHARS
-    )
+    let kept: String = text.chars().take(most).collect();
+    format!("{kept}\n[truncated, {} more characters]", total - most)
 }
 
 /// Read an optional string argument.
@@ -3073,6 +3099,26 @@ mod tests {
         assert!(!none.contains("You cannot"));
     }
 
+    /// A small context names the same tools with the same tiers, once.
+    #[test]
+    fn a_small_context_names_its_tools_without_describing_them_twice() {
+        let (reg, _) = registry(RiskTier::Destructive);
+        let mut p = profile(&["probe", "update_plan"]);
+        p.small_context = true;
+        let manifest = reg.capability_manifest(&p, &["Change API keys"]);
+        assert!(manifest.contains("- probe (destructive, always asks the user first)\n"));
+        assert!(manifest.contains("- update_plan (read)\n"));
+        assert!(!manifest.contains("Test tool"));
+        assert!(manifest.contains(OTHER_TOOLS_NOTE));
+        assert!(manifest.contains("If the user declines an approval"));
+        assert!(manifest.contains("You cannot, and must not offer to:\n- Change API keys"));
+        assert!(manifest.contains(MODE_IS_THE_USERS));
+        assert!(reg
+            .definitions(&p)
+            .iter()
+            .any(|d| d.name == "probe" && d.description.contains("Test tool")));
+    }
+
     #[test]
     fn citing_the_same_span_twice_reuses_its_number() {
         let passages = RunPassages::new();
@@ -3194,7 +3240,7 @@ mod tests {
     #[test]
     fn model_output_is_capped() {
         let long = "x".repeat(MAX_MODEL_OUTPUT_CHARS + 10);
-        let capped = cap_for_model(&long);
+        let capped = cap_for_model(&long, MAX_MODEL_OUTPUT_CHARS);
         assert!(capped.ends_with("[truncated, 10 more characters]"));
     }
 }

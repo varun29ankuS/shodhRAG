@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'settings-screen', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'settings-screen', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -79,7 +79,7 @@ test('the Background part of Settings and the code map details have their scenes
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -173,4 +173,12 @@ test('Shodh\'s suggestions have their scenes: the cards, a card in edit, and the
   assert.match(host, new RegExp(`const SUGGESTED_TASK = '${id[1]}';`));
   // The edit row is opened by a click on Edit, as a person opens it.
   assert.match(host, /\[data-proposal-edit\]:not\(\[disabled\]\)`, edit => \{\s*edit\.click\(\);/);
+});
+
+test('the built-in model scenes show the card from the sample the probe sends, and only there', () => {
+  const scenes = list('BUILT_IN_SCENES');
+  assert.ok(scenes.length > 0 && scenes.every(scene => list('TOUR_SCENES').includes(scene)));
+  assert.ok(host.includes(`const BUILT_IN_SCENES = new Set([${scenes.map(s => `'${s}'`).join(', ')}]);`));
+  // Every scene and view sets it, so the next one shows this computer's own status again.
+  assert.match(host, /if \(payload\.kind === 'show'\) showSampleStatus\(isRecord\(payload\.builtIn\) \? [^:]+ : null\);/);
 });

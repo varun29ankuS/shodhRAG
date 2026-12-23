@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 use super::sources::{resolve_sources, SourceResolution, SOURCES_ACCEPTED};
 use super::{
     is_unset_marker, req_str, CitedPassage, HostTool, RunScope, ScopedSnippet, ToolContext,
-    ToolError, ToolOutput, MAX_MODEL_OUTPUT_CHARS, UNTRUSTED_NOTICE,
+    ToolError, ToolOutput, UNTRUSTED_NOTICE,
 };
 use crate::embeddings::{SearchModelsMissing, SEARCH_MODELS_MISSING_CODE};
 use crate::harness::events::RiskTier;
@@ -67,13 +67,23 @@ fn pages_text(pages: &[u32]) -> String {
 }
 
 /// Text budget per passage so that all `k` numbered passages reach the model
-/// whole: the registry caps tool output at [`MAX_MODEL_OUTPUT_CHARS`], and a
-/// passage cut off there would leave a citation number the model never saw.
-fn passage_budget(k: usize) -> usize {
-    let available = MAX_MODEL_OUTPUT_CHARS.saturating_sub(UNTRUSTED_NOTICE.len() + 200);
-    (available / k.max(1))
+/// whole: the registry caps tool output at `output_chars`
+/// ([`ToolContext::output_chars`]), and a passage cut off there would leave a
+/// citation number the model never saw.
+fn passage_budget(k: usize, output_chars: usize) -> usize {
+    (passages_chars(output_chars) / k.max(1))
         .saturating_sub(PASSAGE_OVERHEAD_CHARS)
         .clamp(MIN_PASSAGE_CHARS, MAX_PASSAGE_CHARS)
+}
+
+/// What the numbered passages may take of `output_chars`.
+fn passages_chars(output_chars: usize) -> usize {
+    output_chars.saturating_sub(UNTRUSTED_NOTICE.len() + 200)
+}
+
+/// The most passages that fit in `output_chars` at their shortest.
+fn most_passages(output_chars: usize) -> usize {
+    (passages_chars(output_chars) / (MIN_PASSAGE_CHARS + PASSAGE_OVERHEAD_CHARS)).clamp(1, MAX_K)
 }
 
 /// Supplies the number of passages a search returns when the model does
@@ -954,7 +964,9 @@ impl HostTool for SearchDocumentsTool {
         let query = req_str(&args, "query", SEARCH_DOCUMENTS)?;
         let query_owned = truncate_query(query);
         let query = query_owned.as_str();
-        let k = requested_k(&args).unwrap_or_else(|| self.default_k());
+        let k = requested_k(&args)
+            .unwrap_or_else(|| self.default_k())
+            .min(most_passages(ctx.output_chars()));
         let mut sources: Vec<String> = args
             .get("sources")
             .and_then(Value::as_array)
@@ -1075,7 +1087,7 @@ impl HostTool for SearchDocumentsTool {
 
         let count = u32::try_from(results.len()).unwrap_or(u32::MAX);
         let first = ctx.reserve_passages(count);
-        let budget = passage_budget(results.len());
+        let budget = passage_budget(results.len(), ctx.output_chars());
         let terms = window_terms(query);
         let mut passages: Vec<Passage> = results
             .iter()
@@ -1129,6 +1141,7 @@ impl HostTool for SearchDocumentsTool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::MAX_MODEL_OUTPUT_CHARS;
     use super::*;
     use crate::harness::tools::{nullable_optionals, without_unaccepted_nulls};
     use crate::types::Citation;
@@ -1469,16 +1482,23 @@ mod tests {
 
     #[test]
     fn every_numbered_passage_fits_the_model_output_cap() {
-        for k in 1..=MAX_K {
-            let budget = passage_budget(k);
-            assert!(budget <= MAX_PASSAGE_CHARS);
-            let worst = UNTRUSTED_NOTICE.len() + k * (budget + PASSAGE_OVERHEAD_CHARS);
-            assert!(
-                worst <= MAX_MODEL_OUTPUT_CHARS,
-                "k={k}: {worst} > {MAX_MODEL_OUTPUT_CHARS}"
-            );
+        let small = crate::harness::profile::AgentProfile::assistant()
+            .for_small_context()
+            .max_output_chars();
+        for cap in [MAX_MODEL_OUTPUT_CHARS, small] {
+            for k in 1..=most_passages(cap) {
+                let budget = passage_budget(k, cap);
+                assert!(budget <= MAX_PASSAGE_CHARS);
+                let worst = UNTRUSTED_NOTICE.len() + k * (budget + PASSAGE_OVERHEAD_CHARS);
+                assert!(worst <= cap, "k={k}: {worst} > {cap}");
+            }
         }
-        assert_eq!(passage_budget(DEFAULT_K), MAX_PASSAGE_CHARS);
+        assert_eq!(most_passages(MAX_MODEL_OUTPUT_CHARS), MAX_K);
+        assert!(most_passages(small) > DEFAULT_K);
+        assert_eq!(
+            passage_budget(DEFAULT_K, MAX_MODEL_OUTPUT_CHARS),
+            MAX_PASSAGE_CHARS
+        );
     }
 
     fn ids(source_ids: &[&str]) -> SourceResolution {
@@ -1944,7 +1964,11 @@ mod tests {
         // Cut from its start, the snippet would be mostly the chunk before.
         assert!(!truncate_chars(result.snippet.trim(), 785).contains("saffron comet"));
 
-        for budget in [MAX_PASSAGE_CHARS, passage_budget(MAX_K), MIN_PASSAGE_CHARS] {
+        for budget in [
+            MAX_PASSAGE_CHARS,
+            passage_budget(MAX_K, MAX_MODEL_OUTPUT_CHARS),
+            MIN_PASSAGE_CHARS,
+        ] {
             let text = passage(1, &result, budget, &[], &HashSet::new()).text;
             assert!(text.chars().count() <= budget, "{budget}: {text}");
             assert!(
@@ -2123,7 +2147,11 @@ mod tests {
         );
 
         let terms = window_terms("saffron comet lighthouse keeper");
-        for budget in [MAX_PASSAGE_CHARS, passage_budget(MAX_K), MIN_PASSAGE_CHARS] {
+        for budget in [
+            MAX_PASSAGE_CHARS,
+            passage_budget(MAX_K, MAX_MODEL_OUTPUT_CHARS),
+            MIN_PASSAGE_CHARS,
+        ] {
             let text = passage(1, top, budget, &[], &terms).text;
             assert!(text.chars().count() <= budget, "{budget}: {text}");
             if matched.chars().count() < budget {
@@ -2174,7 +2202,11 @@ mod tests {
             &[("Autumn ledger.", None)],
         );
         for result in [&plain, &in_context] {
-            for budget in [MAX_PASSAGE_CHARS, passage_budget(MAX_K), MIN_PASSAGE_CHARS] {
+            for budget in [
+                MAX_PASSAGE_CHARS,
+                passage_budget(MAX_K, MAX_MODEL_OUTPUT_CHARS),
+                MIN_PASSAGE_CHARS,
+            ] {
                 let text = passage(1, result, budget, &[], &terms).text;
                 assert!(text.chars().count() <= budget, "{budget}: {text}");
                 assert!(text.contains("saffron comet"), "{budget}: {text}");

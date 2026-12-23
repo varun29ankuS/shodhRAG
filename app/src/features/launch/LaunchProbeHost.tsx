@@ -63,6 +63,9 @@ import { PROPERTY_POPOVER } from '../issues/PropertyPopover';
 import { listProjects } from '../tasks/historyApi';
 import { useWorkspaces } from '../workspaces/WorkspaceContext';
 import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
+import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
+import { showSampleStatus } from '../builtinModel/builtinApi';
+import type { BuiltInStatus } from '../builtinModel/builtinCard';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
@@ -117,6 +120,12 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
   ['own-api-sarvam', 'sarvam'],
   ['own-api-refused', 'custom'],
 ]);
+
+/**
+ * Settings → Model's built-in model scenes (`launch_probe::BUILT_IN_SCENES`): the card at each
+ * step, from the sample status the probe sends.
+ */
+const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed']);
 
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
@@ -336,6 +345,15 @@ export function LaunchProbeHost(): null {
     }
     await whenShown(`[data-testid="${SIGN_IN_WARNING}"]`, block => block.scrollIntoView({ block: 'center' }));
   };
+  /** A built-in model scene: Settings at its Model section, the card in view. */
+  const showBuiltInScene = async () => {
+    requestSettingsSection('models');
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+    await whenShown(`[data-testid="${BUILT_IN_CARD}"]`, card => card.scrollIntoView({ block: 'center' }));
+  };
+  const showBuiltInSceneRef = useRef(showBuiltInScene);
+  showBuiltInSceneRef.current = showBuiltInScene;
+
   const showSignInSceneRef = useRef(showSignInScene);
   showSignInSceneRef.current = showSignInScene;
 
@@ -349,6 +367,8 @@ export function LaunchProbeHost(): null {
       if (payload.kind === 'show' && payload.view !== INBOX_SCENE) {
         document.querySelector<HTMLButtonElement>(OPEN_INBOX_BELL)?.click();
       }
+      // The built-in model card shows its sample in its own scenes only.
+      if (payload.kind === 'show') showSampleStatus(isRecord(payload.builtIn) ? (payload.builtIn as unknown as BuiltInStatus) : null);
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -485,8 +505,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
-        // Settings → Model's sign-ins, or the Inbox on the removed sign-ins' notice.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, or the Inbox on the removed sign-ins' notice.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -499,6 +519,8 @@ export function LaunchProbeHost(): null {
         }
         if (payload.view === INBOX_SCENE) {
           if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (BUILT_IN_SCENES.has(payload.view)) {
+          void showBuiltInSceneRef.current();
         } else {
           void showSignInSceneRef.current(payload.view);
         }

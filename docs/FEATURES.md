@@ -170,7 +170,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 - **Cloud with your API key:** OpenRouter, Anthropic, OpenAI, Google Gemini and xAI.
 - **Cloud with a subscription:** sign in with Claude Pro/Max, ChatGPT Plus/Pro or Google Antigravity (it uses Antigravity's own sign-in; Google may restrict accounts).
-- **Local:** Ollama or LM Studio. The assistant needs tool calling, so GGUF files loaded in-process cannot answer questions.
+- **Local:** a built-in model (Shodh downloads and runs it, or your own GGUF file), Ollama or LM Studio.
 - No model is set up out of the box: you choose one in **Settings → Models**.
 - **Pre-configuration:** set the model with environment variables, so IT can lock in the approved provider on managed machines. See [Configuration](#configuration).
 
@@ -254,6 +254,7 @@ Choose a model in **Settings → Models**, or pre-configure it with environment 
 A key saved in the app is used before a key from an environment variable.
 
 Local models:
+- **Built-in:** click **Download** in **Settings → Models**. Shodh suggests a model for your computer's memory; no other app is needed.
 - **Ollama:** run `ollama pull <model>`, then set `SHODH_LLM_PROVIDER=ollama` or pick it in **Settings → Models**.
 - **LM Studio:** load a model in LM Studio and pick it under **Settings → Models → Run locally**.
 

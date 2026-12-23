@@ -9,6 +9,7 @@ Date: 2026-12-23. Status: built on `feat/email`. Code: `crates/shodh-mail/` (pro
 Two tiles, one connector: **Gmail** (app password) and **Other email** (address, password, server). One mailbox at a time.
 The assistant searches and reads mail, summarises, drafts replies, makes a task from a message (`create_task`), and
 saves an attachment to the Library. Sending always asks the person, with everything that will be sent on screen.
+Both tiles have an envelope: Google allows its Gmail logo only with its approval.
 
 Not here: Outlook.com, Hotmail and Microsoft 365 (they accept only Microsoft's own sign-in), Sign in with Google,
 deleting, moving, labelling, marking read, mail in automations, new-mail notifications.
@@ -41,17 +42,25 @@ The tool is `email_send { draft_id }`. The model cannot pass text to it.
 4. **Only that prompt can say yes.** `HostTool::needs_person` makes the registry put a one-time token in the prompt
    and tell the `ApprovalGate`; an approval without it (Inbox, phone, shortcut, "for this conversation") is refused
    and the prompt stays open. No mode skips it: the tool is destructive, which every mode asks for.
-   While the end of a long message has not been on screen, the button reads "Show more"; a double click or a held key
-   on it does not send.
+   While the end of a long message has not been on screen, the button reads "Show more". A yes counts only 700 ms
+   after the prompt came or the one before it was answered (`approvalGuard`, every approval's), and 700 ms after the
+   end of this message was first on screen; a held key never counts. A no counts at once. Tested in a real browser:
+   `app/tests-browser/approvals.test.mjs`.
 5. **Those bytes** and that envelope go to the server. A kept message is used once, for the same call, within the
-   prompt's time. When the connection breaks after the text was sent, Shodh says it may have been sent and does not
-   try again.
+   prompt's time; it is dropped as soon as the prompt is declined, expires or is closed.
+6. **The draft says it may have been sent before the first byte leaves**, on disk; if that cannot be written, nothing
+   is sent. A definite refusal takes the mark back to what it was. An app that ends while sending, a connection that
+   breaks after the text, and a draft that cannot be removed after the send all leave a marked draft, and the next
+   prompt for it warns. Shodh does not try again by itself.
 
 Saving a draft to the mailbox's Drafts folder (`email_save_draft`) takes the same path; its Bcc stays in it.
 
 A chat on a paired phone can search, read and draft, and is told that sending is done on the computer.
 
-A copy goes to the Sent folder when the provider does not keep one itself (Gmail does; elsewhere Shodh looks for the message in Sent first and adds it only if it is not there).
+A copy goes to the Sent folder when the provider does not keep one itself (Gmail does; elsewhere Shodh looks for the
+message in Sent first and adds it only if it is not there). The step waits for it, and says so when there is no copy.
+
+A recipient the server refuses is named in the chat and on the step, not in the logs or Activity.
 
 ## 4. Untrusted mail
 
@@ -60,7 +69,8 @@ A copy goes to the Sent folder when the provider does not keep one itself (Gmail
   before the first app, and the web tools ask before anything leaves.
 - The address is shown beside the display name, and a name that contains another address is pointed out.
 - HTML becomes text through a real HTML parser. Nothing is loaded. Text hidden by the sender (`display:none`, zero
-  size, invisible or same-as-background colour, off-screen, `hidden`) is left out, and the model is told how much was. Invisible
+  size, invisible or same-as-background colour, off-screen, `hidden`) is left out, and the model is told how much was. When a style rule that could hide text is not
+  understood or not read, the model is told that not everything was looked at. Invisible
   characters are removed and counted; joiners that Indian scripts and emoji need stay. When a message has both, the
   HTML part is read, because that is what a mail app shows the person.
 - **Attachments to send** must be named by the person in their own message, and must be files of the Library. An
@@ -77,7 +87,11 @@ others are recognised by it) → `https://autoconfig.<domain>/mail/config-v1.1.x
 Only the domain is sent, never the address; Mozilla's and other directories are not used. Setup shows the servers and
 the person confirms them before the password is sent; what they confirmed is what is used.
 
-TLS always, with the system's certificate checks: direct (993, 465) or STARTTLS (143, 587). A server that refuses
+The domain, and where its web server redirects to, are somebody else's word: the web lookup connects to public
+addresses only, over HTTPS, by name, without a proxy, at the first address and after every redirect. A server the person types may
+be anywhere, an office network included.
+
+TLS always, version 1.2 or later, with the system's certificate checks: direct (993, 465) or STARTTLS (143, 587). A server that refuses
 STARTTLS, or signs in by itself before it, gets nothing.
 
 ## 6. What is kept
@@ -88,7 +102,8 @@ STARTTLS, or signs in by itself before it, gets nothing.
 | Address, servers | `app_settings.json` | Until Disconnect |
 | Drafts | `email_drafts.json` in the app's data folder | Until sent or deleted |
 | Mail | Not kept: no copy, no index, no cache | - |
-| Answers, and the text of a prompt | The conversation, like any answer | Until the conversation is deleted |
+| Answers, and the whole message a send prompt showed (recipients, subject, text, file names) | The conversation, like any answer | Until the conversation is deleted, which takes it out of the conversations file and of its backup |
+| A prompt's finished message and its files | Memory | Until the prompt is answered or closed |
 | Activity | Searches, reads, drafts, sends, refusals: counts and recipients of a send, no subject, query or text | As the log |
 
 ## 7. Limits
@@ -103,4 +118,6 @@ characters of text to send, 100 drafts. Every command has a byte budget and a ti
   password store. The same is true of every saved key.
 - Gmail does not say when 2-Step Verification is off; setup asks, and offers Google's page for it.
 - A refused sign-in is not tried again by itself (repeated refusals can lock an account): the person does.
+- When the conversations file was once found damaged, Shodh kept the damaged copy (`.damaged-…`); deleting a
+  conversation does not look inside it.
 - App passwords give access to the whole mailbox: the limits above are Shodh's, not Google's.

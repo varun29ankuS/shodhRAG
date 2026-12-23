@@ -211,6 +211,7 @@ export function Transcript({
       )}
       {!approvalsDocked && waiting?.approval && onDecide && (
         <ApprovalPrompt
+          key={waiting.id}
           approval={waiting.approval}
           onDecide={(approved, forConversation, reviewToken) => onDecide(waiting.id, approved, forConversation, reviewToken)}
           compact={compact}

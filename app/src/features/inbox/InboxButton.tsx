@@ -11,6 +11,7 @@ import { acceptSuggestion, errorText, rejectSuggestion } from '../memory/api';
 import { pendingRejections } from '../memory/rejecting';
 import { parseTarget, publishTarget } from '../agent/navigation';
 import { announceApproval } from './approvalBus';
+import { approvalGuard } from '../agent/approvalGuard';
 import { normalizeViewTab } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import { requestSettingsSection } from '../memory/navigation';
@@ -268,6 +269,8 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
 
   const primary = (item: InboxItem) => {
     const { primary: action } = actionsFor(item);
+    // The next item moves up under the pointer: a double click answers one.
+    if (action && !approvalGuard.answer(item.id, true)) return;
     if (action === 'approve') {
       decide(item, true);
     } else if (action === 'accept') {

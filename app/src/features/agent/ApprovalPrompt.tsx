@@ -160,6 +160,10 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
     <div
       role="group"
       aria-label={`Approval needed: ${approval.label}`}
+      // A key held down answers one prompt, not the ones that follow it.
+      onKeyDown={e => {
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLButtonElement) e.preventDefault();
+      }}
       className={cn(
         'ask-rise rounded-xl border bg-shodh-surface flex flex-col gap-2.5',
         destructive ? 'border-shodh-error/60' : 'border-shodh-warning/60',
@@ -253,7 +257,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
           type="button"
           onClick={() => onDecide(true, false, reviewToken)}
           className={cn(
-            'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
+            'approval-settle inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
             destructive
               ? 'bg-shodh-error text-white hover:opacity-90'
               : 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover',
@@ -270,7 +274,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
             title="Shodh will not ask again for this in this conversation. Closing the conversation ends it."
             aria-describedby={allowanceNote ? allowanceNoteId : undefined}
             className={cn(
-              'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text bg-shodh-raised-2 hover:bg-shodh-pressed transition-colors duration-micro',
+              'approval-settle inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text bg-shodh-raised-2 hover:bg-shodh-pressed transition-colors duration-micro',
               FOCUS_RING,
             )}
           >

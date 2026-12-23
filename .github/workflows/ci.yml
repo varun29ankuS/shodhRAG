@@ -48,6 +48,7 @@ env:
 # restored by every job that builds the same thing with the same settings
 # (shared-key, the saving job's id, so its key is unchanged):
 #   macos           1.44 GB  saved by macos; restored by eval-retrieval-int8
+#                            and macos-app
 #   eval-retrieval  1.85 GB  saved by eval-retrieval; restored by eval-recall,
 #                            test and test-app
 #   release-x86_64-pc-windows-msvc  1.79 GB  footprint, release.yml (Windows)
@@ -561,6 +562,51 @@ jobs:
 
       - name: Built-in models against the real server and the agent runtime
         run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # The app on macOS: screen context's accessibility walk (over recorded
+  # trees: hosted runners cannot grant Accessibility or Screen Recording), its
+  # permission checks, its ScreenCaptureKit capture and the read pipeline,
+  # built and tested. The only job that compiles the app crate's tests on
+  # macOS. It restores the macos job's entry (shodh-rag's dependencies, same
+  # flags and profile) and saves none: another saving entry would not fit the
+  # cache budget above.
+  macos-app:
+    name: "macOS app: screen context"
+    runs-on: macos-latest
+    # A new job, not yet measured: the macos job's cold build of shodh-rag
+    # alone took 34 minutes, and this one builds the app on top of it.
+    timeout-minutes: 60
+    env:
+      # The workflow's -crt-static is for the Windows MSVC builds.
+      RUSTFLAGS: ""
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: macos
+          save-if: false
+
+      # LanceDB's protobuf definitions are compiled at build time.
+      - name: Install Protobuf compiler
+        run: brew install protobuf
+
+      - uses: ./.github/actions/onnxruntime
+
+      - name: Screen context tests (the app)
+        run: cargo test --package shodh-rag-app --lib screen_context
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
@@ -2935,7 +2981,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, lint, scripts, fmt, check, test, test-app, macos, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
+    needs: [changes, lint, scripts, fmt, check, test, test-app, macos, macos-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

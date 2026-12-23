@@ -1308,7 +1308,7 @@ pub struct AttachedContext {
 }
 
 /// Longest attached text passed on, per attachment (an OCR'd page is a few thousand).
-const MAX_ATTACHED_CONTEXT_CHARS: usize = 20_000;
+pub(crate) const MAX_ATTACHED_CONTEXT_CHARS: usize = 20_000;
 
 /// A code fence longer than any run of backticks in `text`, so the text cannot close it.
 fn fence_for(text: &str) -> String {

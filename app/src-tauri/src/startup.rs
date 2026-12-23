@@ -51,6 +51,18 @@ pub fn startup_ready(app: tauri::AppHandle, timings: StartupTimings) {
     );
     // The launch test's embedded-preview probe, on its own profile only (launch_probe.rs).
     crate::launch_probe::start(&app);
+    // The screen context shortcut, now that the window is on screen and only when
+    // the user turned it on: nothing of it runs on the launch path. Off the main
+    // thread (this command runs on it, and the shortcut plugin waits on it).
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::screen_context::hotkey;
+        let Some(prefs) = hotkey::saved_prefs(&app).filter(|prefs| prefs.enabled) else {
+            return;
+        };
+        if let Err(e) = hotkey::register(&app, &prefs) {
+            tracing::warn!(error = %e, "the screen shortcut could not be registered");
+        }
+    });
 }
 
 #[cfg(test)]

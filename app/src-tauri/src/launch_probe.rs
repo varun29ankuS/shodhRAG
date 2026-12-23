@@ -436,7 +436,8 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// one of its states, for the run view: its plan, its progress, the answer Shodh closed
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
-/// work runs). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
+/// work runs), and `settings-screen` Settings at its Screen part (the screen shortcut, off
+/// as on a new profile). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
 /// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
 /// that scene only), Sarvam's setup, and an http address with a host name refused.
 /// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
@@ -466,6 +467,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "run-summary",
     "build-card",
     "settings-background",
+    "settings-screen",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
@@ -527,6 +529,7 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 /// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
+    "settings-screen",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
@@ -821,7 +824,7 @@ pub fn view_captured_file(view: &str, theme: &str) -> String {
 }
 
 /// The conversation a scene opens: the code map's sample project's, the build offer's,
-/// the sample run's, the sample conversation, or none (`settings-background`).
+/// the sample run's, the sample conversation, or none (`settings-background`, `settings-screen`).
 fn scene_conversation<'a>(
     view: &str,
     run: &'a SampleRun,
@@ -1737,7 +1740,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 82, "9 views and 32 scenes, in 2 themes");
+        assert_eq!(count, 84, "9 views and 33 scenes, in 2 themes");
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));

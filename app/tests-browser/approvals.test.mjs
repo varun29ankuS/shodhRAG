@@ -58,6 +58,7 @@ const kindOf = prompt => (prompt.preview.email ? 'email' : 'ordinary');
 /** Opens the app, asks a question, and leaves its answer waiting at the first of `prompts`. */
 async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 1300 }, hasTouch: touch });
+  context.setDefaultTimeout(15_000);
   const page = await context.newPage();
   const problems = [];
   page.on('pageerror', error => problems.push(String(error)));

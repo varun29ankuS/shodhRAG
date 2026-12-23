@@ -30,7 +30,7 @@ const LOCAL_SERVER_PORTS: [u16; 5] = [11434, 8080, 1234, 4317, 4318];
 /// discovery reads model metadata from.
 const UNAVOIDABLE: [&str; 2] = ["api.anthropic.com:443", "catalog.stencil.so:443"];
 
-type Log = Arc<Mutex<Vec<String>>>;
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
 fn record(log: &Log, entry: String) {
     log.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
@@ -193,7 +193,7 @@ async fn refusing_network(log: &Log) -> u16 {
 }
 
 /// The refusing proxy alone (its port), without the canaries' fixed ports.
-async fn refusing_proxy(log: &Log) -> u16 {
+pub(crate) async fn refusing_proxy(log: &Log) -> u16 {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = proxy.local_addr().unwrap().port();
     refuse_all(proxy, log.clone(), "proxy".into());
@@ -205,7 +205,7 @@ fn spec(data: &std::path::Path, provider: u16, proxy: u16, code: Option<CodeFold
     spec_with(binary, data, provider, proxy, code)
 }
 
-fn spec_with(
+pub(crate) fn spec_with(
     binary: std::path::PathBuf,
     data: &std::path::Path,
     provider: u16,
@@ -307,7 +307,7 @@ fn reply(frames: &[Value]) -> String {
         .collect()
 }
 
-fn assert_only_the_provider_was_contacted(network: &Log) {
+pub(crate) fn assert_only_the_provider_was_contacted(network: &Log) {
     let contacted = entries(network);
     let unexpected: Vec<&String> = contacted
         .iter()
@@ -457,9 +457,9 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
 }
 
 /// A host tool that records its calls, loaded as `load_mode`.
-struct Ping {
-    calls: Arc<Mutex<Vec<Value>>>,
-    load_mode: crate::harness::protocol::ToolLoadMode,
+pub(crate) struct Ping {
+    pub(crate) calls: Arc<Mutex<Vec<Value>>>,
+    pub(crate) load_mode: crate::harness::protocol::ToolLoadMode,
 }
 
 #[async_trait::async_trait]
@@ -634,7 +634,7 @@ async fn code_sessions_offer_discoverable_host_tools_by_name() {
 /// or the hash.
 ///
 /// [`fetch_omp`]: super::sidecar::fetch_omp
-async fn live_binary(data: &std::path::Path) -> std::path::PathBuf {
+pub(crate) async fn live_binary(data: &std::path::Path) -> std::path::PathBuf {
     match std::env::var_os("SHODH_OMP_PATH") {
         Some(path) => std::path::PathBuf::from(path),
         None => {
@@ -848,7 +848,7 @@ async fn an_openai_compatible_endpoint_answers_through_chat_completions() {
     }];
     endpoint.add_by_id("by-id-model").unwrap();
     let layout = super::sidecar::OmpLayout::new(data.path());
-    let config = models_config(std::slice::from_ref(&endpoint));
+    let config = models_config(std::slice::from_ref(&endpoint), None);
     layout.write_models_config(config.as_ref()).unwrap();
     let written = std::fs::read_to_string(layout.models_config()).unwrap();
     assert!(!written.contains("sk-live-own"), "the key is never written");

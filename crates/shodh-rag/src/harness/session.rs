@@ -1463,6 +1463,7 @@ impl Inner {
             .with_run_passages(Arc::clone(&self.passages_in_run))
             .with_run_plan(Arc::clone(&self.plan_in_run))
             .with_scope(Arc::clone(&lock(&self.scope)))
+            .with_output_chars(self.profile.max_output_chars())
             .with_audit(self.audit.clone());
         let host_id = call.id.clone();
         let step_id = call.tool_call_id.clone();
@@ -2321,6 +2322,7 @@ impl Inner {
                 .with_run_passages(Arc::clone(&self.passages_in_run))
                 .with_run_plan(Arc::clone(&self.plan_in_run))
                 .with_scope(scope)
+                .with_output_chars(self.profile.max_output_chars())
                 .with_audit(self.audit.clone());
             let call = ToolCall {
                 tool: SEARCH_DOCUMENTS.to_string(),

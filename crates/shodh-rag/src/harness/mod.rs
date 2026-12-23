@@ -29,7 +29,7 @@ pub mod modes;
 pub mod omp;
 pub mod omp_auth;
 #[cfg(test)]
-mod omp_live_tests;
+pub(crate) mod omp_live_tests;
 pub mod profile;
 pub mod protocol;
 pub mod provider_error;

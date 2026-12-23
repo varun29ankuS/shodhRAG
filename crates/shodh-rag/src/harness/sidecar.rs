@@ -737,7 +737,17 @@ pub fn provider_overlay_config(provider: &str) -> Value {
         .copied()
         .filter(|id| *id != provider)
         .collect();
-    json!({ "disabledProviders": disabled })
+    let mut config = json!({ "disabledProviders": disabled });
+    if provider == crate::local_models::OMP_PROVIDER {
+        // omp's own values (16384 kept free, the last 20000 kept) are meant for much
+        // larger windows: in a built-in model's they leave nothing to summarize, and
+        // every answer would start with another summary.
+        config["compaction"] = json!({
+            "reserveTokens": crate::local_models::MAX_OUTPUT_TOKENS,
+            "keepRecentTokens": 6000,
+        });
+    }
+    config
 }
 
 /// Full argument list for one session. The system prompt travels in a file
@@ -1836,6 +1846,14 @@ mod tests {
             .collect();
         assert!(!own.iter().any(|p| p == "shodh-sarvam"));
         assert!(own.iter().any(|p| p == "shodh-custom"));
+        // Only a built-in model's window needs its own compaction limits.
+        assert!(provider_overlay_config("shodh-sarvam")["compaction"].is_null());
+        let built_in = provider_overlay_config(crate::local_models::OMP_PROVIDER);
+        let limit = |name: &str| built_in["compaction"][name].as_u64().unwrap();
+        assert!(
+            limit("reserveTokens") + limit("keepRecentTokens")
+                < u64::from(crate::local_models::catalog::CONTEXT_TOKENS) / 2
+        );
         assert_eq!(
             disabled.len(),
             DISABLED_DISCOVERY.len()

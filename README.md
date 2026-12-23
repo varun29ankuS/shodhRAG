@@ -26,7 +26,7 @@
 
 ---
 
-**Shodh** (Sanskrit: शोध, "research") is a desktop app for researchers and teams. Point it at your folders and ask questions about them. Your documents are parsed, OCR'd, indexed and embedded on your computer; answers come from the language model you choose, running locally (Ollama or LM Studio) or in the cloud with your own key or subscription.
+**Shodh** (Sanskrit: शोध, "research") is a desktop app for researchers and teams. Point it at your folders and ask questions about them. Your documents are parsed, OCR'd, indexed and embedded on your computer; answers come from the language model you choose, running locally (built in, or through Ollama or LM Studio) or in the cloud with your own key or subscription.
 
 https://github.com/user-attachments/assets/16719eb6-af1b-49a0-8adf-8ee3b34b4fe1
 
@@ -71,7 +71,7 @@ Shodh checks for updates once a day and installs one only when you choose to. Up
 
 1. Install and open Shodh.
 2. Click **Set up search**. Shodh downloads its search and OCR models (about 650 MB) once and checks each file's SHA-256. When asked, also click **Install agent runtime** (a one-time download from GitHub).
-3. Choose a model in **Settings → Models**: a local one (Ollama or LM Studio), an API key, or a subscription sign-in.
+3. Choose a model in **Settings → Models**: a local one (**Download** gets the built-in model; Ollama and LM Studio work too), an API key, or a subscription sign-in.
 4. In the Library, click **Add folder** and pick a folder of papers or documents.
 5. Ask a question in **Ask**, then click a citation to see the passage.
 

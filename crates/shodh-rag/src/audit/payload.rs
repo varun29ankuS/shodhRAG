@@ -39,6 +39,7 @@ pub fn provider_id(provider: &ApiProvider) -> &'static str {
         ApiProvider::Baseten => "baseten",
         ApiProvider::Ollama => "ollama",
         ApiProvider::LmStudio => "lmstudio",
+        ApiProvider::BuiltIn => "builtin",
         ApiProvider::Subscription(service) => match service {
             crate::llm::SubscriptionService::Claude => "claude-sub",
             crate::llm::SubscriptionService::ChatGpt => "chatgpt-sub",
@@ -63,7 +64,14 @@ pub fn is_cloud(provider_or_model: &str) -> bool {
         .to_ascii_lowercase();
     !matches!(
         provider.as_str(),
-        "" | "ollama" | "local" | "llamacpp" | "llama.cpp" | "lmstudio" | "lm-studio"
+        "" | "ollama"
+            | "local"
+            | "llamacpp"
+            | "llama.cpp"
+            | "lmstudio"
+            | "lm-studio"
+            | "builtin"
+            | crate::local_models::OMP_PROVIDER
     )
 }
 
@@ -83,16 +91,6 @@ pub fn model_switch(mode: &LLMMode) -> Value {
                 "cloud": is_cloud(id),
             })
         }
-        // The file name only: the full path can contain the user's name.
-        LLMMode::Local { model_path } => json!({
-            "action": "model_switch",
-            "mode": "local",
-            "provider": "local",
-            "model": model_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned()),
-            "cloud": false,
-        }),
         LLMMode::Disabled => json!({
             "action": "model_switch",
             "mode": "disabled",
@@ -409,12 +407,13 @@ mod tests {
         });
         assert!(!custom.to_string().contains(sentinel));
 
-        let local = model_switch(&LLMMode::Local {
-            model_path: std::path::PathBuf::from("C:/Users/someone/models/qwen3-4b-q4_k_m.gguf"),
+        let local = model_switch(&LLMMode::External {
+            provider: ApiProvider::BuiltIn,
+            api_key: String::new(),
+            model: "qwen3.5-4b".to_string(),
         });
         assert_eq!(local["cloud"], false);
-        assert_eq!(local["model"], "qwen3-4b-q4_k_m.gguf");
-        assert!(!local.to_string().contains("someone"));
+        assert_eq!(local["provider"], "builtin");
     }
 
     #[test]
@@ -422,6 +421,7 @@ mod tests {
         assert!(is_cloud("anthropic/claude-x"));
         assert!(is_cloud("openai"));
         assert!(!is_cloud("ollama/qwen3:4b"));
+        assert!(!is_cloud("shodh-builtin/qwen3.5-4b"));
         // Endpoints are cloud by their runtime id; a loopback server of the person's
         // own is told apart by the session (`OmpModel::is_local`), never by this name.
         assert!(is_cloud("shodh-custom/qwen3-8b"));

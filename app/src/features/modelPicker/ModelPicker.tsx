@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type React from 'react';
-import { AlertTriangle, Check, Cpu, Loader2, RefreshCw, Search, ShieldAlert, Star, Wrench } from 'lucide-react';
+import { AlertTriangle, Check, Loader2, RefreshCw, Search, ShieldAlert, Star, Wrench } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { ModelPickerHandle } from './modelApi';
 import type { CatalogModel, ModelRef, PickerError } from './modelTypes';
@@ -337,13 +337,6 @@ export function ModelPickerPanel({ picker, answerRunning, onSelected, onOpenSett
             })}
           </div>
         ))}
-        {view.llamaCppFile && !query.trim() && (
-          <div className="mx-1 mt-2 px-2.5 py-2 rounded-lg border border-dashed border-shodh-border flex items-start gap-2 text-caption text-shodh-text-muted">
-            <Cpu className="w-3.5 h-3.5 mt-0.5 shrink-0" aria-hidden="true" />
-            <span>
-              <span className="font-medium text-shodh-text-secondary">{view.llamaCppFile}</span> llama.cpp isn’t listed: it can’t use tools.</span>
-          </div>
-        )}
       </div>
 
       <p className="px-4 py-2 border-t border-shodh-border-subtle text-caption text-shodh-text-faint">

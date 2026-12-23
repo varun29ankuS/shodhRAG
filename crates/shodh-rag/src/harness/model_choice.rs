@@ -87,6 +87,7 @@ pub fn base_url_var(provider: ProviderId) -> Option<&'static str> {
         | ProviderId::OpenRouter
         | ProviderId::Google
         | ProviderId::Ollama
+        | ProviderId::BuiltIn
         | ProviderId::ClaudeSub
         | ProviderId::ChatGptSub
         | ProviderId::AntigravitySub => None,
@@ -429,7 +430,7 @@ pub enum SelectionError {
     MissingKey(&'static str),
     #[error("{0} is not connected. Connect it in Settings → Model.")]
     NotConnected(&'static str),
-    #[error("Ollama models do not work through the assistant yet (a known issue in its runtime). Use LM Studio for a local model.")]
+    #[error("Ollama models do not work through the assistant yet (a known issue in its runtime). Use a built-in model or LM Studio for a local one.")]
     Unsupported,
     #[error("{0} is a stealth model: its provider may log prompts and use them for training. Confirm that you accept this to use it.")]
     StealthNeedsConfirmation(String),

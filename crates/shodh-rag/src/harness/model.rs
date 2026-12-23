@@ -139,6 +139,9 @@ enum ProviderAuth {
     OllamaHost,
     /// LM Studio on this computer: `LM_STUDIO_BASE_URL`.
     LmStudioUrl,
+    /// A model Shodh runs itself: the session's start adds the address and key of
+    /// the running server (`crate::local_models::Connection::runtime_env`).
+    BuiltIn,
     /// A signed-in subscription: the runtime holds the token.
     Account,
     /// An OpenAI-compatible endpoint: its key in this environment variable, which
@@ -190,6 +193,11 @@ fn mapping(provider: &ApiProvider) -> Result<ProviderMapping, HarnessError> {
             label: "LM Studio",
             auth: ProviderAuth::LmStudioUrl,
         },
+        ApiProvider::BuiltIn => ProviderMapping {
+            omp_provider: crate::local_models::OMP_PROVIDER,
+            label: "Built-in",
+            auth: ProviderAuth::BuiltIn,
+        },
         ApiProvider::Subscription(service) => ProviderMapping {
             omp_provider: service.omp_provider(),
             label: service.label(),
@@ -235,6 +243,7 @@ fn provider_name(provider: &ApiProvider) -> String {
         ApiProvider::Baseten => "Baseten".into(),
         ApiProvider::Ollama => "Ollama".into(),
         ApiProvider::LmStudio => "LM Studio".into(),
+        ApiProvider::BuiltIn => "Built-in".into(),
         ApiProvider::Subscription(service) => service.label().into(),
         ApiProvider::HuggingFace { .. } => "Hugging Face".into(),
         ApiProvider::Sarvam => "Sarvam".into(),
@@ -297,7 +306,6 @@ pub fn select_model_with(
 ) -> Result<OmpModel, HarnessError> {
     let (provider, api_key, model) = match mode {
         LLMMode::Disabled => return Err(HarnessError::LlmDisabled),
-        LLMMode::Local { .. } => return Err(HarnessError::UnsupportedLocalModel),
         LLMMode::External {
             provider,
             api_key,
@@ -350,6 +358,7 @@ pub fn select_model_with(
             env.push((LM_STUDIO_URL_VAR.to_string(), EnvValue::Plain(url)));
             (true, false)
         }
+        ProviderAuth::BuiltIn => (true, false),
         // A signed-in subscription's account (and, for Antigravity, the Cloud Code
         // project its sign-in stored) is in the accounts directory: nothing to pass.
         ProviderAuth::Account => (false, true),
@@ -497,13 +506,6 @@ mod tests {
         assert!(matches!(
             select_model(&LLMMode::Disabled, |_| None),
             Err(HarnessError::LlmDisabled)
-        ));
-        let local = LLMMode::Local {
-            model_path: std::path::PathBuf::from("model.gguf"),
-        };
-        assert!(matches!(
-            select_model(&local, |_| None),
-            Err(HarnessError::UnsupportedLocalModel)
         ));
         assert!(matches!(
             select_model(&external(ApiProvider::Together, "k", "m"), |_| None),

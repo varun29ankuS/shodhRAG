@@ -821,7 +821,6 @@ impl TableState {
             manager: self.inner.manager.clone(),
             config: self.inner.config.clone(),
             api_keys: self.inner.api_keys.clone(),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 

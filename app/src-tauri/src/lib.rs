@@ -89,7 +89,7 @@ use tauri::Manager;
 
 // The Slack card's commands are registered as `slack::…` (one module level, as the
 // agent coverage check reads them).
-use connectors::{github, slack, slack_index, telegram};
+use connectors::{github, slack, slack_index, tally, telegram};
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
 use screen_context::commands as screen_commands;
@@ -658,6 +658,7 @@ pub fn run() {
             // The GitHub connector: nothing runs until the user signs in; its tools ask for
             // the sign-in afresh on every call.
             app.manage(connectors::github::GitHubState::new(&app_data_dir));
+            app.manage(connectors::tally::TallyState::new(&app_data_dir));
             // Learning from conversations (needs the memory, LLM and audit states).
             memory_learn::manage(app, &app_data_dir);
 
@@ -1076,6 +1077,11 @@ pub fn run() {
             github::github_set_repo,
             github::github_remove_repo,
             github::github_activity,
+            tally::tally_status,
+            tally::tally_look,
+            tally::tally_connect,
+            tally::tally_check,
+            tally::tally_disconnect,
             creation_commands::creations_prepare,
             creation_commands::creations_list,
             creation_commands::creation_get,

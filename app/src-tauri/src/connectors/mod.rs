@@ -8,6 +8,7 @@ pub mod slack;
 pub mod slack_index;
 pub mod slack_notices;
 mod slack_usage;
+pub mod tally;
 pub mod telegram;
 pub mod telegram_notices;
 
@@ -22,6 +23,7 @@ pub struct ConnectorsPrefs {
     pub slack: slack::SlackPrefs,
     pub telegram: telegram::TelegramPrefs,
     pub github: github::GitHubPrefs,
+    pub tally: tally::TallyPrefs,
 }
 
 /// Waits up to `limit` for a connector's loop that was told to stop to end, and aborts it

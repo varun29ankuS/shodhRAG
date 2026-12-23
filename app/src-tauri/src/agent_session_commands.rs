@@ -2489,8 +2489,19 @@ async fn start_attempt(
     );
     let no_control_built_in =
         built_in.is_some() && settings.desktop_control.enabled && crate::desktop_control::SUPPORTED;
-    // Turning control on or off starts the next answer's session anew.
-    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls);
+    let books = tally_offered(
+        Chat {
+            origin,
+            side_thread: parent_conversation_id.is_some(),
+            automation: automation.is_some(),
+            code: code_folder.is_some(),
+        },
+        crate::connectors::tally::usable(&settings),
+    );
+    // Turning control on or off, or connecting Tally, starts the next answer's session
+    // anew.
+    let tools_fingerprint =
+        extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls) ^ (u64::from(books) << 3);
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2578,6 +2589,11 @@ async fn start_attempt(
         );
         extra_tools.splice(0..0, own);
     }
+    if books {
+        let host = crate::connectors::tally::AppTally::new(app.clone());
+        let own = shodh_rag::connectors::tally::tools::tally_tools(host);
+        extra_tools.splice(0..0, own);
+    }
     if controls {
         // First, so the cap on connected tools never leaves them out.
         let own = crate::desktop_control::tools::desktop_tools(
@@ -2618,6 +2634,14 @@ async fn start_attempt(
             ),
         )
         .chain(web_off.as_deref())
+        .chain(if books {
+            Some("create, change or delete anything in Tally, or read a company the user did not allow")
+        } else {
+            code_folder.is_none().then_some(
+                "read the user's accounts in Tally here: that needs TallyPrime connected under \
+                 Connectors → Tally, and a chat in the app on this computer",
+            )
+        })
         .collect();
     let system_prompt = match &code_folder {
         Some(folder) => code_session_prompt(
@@ -4588,6 +4612,7 @@ async fn chat_tools_with(
             reserved_tool_names()
                 .into_iter()
                 .chain(shodh_rag::connectors::github::tools::all_names())
+                .chain(shodh_rag::connectors::tally::tools::ALL_TOOLS)
                 .chain(std::iter::once(SUGGEST_MODE))
                 .chain(std::iter::once(UPDATE_PLAN))
                 .chain(crate::agent_tools::CREATOR_TOOL_NAMES)
@@ -4614,8 +4639,11 @@ async fn chat_tools_with(
             },
         ),
         None => {
-            let names = registry.names();
+            let mut names = registry.names();
             let builtin = names.len();
+            // Added to a chat after these, when Tally is connected: no server or skill may
+            // take their names meanwhile.
+            names.extend(shodh_rag::connectors::tally::tools::ALL_TOOLS);
             (
                 Mode::Research,
                 workspace_folder(app, workspace).await,
@@ -4675,6 +4703,12 @@ pub(crate) async fn chat_extra_tools(
             .await);
     }
     Ok(chat_tools_with(app, &registry, workspace, code.as_ref(), false, local_only).await)
+}
+
+/// Whether a chat gets the Tally tools: one of this app's own window while Tally is
+/// connected. Never a paired phone, a side thread, an automation, or Code or Creator mode.
+fn tally_offered(chat: Chat, usable: bool) -> bool {
+    usable && may_control(chat)
 }
 
 /// The registry and profile of one session: the built-in tools (Research)
@@ -4882,6 +4916,66 @@ mod tests {
         ) -> Vec<shodh_rag::connectors::github::tools::ActivityItem> {
             Vec::new()
         }
+    }
+
+    /// Every kind of chat, and that only the app's own window reads the accounts.
+    #[test]
+    fn only_a_chat_of_this_window_reads_tally() {
+        let window = Chat {
+            origin: Origin::Desktop,
+            side_thread: false,
+            automation: false,
+            code: false,
+        };
+        assert!(tally_offered(window, true));
+        assert!(!tally_offered(window, false), "not connected");
+        for (who, chat) in [
+            (
+                "a phone",
+                Chat {
+                    origin: Origin::Elsewhere,
+                    ..window
+                },
+            ),
+            (
+                "a side thread",
+                Chat {
+                    side_thread: true,
+                    ..window
+                },
+            ),
+            (
+                "an automation",
+                Chat {
+                    automation: true,
+                    ..window
+                },
+            ),
+            (
+                "Code or Creator",
+                Chat {
+                    code: true,
+                    ..window
+                },
+            ),
+        ] {
+            assert!(!tally_offered(chat, true), "{who}");
+        }
+        // Nobody else is given the tools: one place builds them, and what answers in
+        // Slack, on Telegram, on a schedule, to a phone or to another AI app does not.
+        for source in [
+            include_str!("automations.rs"),
+            include_str!("connectors/slack.rs"),
+            include_str!("connectors/telegram.rs"),
+            include_str!("phone_link.rs"),
+            include_str!("library_share.rs"),
+            include_str!("agent_tools/mod.rs"),
+        ] {
+            assert!(!source.contains("tally_tools("));
+        }
+        let own = include_str!("agent_session_commands.rs");
+        let production = own.split("\nmod tests").next().unwrap_or_default();
+        assert_eq!(production.matches("tally_tools(").count(), 1);
     }
 
     /// Every Shodh tool the prompt of a Code session (Ask and Plan modes) or a

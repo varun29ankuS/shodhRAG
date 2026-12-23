@@ -504,6 +504,10 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "tally-setup",
+    "tally-refused",
+    "tally-connected",
+    "tally-tiles",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -574,10 +578,45 @@ pub const BUILT_IN_SCENES: &[&str] = &[
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
 pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
 
+/// The Tally scenes in Connectors, from a sample ([`sample_tally`]): the page at its setup,
+/// when nothing answered, and connected, then the tiles.
+pub const TALLY_SCENES: &[&str] = &[
+    "tally-setup",
+    "tally-refused",
+    "tally-connected",
+    "tally-tiles",
+];
+
+/// What a Tally scene shows, as the page gets it. No Tally is looked for.
+fn sample_tally(view: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    if !TALLY_SCENES.contains(&view) {
+        return None;
+    }
+    let connected = matches!(view, "tally-connected" | "tally-tiles");
+    let companies = json!([
+        { "id": "sample-1", "name": "Example Traders" },
+        { "id": "sample-2", "name": "Example Exports" },
+    ]);
+    Some(json!({
+        "status": {
+            "state": if connected { "connected" } else { "not_connected" },
+            "port": 9000,
+            "companies": if connected { companies } else { json!([]) },
+            "education": false,
+            "connectedAt": connected.then_some("2026-12-01T09:00:00Z"),
+            "problem": null,
+        },
+        "problem": (view == "tally-refused").then(|| json!({ "code": "not_running", "message": "" })),
+    }))
+}
+
 /// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
 /// the chat check holds there too.
 fn without_conversation(view: &str) -> bool {
-    SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
+    SCENES_WITHOUT_CONVERSATION.contains(&view)
+        || ISSUE_SCENES.contains(&view)
+        || TALLY_SCENES.contains(&view)
 }
 /// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
 /// History (`features/launch/LaunchProbeHost.tsx` opens it).
@@ -1213,7 +1252,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in, "tally": sample_tally(view) }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1963,7 +2002,13 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 92, "9 views and 37 scenes, in 2 themes");
+        assert_eq!(count, 100, "9 views and 41 scenes, in 2 themes");
+        // Each Tally scene has its sample, and no other view has one.
+        for scene in TALLY_SCENES {
+            assert!(sample_tally(scene).is_some() && TOUR_SCENES.contains(scene));
+            assert!(without_conversation(scene));
+        }
+        assert!(sample_tally("connectors").is_none());
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));

@@ -1,0 +1,69 @@
+name: Test mail server
+description: >
+  A real mail server (Postfix and Dovecot, docker-mailserver, pinned by digest)
+  on this runner, for the email connector's live tests. Its certificate is
+  signed by an authority made here and added to the runner's own certificate
+  store, so the tests go through the same certificate checks as an installed
+  app and no code has a switch to turn them off. The tests' step sets
+  SHODH_TEST_MAIL_HOST to mail.shodh.test.
+
+runs:
+  using: composite
+  steps:
+    - name: Start the mail server
+      shell: bash
+      env:
+        IMAGE: ghcr.io/docker-mailserver/docker-mailserver@sha256:af51b15dd3fc72153c0e90eb7692bb5e3a463212d87959a80fa7aa89b617d44a # 15.1.0
+        HOST: mail.shodh.test
+        # The one of crates/shodh-mail/tests/live.rs: quotes, a backslash and a
+        # letter outside English, because those are what sign-ins get wrong.
+        PASSWORD: 'test pass "wörd" \1'
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/mail-server"
+        mkdir -p "$dir/tls" "$dir/config"
+        cd "$dir/tls"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=Shodh test authority' \
+          -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' \
+          -keyout ca.key -out ca.crt 2>/dev/null
+        openssl req -newkey rsa:2048 -nodes -subj "/CN=$HOST" -keyout server.key -out server.csr 2>/dev/null
+        printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$HOST" > server.ext
+        openssl x509 -req -days 2 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+          -extfile server.ext -out server.crt 2>/dev/null
+        sudo cp ca.crt /usr/local/share/ca-certificates/shodh-test-mail.crt
+        sudo update-ca-certificates > /dev/null
+        echo "127.0.0.1 $HOST" | sudo tee -a /etc/hosts > /dev/null
+
+        hash="$(openssl passwd -6 "$PASSWORD")"
+        for user in asha ravi meera; do
+          printf '%s@shodh.test|{SHA512-CRYPT}%s\n' "$user" "$hash"
+        done > "$dir/config/postfix-accounts.cf"
+
+        docker run --detach --name shodh-test-mail --hostname "$HOST" \
+          --publish 127.0.0.1:143:143 --publish 127.0.0.1:993:993 \
+          --publish 127.0.0.1:465:465 --publish 127.0.0.1:587:587 \
+          --volume "$dir/config:/tmp/docker-mailserver" --volume "$dir/tls:/tls:ro" \
+          --env SSL_TYPE=manual --env SSL_CERT_PATH=/tls/server.crt --env SSL_KEY_PATH=/tls/server.key \
+          --env ENABLE_AMAVIS=0 --env ENABLE_CLAMAV=0 --env ENABLE_SPAMASSASSIN=0 --env ENABLE_RSPAMD=0 \
+          --env ENABLE_OPENDKIM=0 --env ENABLE_OPENDMARC=0 --env ENABLE_POLICYD_SPF=0 --env ENABLE_FAIL2BAN=0 \
+          "$IMAGE" > /dev/null
+
+        ready() {
+          for port in 993 465; do
+            timeout 5 openssl s_client -connect "$HOST:$port" -servername "$HOST" -verify_return_error \
+              < /dev/null > /dev/null 2>&1 || return 1
+          done
+        }
+        for _ in $(seq 60); do
+          if ready; then break; fi
+          sleep 2
+        done
+        if ! ready; then
+          docker logs --tail 100 shodh-test-mail
+          echo '::error::The test mail server did not start.'
+          exit 1
+        fi
+        # The image rewrites the headers of mail that is handed in ("MIME-Version"
+        # in other letters). The tests compare every byte, so that is turned off.
+        docker exec shodh-test-mail postconf -P 'sender-cleanup/unix/header_checks='
+        docker exec shodh-test-mail postfix reload

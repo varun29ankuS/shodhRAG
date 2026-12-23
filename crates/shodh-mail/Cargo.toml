@@ -1,0 +1,38 @@
+[package]
+name = "shodh-mail"
+version = "0.1.0"
+edition = "2021"
+description = "Reading and sending mail for Shodh: IMAP without a way to change the mailbox, SMTP, safe text from hostile messages, server settings"
+authors = ["Roshera Team"]
+
+[dependencies]
+# TLS is native-tls throughout: SChannel, Security.framework and OpenSSL, the
+# stack reqwest and the Slack socket already use.
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-native-tls"] }
+# 1.x needs Rust 1.98.
+mail-parser = "0.11.1"
+hickory-resolver = "0.26.4"
+native-tls = "0.2"
+tokio-native-tls = "0.3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+futures-util = "0.3"
+# The HTML tree the app's web view crate already uses.
+dom_query = { version = "0.28", default-features = false }
+roxmltree = "0.20"
+reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
+base64 = "0.21"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"

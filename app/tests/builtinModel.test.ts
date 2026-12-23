@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BuiltInRequest, BuiltInStatus, OfferedModel } from '../src/features/builtinModel/builtinCard.ts';
-import { NO_REQUEST, cardView, gigabytes, percent, settled } from '../src/features/builtinModel/builtinCard.ts';
+import { NO_REQUEST, cardView, gigabytes, percent, readingPercent, settled } from '../src/features/builtinModel/builtinCard.ts';
 
 const offered = (id: string, more: Partial<OfferedModel> = {}): OfferedModel => ({
   id, name: id.toUpperCase(), license: 'Apache-2.0', page: 'https://huggingface.co/x', sizeBytes: 3e9, memoryGb: 8, fits: true, onDisk: { kind: 'no' }, ...more,
@@ -19,6 +19,7 @@ const status = (more: Partial<BuiltInStatus> = {}): BuiltInStatus => ({
   own: [],
   download: null,
   run: { kind: 'stopped' },
+  reading: null,
   chosen: null,
   graphicsFailure: null,
   ...more,
@@ -43,23 +44,25 @@ test('every step of getting a model ready is a state of its own', () => {
     cardView(status(), asked),
     cardView(status({ download: { model: 'small', progress } }), asked),
     cardView(status({ download: { model: 'small', progress } }), request({ using: 'small', stopping: true })),
-    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small' } }), asked),
-    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small' } }), request({ using: 'small', stopping: true })),
+    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small', step: 'loading' } }), asked),
+    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small', step: 'comparing' } }), asked),
+    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small', step: 'loading' } }), request({ using: 'small', stopping: true })),
     cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'ready', model: 'small', processor: 'cpu' }, chosen: 'small' })),
     cardView(status({ models: [offered('small', { onDisk: yes })], chosen: 'small' })),
     cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'failed', model: 'small', reason: 'Out of memory' } })),
   ];
   assert.deepEqual(states.map(v => v.main?.state), [
-    { kind: 'starting', stopping: false },
+    { kind: 'starting', step: 'loading', stopping: false },
     { kind: 'downloading', progress, stopping: false },
     { kind: 'downloading', progress, stopping: true },
-    { kind: 'starting', stopping: false },
-    { kind: 'starting', stopping: true },
+    { kind: 'starting', step: 'loading', stopping: false },
+    { kind: 'starting', step: 'comparing', stopping: false },
+    { kind: 'starting', step: 'loading', stopping: true },
     { kind: 'ready', processor: 'cpu' },
     { kind: 'ready', processor: null },
     { kind: 'failed', reason: 'Out of memory' },
   ]);
-  assert.deepEqual(states.map(v => v.busy), [true, true, true, true, true, false, false, false]);
+  assert.deepEqual(states.map(v => v.busy), [true, true, true, true, true, true, false, false, false]);
 });
 
 test('the agent runtime comes with the model, as a step of its own', () => {
@@ -139,4 +142,20 @@ test('sizes and progress', () => {
   assert.equal(percent(null), 0);
   assert.equal(percent({ step: 'checking', bytes: 0, total: 0 }), 0);
   assert.equal(percent({ step: 'downloading', bytes: 2, total: 3 }), 66);
+});
+
+test('a model that reads ahead shows how far it is, with Stop, and a question it reads does not', () => {
+  const ready = { models: [offered('small', { onDisk: yes })], run: { kind: 'ready', model: 'small', processor: 'cpu' } as const, chosen: 'small' };
+  const ahead = cardView(status({ ...ready, reading: { progress: 0.42, ahead: true } }));
+  assert.deepEqual(ahead.main?.state, { kind: 'reading', progress: 0.42, stopping: false });
+  assert.equal(ahead.busy, false, 'it answers already');
+  assert.equal(cardView(status({ ...ready, reading: { progress: 0.42, ahead: false } })).main?.state.kind, 'ready');
+});
+
+test('a chat shows the reading of its own model only', () => {
+  const reading = { progress: 0.426, ahead: false };
+  assert.equal(readingPercent(reading, 'shodh-builtin/qwen3.5-2b'), 42);
+  assert.equal(readingPercent(reading, null), 42, 'its model is known once it runs');
+  assert.equal(readingPercent(reading, 'openrouter/x'), null);
+  assert.equal(readingPercent(null, 'shodh-builtin/qwen3.5-2b'), null);
 });

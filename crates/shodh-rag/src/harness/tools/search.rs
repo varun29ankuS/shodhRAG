@@ -11,8 +11,8 @@ use tokio::sync::RwLock;
 
 use super::sources::{resolve_sources, SourceResolution, SOURCES_ACCEPTED};
 use super::{
-    is_unset_marker, req_str, CitedPassage, HostTool, RunScope, ScopedSnippet, ToolContext,
-    ToolError, ToolOutput, UNTRUSTED_NOTICE,
+    is_unset_marker, req_str, CitedPassage, HostTool, RunScope, ScopedSnippet, ShortTool,
+    ToolContext, ToolError, ToolOutput, UNTRUSTED_NOTICE,
 };
 use crate::embeddings::{SearchModelsMissing, SEARCH_MODELS_MISSING_CODE};
 use crate::harness::events::RiskTier;
@@ -163,9 +163,10 @@ struct Passage {
 /// what to say, so the answer is a clear message, never an empty reply or an
 /// answer from memory that reads as if it came from the user's files.
 pub const SEARCH_NOT_READY: &str = "Search is not ready yet: Shodh is still setting up the search \
-     models on this computer (a one-time download). Tell the user that their files can be \
-     searched once setup finishes, which Ask shows with its progress, and do not answer from \
-     memory as if you had searched their files.";
+     models on this computer (a one-time download). No other tool can search the user's files \
+     either, so call none. Answer now: tell the user that their files can be searched once \
+     setup finishes, which Ask shows with its progress, and do not answer from memory as if you \
+     had searched their files.";
 
 /// A failed search as the model reads it.
 fn search_failure(error: anyhow::Error) -> ToolError {
@@ -949,6 +950,12 @@ impl HostTool for SearchDocumentsTool {
          ids from list_sources, a folder or file as list_sources names it, a folder or file \
          name, \"notes\" or \"calendar\". Use specific queries; search again with different \
          wording if the first results miss."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Search the user's indexed documents. Returns numbered passages to cite. Use specific words; search again with others if the first results miss. sources limits it to names from list_sources.",
+            arguments: &[],
+        })
     }
     fn schema(&self) -> Value {
         search_schema()

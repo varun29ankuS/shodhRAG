@@ -25,7 +25,8 @@ use shodh_rag::harness::events::NavigationTarget;
 use shodh_rag::harness::profile::app_tools;
 use shodh_rag::harness::tools::navigate::{emit_shown, SHOWN_TO_USER};
 use shodh_rag::harness::tools::{
-    ApprovalPreview, HostTool, RegistryError, ToolContext, ToolError, ToolOutput, ToolRegistry,
+    ApprovalPreview, HostTool, RegistryError, ShortTool, ToolContext, ToolError, ToolOutput,
+    ToolRegistry,
 };
 use shodh_rag::harness::RiskTier;
 use shodh_rag::workspaces::Workspace;
@@ -689,6 +690,12 @@ impl HostTool for CreateTaskTool {
          (the user, the default), shodh (you; this only sets the field) or a person's name \
          (kept as a label; nobody is told). labels are label names."
     }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Create a task. due is a date YYYY-MM-DD; reminder is a local time YYYY-MM-DDTHH:MM; repeat needs a due date.",
+            arguments: &["title", "due", "priority", "notes", "reminder", "repeat"],
+        })
+    }
     fn schema(&self) -> Value {
         json!({
             "type": "object",
@@ -1053,6 +1060,12 @@ impl HostTool for ListTasksTool {
          your own changes. A repeating task shows its repeat, its next due date and any \
          question waiting for the user."
     }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "List the user's tasks with ids, due dates and status; without filters, all of them. Dates are YYYY-MM-DD.",
+            arguments: &["status", "due_from", "due_to", "text", "view"],
+        })
+    }
     fn schema(&self) -> Value {
         json!({
             "type": "object",
@@ -1214,6 +1227,12 @@ impl HostTool for ListEventsTool {
          times. Call it for every question about the user's events or schedule: the events are \
          not in the indexed documents. Filter by an inclusive date range (YYYY-MM-DD; events \
          overlapping it are included) and text in the title or notes."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "List the user's calendar events with ids and times. from and to are dates YYYY-MM-DD.",
+            arguments: &["from", "to", "text"],
+        })
     }
     fn schema(&self) -> Value {
         json!({
@@ -1499,6 +1518,12 @@ impl HostTool for UpdateTaskTool {
          latest copy is open, list_tasks shows the question: repeat_next make makes the next copy \
          now, skip makes none this time (to mark the open copy done, call complete_task). Only the \
          fields you pass change."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Change a task (task_id from list_tasks). Only the fields you pass change; null clears due or reminder.",
+            arguments: &["task_id", "title", "notes", "due", "priority", "status", "reminder"],
+        })
     }
     fn schema(&self) -> Value {
         json!({

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use super::sources::find_folder_source;
-use super::{opt_str, req_str, HostTool, ToolContext, ToolError, ToolOutput};
+use super::{opt_str, req_str, HostTool, ShortTool, ToolContext, ToolError, ToolOutput};
 use crate::audit::AuditEventType;
 use crate::audit::AuditLog;
 use crate::harness::events::{AgentEvent, NavigationTarget, RiskTier, MAX_NAVIGATION_LABEL_CHARS};
@@ -137,6 +137,13 @@ impl HostTool for OpenViewTool {
          settings (show_setting opens a section). Optionally focus an item by id, e.g. the id \
          of a task you just created."
     }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description:
+                "Switch the app to a view for the user, optionally at one item (focus: its id).",
+            arguments: &[],
+        })
+    }
     fn schema(&self) -> Value {
         json!({
             "type": "object",
@@ -195,6 +202,12 @@ impl HostTool for ShowDocumentTool {
          passage highlighted. Name the document by the number of one of its passages from \
          search_documents (`number`; its page is used unless you give one), or by its file \
          name (`path`). This only shows the document; use open_document to read it yourself."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Open a document in the app for the user, by the `number` of one of its passages or by `path` (its file name).",
+            arguments: &["number", "path", "page"],
+        })
     }
     fn schema(&self) -> Value {
         json!({

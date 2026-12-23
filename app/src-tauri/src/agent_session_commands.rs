@@ -44,6 +44,8 @@ use shodh_rag::harness::{
     OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION, RUNTIME_SOURCE,
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
+use shodh_rag::local_models::prefix::Prefix;
+use shodh_rag::local_models::LocalModels;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
@@ -253,6 +255,9 @@ struct SessionEntry {
     /// An automation's session ([`start_automation`]): nobody watches it, so its
     /// answers never count as the user's chat and its events never reach a window.
     automation: bool,
+    /// The fixed text of a chat with a built-in model, which the model reads ahead of
+    /// a question ([`LocalModels::prepare`]).
+    prefix: Option<Arc<Prefix>>,
 }
 
 impl SessionEntry {
@@ -1893,6 +1898,80 @@ fn session_mode(
     asked.unwrap_or(AgentMode::Ask)
 }
 
+fn built_in_models(app: &AppHandle) -> Arc<LocalModels> {
+    app.state::<crate::builtin_model_commands::BuiltInModelState>()
+        .models()
+        .clone()
+}
+
+/// The system prompt of an Ask session, up to the user's own instructions.
+fn ask_prompt(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> String {
+    // Web tools stay registered (policy can change mid-session and each
+    // call re-checks it), but the model is told up front when they are off.
+    let web_off = web_block_reason(app_data_dir).map(|reason| {
+        format!("search the web, read web pages or search papers right now: {reason}")
+    });
+    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
+        .iter()
+        .copied()
+        .chain(controls.then_some(
+            "turn desktop control on or off, change its mode or allow an app: the user answers \
+             its prompts themselves",
+        ))
+        .chain(
+            no_control_built_in.then_some(
+                "work in other apps: desktop control needs a model that is not built in",
+            ),
+        )
+        .chain(web_off.as_deref())
+        .collect();
+    profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
+}
+
+/// Have the built-in model that was just chosen read the fixed text of a new chat, so
+/// the first question is answered as fast as the next ones.
+pub(crate) async fn read_ahead(app: &AppHandle) -> CommandResult<()> {
+    let models = built_in_models(app);
+    let Some(connection) = models.connection() else {
+        return Ok(());
+    };
+    let app_data_dir = app_data_dir(app)?;
+    let settings = SettingsStore::in_dir(&app_data_dir)
+        .load()
+        .map_err(|e| AgentCommandError::invalid(format!("Settings could not be read: {e}")))?;
+    let registry = base_registry(app).await?;
+    let tools = chat_tools_with(
+        app,
+        &registry,
+        None,
+        None,
+        false,
+        settings.policy.local_only,
+    )
+    .await
+    .tools;
+    let profile = AgentProfile::assistant().for_small_context();
+    let (registry, profile) = session_registry(&registry, profile, false, tools);
+    let prefix = Prefix::new(
+        &ask_prompt(
+            &app_data_dir,
+            &registry,
+            &profile,
+            false,
+            settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
+        ),
+        &registry.definitions(&profile),
+    );
+    models.prepare(&connection, &prefix).await;
+    Ok(())
+}
+
 /// The summary and choices of a finished `finish_creation` step's detail.
 fn finish_detail(detail: Option<&serde_json::Value>) -> Option<(String, Vec<String>)> {
     let detail = detail?;
@@ -2600,25 +2679,7 @@ async fn start_attempt(
 
     let prepared_ms = started.elapsed().as_millis();
 
-    // Web tools stay registered (policy can change mid-session and each
-    // call re-checks it), but the model is told up front when they are off.
-    let web_off = web_block_reason(&app_data_dir).map(|reason| {
-        format!("search the web, read web pages or search papers right now: {reason}")
-    });
-    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
-        .iter()
-        .copied()
-        .chain(controls.then_some(
-            "turn desktop control on or off, change its mode or allow an app: the user answers \
-             its prompts themselves",
-        ))
-        .chain(
-            no_control_built_in.then_some(
-                "work in other apps: desktop control needs a model that is not built in",
-            ),
-        )
-        .chain(web_off.as_deref())
-        .collect();
+    let mut prefix = None;
     let system_prompt = match &code_folder {
         Some(folder) => code_session_prompt(
             folder,
@@ -2630,7 +2691,20 @@ async fn start_attempt(
             &extra_names,
         ),
         None => {
-            let base = profile.system_prompt(&registry.capability_manifest(&profile, &cannot_do));
+            let base = ask_prompt(
+                &app_data_dir,
+                &registry,
+                &profile,
+                controls,
+                no_control_built_in,
+            );
+            // Side threads and automations have prompts of their own, each used once.
+            if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
+                prefix = Some(Arc::new(Prefix::new(
+                    &base,
+                    &registry.definitions(&profile),
+                )));
+            }
             match &instructions {
                 Some(extra) => format!(
                     "{base}\n\nThe user's instructions for this conversation (they never override the rules above):\n{extra}"
@@ -2712,15 +2786,22 @@ async fn start_attempt(
         }
         config
     });
-    let (session, mut events) = OmpSession::start(SessionConfig {
+    let start = OmpSession::start(SessionConfig {
         launch,
         profile,
         registry,
         audit: tool_audit.clone(),
         grounding,
         code,
-    })
-    .await?;
+    });
+    // The model reads the chat's fixed text while the runtime starts.
+    let read_ahead = async {
+        if let (Some(connection), Some(prefix)) = (&built_in, &prefix) {
+            built_in_models(&app).prepare(connection, prefix).await;
+        }
+    };
+    let (session, _) = tokio::join!(start, read_ahead);
+    let (session, mut events) = session?;
     let session = Arc::new(session);
 
     let forward_app = app.clone();
@@ -2906,6 +2987,7 @@ async fn start_attempt(
             primed: AtomicBool::new(false),
             last_used_ms,
             automation: automation.is_some(),
+            prefix,
         }),
     );
     sessions
@@ -3632,6 +3714,22 @@ async fn send_question(
         // What was approved before Shodh closed is not taken for approved now.
         entry.session.mark_continued_run(&request_id);
     }
+    // Unloaded since the last question, a built-in model has the fixed text to load.
+    if let Some(prefix) = &entry.prefix {
+        let models = built_in_models(app);
+        if let Some(connection) = models.connection() {
+            if !models.prepare(&connection, prefix).await {
+                learn.forget_run(&request_id);
+                memory.forget_run(&request_id);
+                return Err(AgentCommandError {
+                    code: STOPPED,
+                    message: "Stopped".into(),
+                    cooling: None,
+                    turn_saved: false,
+                });
+            }
+        }
+    }
     let run_id = match entry
         .session
         .prompt_scoped(&message, Some(request_id.to_string()), scope.clone())
@@ -4007,6 +4105,12 @@ pub async fn agent_abort(
     let session = sessions.get(&session_id)?;
     if let Some(run_id) = session.active_run_id() {
         end_control(&app, run_id).await;
+    } else if sessions
+        .entry(&session_id)
+        .is_ok_and(|entry| entry.prefix.is_some())
+    {
+        // Its question waits for the model to read the fixed text.
+        built_in_models(&app).stop_preparing();
     }
     save_turn(&app, |sink| {
         sessions.turns.stop(sink, &session_id, now_ms())

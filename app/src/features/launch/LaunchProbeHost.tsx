@@ -126,7 +126,7 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
  * Settings → Model's built-in model scenes (`launch_probe::BUILT_IN_SCENES`): the card at each
  * step, from the sample status the probe sends.
  */
-const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed']);
+const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed']);
 
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);

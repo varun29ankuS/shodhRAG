@@ -20,6 +20,8 @@ import type { CiteInstead } from './GroundingFlags';
 import { ProviderErrorCard } from '../modelPicker/ProviderErrorCard';
 import type { ProviderErrorActions } from '../modelPicker/ProviderErrorCard';
 import { answeredByLine } from '../modelPicker/fallbackChain';
+import { useBuiltInReading } from '../builtinModel/builtinApi';
+import { readingPercent } from '../builtinModel/builtinCard';
 
 /** Why a fallback model answered, as the note under the answer says it. */
 
@@ -152,6 +154,10 @@ export function Transcript({
   else if (transcript.status === 'running' && !step && (!lastBlock || lastBlock.kind !== 'text')) {
     activity = transcript.thinking.trim() ? 'Thinking…' : transcript.blocks.length === 0 ? 'Reading your question…' : 'Working…';
   }
+
+  // A built-in model on a processor reads for seconds: how far it is.
+  const read = readingPercent(useBuiltInReading(live), transcript.model);
+  if (activity && !transcript.checking && read !== null) activity = `Reading ${read}%`;
 
   return (
     <div className={cn('flex flex-col min-w-0', compact ? 'gap-2.5' : 'gap-3.5')}>

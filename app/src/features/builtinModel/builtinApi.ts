@@ -3,17 +3,18 @@
  * screen reads (Settings → Models, first run). The state outlives the card, so a download
  * that fails while another view is open still says so when the card is back.
  */
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { RUNTIME_PROGRESS_EVENT, agentApi } from '../agent/agentApi';
 import type { RuntimeProgress } from '../agent/agentApi';
 import { announceModelChange } from '../modelPicker/modelApi';
-import type { BuiltInRequest, BuiltInStatus, DownloadProgress } from './builtinCard';
+import type { BuiltInRequest, BuiltInStatus, DownloadProgress, Reading } from './builtinCard';
 import { NO_REQUEST, settled } from './builtinCard';
 
 const CHANGED_EVENT = 'builtin-model-changed';
 const PROGRESS_EVENT = 'builtin-model-progress';
+const READING_EVENT = 'builtin-model-reading';
 
 export interface BuiltInState {
   status: BuiltInStatus | null;
@@ -135,6 +136,25 @@ export function showSampleStatus(status: BuiltInStatus | null) {
   listeners.forEach(tell => tell());
 }
 
+/** How far a built-in model is with the prompt it reads, while `active`. */
+export function useBuiltInReading(active: boolean): Reading | null {
+  const [reading, setReading] = useState<Reading | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    listen<Reading | null>(READING_EVENT, event => setReading(event.payload))
+      .then(unlisten => (disposed ? unlisten() : void (stop = unlisten)))
+      .catch(error => console.error('Built-in model reading listener failed:', error));
+    return () => {
+      disposed = true;
+      stop?.();
+      setReading(null);
+    };
+  }, [active]);
+  return reading;
+}
+
 /** The built-in models' state, kept current while a card is on screen. */
 export function useBuiltInModels(): BuiltInState {
   const current = useSyncExternalStore(subscribe, () => sample ?? state);
@@ -147,6 +167,9 @@ export function useBuiltInModels(): BuiltInState {
       listen<DownloadProgress>(PROGRESS_EVENT, event => {
         const { status } = state;
         if (status?.download) set({ status: { ...status, download: { ...status.download, progress: event.payload } } });
+      }).then(keep),
+      listen<Reading | null>(READING_EVENT, event => {
+        if (state.status) set({ status: { ...state.status, reading: event.payload } });
       }).then(keep),
       listen<RuntimeProgress>(RUNTIME_PROGRESS_EVENT, event => {
         const { downloaded, total } = event.payload;

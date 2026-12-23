@@ -29,6 +29,13 @@ pub const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The longest a graphics card may take, before the processor gets its turn.
 pub const GRAPHICS_LOAD_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+/// The longest the engine may take to list the graphics devices.
+const LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tokens read in one go. Between two of them the server says how far it is, and
+/// larger ones read no faster.
+const BATCH_TOKENS: &str = "512";
+/// The same on a processor, where each takes a few seconds.
+const PROCESSOR_BATCH_TOKENS: &str = "256";
 /// How soon a start that is stopped ends.
 const STOP_CHECK: Duration = Duration::from_millis(100);
 /// The last lines kept of a starting server's log, for the reason it failed.
@@ -38,7 +45,7 @@ const KEY_VAR: &str = "LLAMA_API_KEY";
 const GRAPHICS_VAR: &str = "GGML_BACKEND_PATH";
 
 /// Where the model runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Processor {
     Graphics,
@@ -80,11 +87,25 @@ pub struct Launch<'a> {
     /// The graphics devices to use, by llama.cpp's names; every one when `None`.
     pub devices: Option<&'a str>,
     pub idle_unload: Duration,
+    /// Where the texts the model has read are kept ([`super::prefix`]).
+    pub read_folder: Option<&'a Path>,
     /// How long the model may take to load.
     pub load_timeout: Duration,
     /// Cancelled when the person stops the start.
     pub stop: &'a CancellationToken,
     pub guard: &'a GuardCommand,
+    /// Hears every line of the server's log, for as long as it runs.
+    pub watch: Watch,
+}
+
+/// Hears the lines of a server's log. No line holds a prompt or an answer.
+#[derive(Clone)]
+pub struct Watch(pub std::sync::Arc<dyn Fn(&str) + Send + Sync>);
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Watch")
+    }
 }
 
 impl Launch<'_> {
@@ -116,10 +137,25 @@ impl Launch<'_> {
             add(&["--min-p", &s.min_p.to_string()]);
             add(&["--presence-penalty", &s.presence_penalty.to_string()]);
         }
+        let batch = match self.processor {
+            Processor::Graphics => BATCH_TOKENS,
+            Processor::Cpu => PROCESSOR_BATCH_TOKENS,
+        };
+        add(&["--batch-size", batch, "--ubatch-size", batch]);
         match (self.processor, self.devices) {
-            (Processor::Cpu, _) => add(&["--device", "none"]),
+            (Processor::Cpu, _) => {
+                add(&["--device", "none"]);
+                // Reading gains from every thread of a core, unlike writing, which keeps
+                // llama.cpp's own choice (one a core).
+                if let Ok(threads) = std::thread::available_parallelism() {
+                    add(&["--threads-batch", &threads.to_string()]);
+                }
+            }
             (Processor::Graphics, Some(devices)) => add(&["--device", devices]),
             (Processor::Graphics, None) => {}
+        }
+        if let Some(folder) = self.read_folder {
+            args.extend(["--slot-save-path".into(), folder.into()]);
         }
         args
     }
@@ -138,13 +174,41 @@ impl Launch<'_> {
     fn env(&self, key: &Secret) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = process::system_env();
         env.push((KEY_VAR.into(), key.expose().into()));
-        if let (Processor::Graphics, Some(library)) =
-            (self.processor, &self.engine.graphics_library)
-        {
-            env.push((GRAPHICS_VAR.into(), library.into()));
+        if self.processor == Processor::Graphics {
+            env.extend(graphics_env(self.engine));
         }
         env
     }
+}
+
+/// What makes the engine load its graphics library.
+fn graphics_env(engine: &Engine) -> Option<(OsString, OsString)> {
+    let library = engine.graphics_library.as_ref()?;
+    Some((GRAPHICS_VAR.into(), library.into()))
+}
+
+/// What the engine lists as devices. Blocking.
+pub fn list_devices(engine: &Engine, guard: &GuardCommand) -> Result<Vec<String>, StartError> {
+    let mut env = process::system_env();
+    env.extend(graphics_env(engine));
+    let (process, lines) = ManagedProcess::start(&Program {
+        path: &engine.server,
+        args: vec!["--list-devices".into()],
+        env,
+        guard,
+    })
+    .map_err(StartError::Spawn)?;
+    let deadline = Instant::now() + LIST_TIMEOUT;
+    let mut listed = Vec::new();
+    loop {
+        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(line) => listed.push(line),
+            Err(RecvTimeoutError::Timeout) => return Err(StartError::TimedOut),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    process.end(STOP_TIMEOUT);
+    Ok(listed)
 }
 
 /// A running server. Dropping it ends the server.
@@ -256,6 +320,11 @@ impl Server {
             processor: launch.processor,
         };
         let (port, on_graphics) = server.wait_until_listening(&log, launch)?;
+        let watch = launch.watch.clone();
+        std::thread::Builder::new()
+            .name("shodh-model-watch".to_string())
+            .spawn(move || log.iter().for_each(|line| (watch.0)(&line)))
+            .map_err(|e| StartError::Spawn(e.to_string()))?;
         server.port = port;
         if !on_graphics {
             server.processor = Processor::Cpu;
@@ -282,6 +351,7 @@ impl Server {
             let left = deadline.saturating_duration_since(Instant::now());
             match lines.recv_timeout(left.min(STOP_CHECK)) {
                 Ok(line) => {
+                    (launch.watch.0)(&line);
                     if let Some(port) = log.read(line) {
                         return Ok((port, log.on_graphics));
                     }
@@ -334,9 +404,11 @@ mod tests {
             processor: Processor::Graphics,
             devices: None,
             idle_unload: IDLE_UNLOAD,
+            read_folder: None,
             load_timeout: LOAD_TIMEOUT,
             stop: &STOP,
             guard,
+            watch: Watch(std::sync::Arc::new(|_| {})),
         }
     }
 

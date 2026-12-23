@@ -1451,6 +1451,23 @@ impl Inner {
         } else {
             self.calls_in_run.fetch_add(1, Ordering::SeqCst) + 1
         };
+        // One call past the budget is refused, and the model told to answer. A small model
+        // may go on calling tools for as long as it is let: the next call ends the answer.
+        if self.profile.small_context
+            && call_index > self.profile.max_tool_calls + 1
+            && lock(&self.state).end_because(&format!(
+                "No answer after {} steps. Try a narrower question or a larger model.",
+                self.profile.max_tool_calls
+            ))
+        {
+            tracing::warn!(target: "shodh::harness", run_id = %run_id, "the model kept calling tools past its budget; ending the answer");
+            let abort = OutboundFrame::Abort {
+                id: self.next_id("c"),
+            };
+            if self.send(abort).is_err() {
+                tracing::debug!(target: "shodh::harness", "omp writer closed before the answer was ended");
+            }
+        }
         // A Code session's commands are its own, not the registry's.
         if call.tool_name == RUN_COMMAND {
             if let Some(code) = &self.code {
@@ -6011,6 +6028,83 @@ mod tests {
             Answer::Deny,
         )
         .await;
+    }
+
+    /// A small model that won't stop calling tools: one refusal tells it to answer, the
+    /// next call ends the run, with the reason instead of "Interrupted".
+    #[tokio::test]
+    async fn a_small_model_that_keeps_calling_tools_is_ended() {
+        let call = |n: u32| {
+            format!(
+                r#"{{"type":"host_tool_call","id":"h{n}","toolCallId":"t{n}","toolName":"list_tasks","arguments":{{}}}}"#
+            )
+        };
+        for (small, answers) in [(true, false), (true, true), (false, false)] {
+            let (mut inner, mut events, mut out) = offline_session(None, None);
+            if small {
+                let session = Arc::get_mut(&mut inner).unwrap();
+                session.profile = AgentProfile::assistant().for_small_context();
+            }
+            let max = inner.profile.max_tool_calls;
+            inner
+                .start_run("What is due?", Some("run-1".into()), RunScope::default())
+                .unwrap();
+            let (prompt_id, _) = sent_prompt(&mut out);
+            inner.calls_in_run.store(max, Ordering::SeqCst);
+
+            feed(&inner, &call(1));
+            assert!(
+                matches!(next_frame(&mut out).await, OutboundFrame::HostToolResult { id, is_error: true, .. } if id == "h1")
+            );
+            // Ended once, however many calls come.
+            let mut aborts = 0;
+            for n in [2, 3] {
+                feed(&inner, &call(n));
+                loop {
+                    match next_frame(&mut out).await {
+                        OutboundFrame::Abort { .. } => aborts += 1,
+                        OutboundFrame::HostToolResult { id, .. } => {
+                            assert_eq!(id, format!("h{n}"));
+                            break;
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    }
+                }
+            }
+            assert_eq!(aborts, usize::from(small));
+
+            let status = if answers { "completed" } else { "aborted" };
+            feed(
+                &inner,
+                &format!(
+                    r#"{{"type":"prompt_result","id":"{prompt_id}","agentInvoked":true,"status":"{status}","sessionSettled":true}}"#
+                ),
+            );
+            let seen =
+                events_until(&mut events, |e| matches!(e, AgentEvent::RunFinished { .. })).await;
+            let Some(AgentEvent::RunFinished {
+                status,
+                error,
+                provider_error,
+                ..
+            }) = seen.last()
+            else {
+                panic!("the run did not finish");
+            };
+            assert!(provider_error.is_none());
+            match (small, answers) {
+                (true, false) => {
+                    assert_eq!(*status, RunStatus::Error);
+                    assert!(error
+                        .as_deref()
+                        .unwrap()
+                        .contains("No answer after 8 steps"));
+                }
+                // An answer that came first is kept.
+                (_, true) => assert_eq!((*status, error), (RunStatus::Completed, &None)),
+                (false, false) => assert_eq!((*status, error), (RunStatus::Aborted, &None)),
+            }
+        }
     }
 
     #[tokio::test]

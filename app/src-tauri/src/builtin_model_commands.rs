@@ -31,6 +31,10 @@ pub const CHANGED_EVENT: &str = "builtin-model-changed";
 /// Progress of the running download ([`DownloadProgress`]).
 pub const PROGRESS_EVENT: &str = "builtin-model-progress";
 
+/// How far the running model is with the prompt it reads
+/// ([`local_models::Reading`]); `null` once it has.
+pub const READING_EVENT: &str = "builtin-model-reading";
+
 const GIB: u64 = 1024 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -49,6 +53,12 @@ impl BuiltInModelState {
         models.on_change(move || {
             if let Err(e) = changed.emit(CHANGED_EVENT, ()) {
                 tracing::debug!(error = %e, "emitting the built-in models' change failed");
+            }
+        });
+        let reading = app.clone();
+        models.on_reading(move |progress| {
+            if let Err(e) = reading.emit(READING_EVENT, progress) {
+                tracing::debug!(error = %e, "emitting the built-in model's reading failed");
             }
         });
         let sessions = app.clone();
@@ -124,6 +134,8 @@ pub struct BuiltInStatus {
     pub own: Vec<OwnModelView>,
     pub download: Option<DownloadView>,
     pub run: RunState,
+    /// How far the model is with the prompt it reads now.
+    pub reading: Option<local_models::Reading>,
     /// The built-in model that answers now, when one is chosen.
     pub chosen: Option<String>,
     /// Why the graphics card is not used, when an attempt on it failed.
@@ -180,6 +192,7 @@ fn read_status(
             .downloading()
             .map(|model| DownloadView { model, progress }),
         run: models.state(),
+        reading: models.reading(),
         chosen,
         graphics_failure: models.graphics_failure(),
     }
@@ -321,6 +334,11 @@ pub async fn builtin_model_use(
     .await
     .map_err(|e| e.message)?;
     drop(connection);
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::agent_session_commands::read_ahead(&app).await {
+            tracing::warn!(error = %e.message, "the chosen model did not read ahead");
+        }
+    });
     Ok(status(&state, &llm).await?)
 }
 
@@ -335,6 +353,7 @@ pub async fn builtin_model_stop(
     sessions.stop_runtime_install();
     state.models.cancel_download();
     state.models.cancel_start();
+    state.models.stop_preparing();
     status(&state, &llm).await
 }
 
@@ -378,6 +397,7 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
     let mut download = None;
     let mut run = RunState::Stopped;
     let mut chosen = None;
+    let mut reading = None;
     match scene {
         "built-in-model" => on_disk = OnDisk::No,
         "built-in-model-downloading" => {
@@ -391,7 +411,23 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
                 }),
             });
         }
-        "built-in-model-starting" => run = RunState::Starting { model: id },
+        "built-in-model-starting" => {
+            run = RunState::Starting {
+                model: id,
+                step: local_models::StartStep::Loading,
+            };
+        }
+        "built-in-model-preparing" => {
+            chosen = Some(id.clone());
+            run = RunState::Ready {
+                model: id,
+                processor: local_models::server::Processor::Cpu,
+            };
+            reading = Some(local_models::Reading {
+                progress: 0.4,
+                ahead: true,
+            });
+        }
         "built-in-model-ready" => {
             chosen = Some(id.clone());
             run = RunState::Ready {
@@ -432,6 +468,7 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
         own: Vec::new(),
         download,
         run,
+        reading,
         chosen,
         graphics_failure: None,
     })
@@ -478,6 +515,23 @@ mod tests {
         assert_eq!(status["run"], json!({ "kind": "stopped" }));
         assert_eq!(status["download"], serde_json::Value::Null);
         assert_eq!(status["own"], json!([]));
+        assert_eq!(status["reading"], serde_json::Value::Null);
+        assert_eq!(
+            serde_json::to_value(local_models::Reading {
+                progress: 0.5,
+                ahead: true
+            })
+            .unwrap(),
+            json!({ "progress": 0.5, "ahead": true })
+        );
+        assert_eq!(
+            serde_json::to_value(RunState::Starting {
+                model: "a".into(),
+                step: local_models::StartStep::Comparing
+            })
+            .unwrap(),
+            json!({ "kind": "starting", "model": "a", "step": "comparing" })
+        );
         assert_eq!(status["engineInstalled"], json!(false));
         let first = &status["models"][0];
         assert_eq!(first["onDisk"], json!({ "kind": "no" }));

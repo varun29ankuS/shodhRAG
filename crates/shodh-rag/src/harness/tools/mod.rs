@@ -46,7 +46,7 @@ use crate::audit::{
 /// What the capability section says to a model that is given only some of Shodh's tools
 /// ([`AgentProfile::for_small_context`]).
 const OTHER_TOOLS_NOTE: &str = "Shodh's other tools (projects, snippets, workspaces, figures, \
-     exports, GitHub, automations, settings) are not given to this model. When asked for one of \
+     the paper graph, exports, GitHub, automations, settings) are not given to this model. When asked for one of \
      them, say so, and that the user can do it in the app or pick another model for it.\n";
 
 /// What every system prompt adds after the mode's note: the mode is the
@@ -619,7 +619,7 @@ pub enum ToolError {
     UnknownTool(String),
     #[error("Tool {tool} is not allowed for the {profile} profile")]
     NotAllowed { tool: String, profile: String },
-    #[error("Tool call budget exhausted: at most {max} tool calls per answer")]
+    #[error("Tool call budget exhausted: at most {max} tool calls per answer. Answer the user now, from what you have")]
     BudgetExhausted { max: u32 },
     #[error("Invalid arguments for {tool}: {reasons}")]
     InvalidArguments { tool: String, reasons: String },
@@ -657,6 +657,14 @@ pub enum RegistryError {
     InvalidSchema { tool: String, reason: String },
 }
 
+/// A tool in few words, for a model that reads slowly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortTool {
+    pub description: &'static str,
+    /// The arguments it is told of; every one when empty. The others still work.
+    pub arguments: &'static [&'static str],
+}
+
 /// A capability exposed to the agent. Implemented in Rust, executed in-process.
 // async-trait adds `#[must_use]` to the boxed futures it generates, which clippy's
 // `double_must_use` flags on code we don't write; the lint does not apply here.
@@ -671,6 +679,11 @@ pub trait HostTool: Send + Sync {
     fn label_template(&self) -> &str;
     /// Description for the model.
     fn description(&self) -> &str;
+    /// What a model with a small context is told instead
+    /// ([`AgentProfile::for_small_context`]). `None`: the same.
+    fn short(&self) -> Option<ShortTool> {
+        None
+    }
     /// JSON schema of the arguments.
     fn schema(&self) -> Value;
     fn tier(&self) -> RiskTier;
@@ -1439,12 +1452,21 @@ impl ToolRegistry {
         self.tools
             .iter()
             .filter(|r| self.offered(r, profile))
-            .map(|r| HostToolDefinition {
-                name: r.tool.name().to_string(),
-                label: r.tool.label().to_string(),
-                description: r.tool.description().to_string(),
-                parameters: nullable_optionals(r.tool.schema()),
-                load_mode: r.tool.load_mode(),
+            .map(|r| {
+                let short = profile.small_context.then(|| r.tool.short()).flatten();
+                HostToolDefinition {
+                    name: r.tool.name().to_string(),
+                    label: r.tool.label().to_string(),
+                    description: short
+                        .map_or(r.tool.description(), |s| s.description)
+                        .to_string(),
+                    parameters: if profile.small_context {
+                        short_schema(r.tool.schema(), short.map_or(&[][..], |s| s.arguments))
+                    } else {
+                        nullable_optionals(r.tool.schema())
+                    },
+                    load_mode: r.tool.load_mode(),
+                }
             })
             .collect()
     }
@@ -1458,6 +1480,9 @@ impl ToolRegistry {
             "Your tools (exactly these; you have no other way to act on the user's computer, \
              files or the internet):\n",
         );
+        // For a small context: the names by what they may do, each description being
+        // with the tool itself.
+        let mut names: Vec<(&str, Vec<&str>)> = Vec::new();
         for r in self.tools.iter().filter(|r| self.offered(r, profile)) {
             let tier = match (r.tool.tier(), Self::gate(r.tool.as_ref(), profile)) {
                 (RiskTier::Read, _) => "read",
@@ -1466,8 +1491,10 @@ impl ToolRegistry {
                 (RiskTier::Destructive, _) => "destructive, always asks the user first",
             };
             if profile.small_context {
-                // Its description comes with the tool itself.
-                out.push_str(&format!("- {} ({tier})\n", r.tool.name()));
+                match names.iter_mut().find(|(t, _)| *t == tier) {
+                    Some((_, tools)) => tools.push(r.tool.name()),
+                    None => names.push((tier, vec![r.tool.name()])),
+                }
                 continue;
             }
             out.push_str(&format!(
@@ -1477,6 +1504,9 @@ impl ToolRegistry {
             ));
         }
         if profile.small_context {
+            for (tier, tools) in names {
+                out.push_str(&format!("- {tier}: {}\n", tools.join(", ")));
+            }
             out.push_str(OTHER_TOOLS_NOTE);
         }
         out.push_str(
@@ -1844,6 +1874,49 @@ fn strip_intent(args: Value) -> Value {
 /// empty string is how some models leave an optional string out, and the
 /// host reads it as not given ([`unset_markers_as_null`]) before checking the
 /// tool's own schema, which keeps the limit.
+/// `schema` with only `arguments` (all when empty) and without what a model does
+/// without: the limits and their explanations. A call is still checked against the whole
+/// schema.
+fn short_schema(mut schema: Value, arguments: &[&str]) -> Value {
+    fn strip(schema: &mut Value) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        for limit in [
+            "description",
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+            "minProperties",
+            "maxProperties",
+            "additionalProperties",
+        ] {
+            object.remove(limit);
+        }
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.values_mut().for_each(strip);
+        }
+        if let Some(items) = object.get_mut("items") {
+            strip(items);
+        }
+        for key in ["anyOf", "oneOf"] {
+            if let Some(options) = object.get_mut(key).and_then(Value::as_array_mut) {
+                options.iter_mut().for_each(strip);
+            }
+        }
+    }
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if !arguments.is_empty() {
+            properties.retain(|name, _| arguments.contains(&name.as_str()));
+        }
+    }
+    strip(&mut schema);
+    schema
+}
+
 pub(crate) fn nullable_optionals(mut schema: Value) -> Value {
     let required: Vec<String> = schema
         .get("required")
@@ -3238,8 +3311,8 @@ mod tests {
         let mut p = profile(&["probe", "update_plan"]);
         p.small_context = true;
         let manifest = reg.capability_manifest(&p, &["Change API keys"]);
-        assert!(manifest.contains("- probe (destructive, always asks the user first)\n"));
-        assert!(manifest.contains("- update_plan (read)\n"));
+        assert!(manifest.contains("- destructive, always asks the user first: probe\n"));
+        assert!(manifest.contains("- read: update_plan\n"));
         assert!(!manifest.contains("Test tool"));
         assert!(manifest.contains(OTHER_TOOLS_NOTE));
         assert!(manifest.contains("If the user declines an approval"));
@@ -3249,6 +3322,44 @@ mod tests {
             .definitions(&p)
             .iter()
             .any(|d| d.name == "probe" && d.description.contains("Test tool")));
+    }
+
+    /// A small context gets the arguments a tool names, without their limits; nested
+    /// ones too, and a property may itself be called like a limit.
+    #[test]
+    fn a_short_schema_keeps_the_shape_and_drops_the_limits() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "description": "What"},
+                "description": {"type": ["string", "null"], "maxLength": 9},
+                "items": {"type": "array", "maxItems": 3, "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer", "minimum": 1}},
+                    "additionalProperties": false
+                }},
+                "hidden": {"type": "boolean"}
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        });
+        let short = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "description": {"type": ["string", "null"]},
+                "items": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer"}}
+                }}
+            },
+            "required": ["query"]
+        });
+        assert_eq!(
+            short_schema(schema.clone(), &["query", "description", "items"]),
+            short
+        );
+        assert!(short_schema(schema, &[])["properties"]["hidden"].is_object());
     }
 
     #[test]

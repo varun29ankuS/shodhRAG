@@ -485,6 +485,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "built-in-model",
     "built-in-model-downloading",
     "built-in-model-starting",
+    "built-in-model-preparing",
     "built-in-model-ready",
     "built-in-model-failed",
     "inbox-sign-in-removed",
@@ -550,6 +551,7 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "built-in-model",
     "built-in-model-downloading",
     "built-in-model-starting",
+    "built-in-model-preparing",
     "built-in-model-ready",
     "built-in-model-failed",
     "inbox-sign-in-removed",
@@ -567,6 +569,7 @@ pub const BUILT_IN_SCENES: &[&str] = &[
     "built-in-model",
     "built-in-model-downloading",
     "built-in-model-starting",
+    "built-in-model-preparing",
     "built-in-model-ready",
     "built-in-model-failed",
 ];
@@ -1963,7 +1966,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 92, "9 views and 37 scenes, in 2 themes");
+        assert_eq!(count, 94, "9 views and 38 scenes, in 2 themes");
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));

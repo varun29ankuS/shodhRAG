@@ -781,7 +781,7 @@ fn as_slices(ids: &[Vec<u32>]) -> Vec<&[u32]> {
 
 /// Tokens a second `session` (of `variant`, at `shape` if it has one) embeds
 /// `passages` at, run the way it always runs ([`run_sequences`]): one untimed
-/// run at the same shape, then the median of [`CALIBRATION_RUNS`] timed runs.
+/// run at the same shape, then the median of `runs` timed runs.
 /// The tokens counted are the passages' own, not the padding.
 fn measure(
     session: &mut Session,
@@ -789,6 +789,7 @@ fn measure(
     shape: Option<FixedShape>,
     pad_id: u32,
     passages: &[Vec<u32>],
+    runs: usize,
 ) -> std::result::Result<f64, String> {
     let batch = as_slices(passages);
     let tokens: usize = passages.iter().map(Vec::len).sum();
@@ -801,8 +802,8 @@ fn measure(
             "Core ML's first run"
         );
     }
-    let mut rates = Vec::with_capacity(CALIBRATION_RUNS);
-    for _ in 0..CALIBRATION_RUNS {
+    let mut rates = Vec::with_capacity(runs);
+    for _ in 0..runs {
         let (_, elapsed) = run_sequences(session, variant, shape, pad_id, false, &batch)
             .map_err(|e| format!("{e:#}"))?;
         rates.push(
@@ -885,6 +886,18 @@ impl Candidate for E5Candidate<'_> {
             built.shape,
             self.pad_id,
             self.passages,
+            CALIBRATION_RUNS,
+        )
+    }
+    fn glance(&mut self, built: &mut Built) -> std::result::Result<f64, String> {
+        let one = &self.passages[..self.passages.len().min(1)];
+        measure(
+            &mut built.session,
+            built.variant,
+            built.shape,
+            self.pad_id,
+            one,
+            1,
         )
     }
 }
@@ -906,6 +919,9 @@ impl Candidate for GpuOnly<'_> {
             Some(built) => self.0.time(built),
             None => Err("the CPU was timed when the model loaded".to_string()),
         }
+    }
+    fn glance(&mut self, built: &mut Option<Built>) -> std::result::Result<f64, String> {
+        self.time(built)
     }
 }
 

@@ -31,6 +31,7 @@ pub const CHANGED_EVENT: &str = "builtin-model-changed";
 /// Progress of the running download ([`DownloadProgress`]).
 pub const PROGRESS_EVENT: &str = "builtin-model-progress";
 
+const GIB: u64 = 1024 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The app's built-in models, and the running download's last progress (for a
@@ -127,9 +128,9 @@ pub struct BuiltInStatus {
 }
 
 fn offered(
-    models: &LocalModels,
     model: &CuratedModel,
     computer: Option<&catalog::Computer>,
+    on_disk: OnDisk,
 ) -> OfferedModel {
     OfferedModel {
         id: model.id,
@@ -142,7 +143,7 @@ fn offered(
         size_bytes: model.size,
         memory_gb: model.memory_gb,
         fits: computer.is_none_or(|c| model.fits(c)),
-        on_disk: models.on_disk(model),
+        on_disk,
     }
 }
 
@@ -161,7 +162,7 @@ fn read_status(
             .map(|m| m.id),
         models: catalog::MODELS
             .iter()
-            .map(|m| offered(models, m, computer.as_ref()))
+            .map(|m| offered(m, computer.as_ref(), models.on_disk(m)))
             .collect(),
         own: models
             .own_models()
@@ -325,6 +326,77 @@ pub async fn builtin_model_add_file(
         .map_err(|e| format!("The file could not be read: {e}"))?
         .map(|own| own.id)
         .map_err(|e| e.to_string())
+}
+
+/// The card's status in a launch-tour scene (`launch_probe::BUILT_IN_SCENES`): the
+/// offered models on a computer with 16 GB, at that scene's step. `None` for every
+/// other view, which shows this computer's own status.
+pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
+    let computer = catalog::Computer {
+        memory_bytes: 16 * GIB,
+        graphics_memory_bytes: Some(12 * GIB),
+        unified_memory: false,
+    };
+    let model = catalog::recommended(&computer)?;
+    let id = model.id.to_string();
+    let mut on_disk = OnDisk::Yes;
+    let mut download = None;
+    let mut run = RunState::Stopped;
+    let mut chosen = None;
+    match scene {
+        "built-in-model" => on_disk = OnDisk::No,
+        "built-in-model-downloading" => {
+            on_disk = OnDisk::No;
+            download = Some(DownloadView {
+                model: Some(id),
+                progress: Some(DownloadProgress {
+                    step: local_models::DownloadStep::Downloading,
+                    bytes: model.size / 5 * 2,
+                    total: model.size,
+                }),
+            });
+        }
+        "built-in-model-starting" => run = RunState::Starting { model: id },
+        "built-in-model-ready" => {
+            chosen = Some(id.clone());
+            run = RunState::Ready {
+                model: id,
+                processor: local_models::server::Processor::Graphics,
+            };
+        }
+        "built-in-model-failed" => {
+            run = RunState::Failed {
+                model: id,
+                reason: LocalModelError::DiskSpace {
+                    needed: local_models::gigabytes(model.size + local_models::SPARE_DISK_BYTES),
+                    free: local_models::gigabytes(3 * GIB),
+                }
+                .to_string(),
+            };
+            on_disk = OnDisk::No;
+        }
+        _ => return None,
+    }
+    Some(BuiltInStatus {
+        supported: true,
+        recommended: Some(model.id),
+        models: catalog::MODELS
+            .iter()
+            .map(|m| {
+                let disk = if m.id == model.id {
+                    on_disk
+                } else {
+                    OnDisk::No
+                };
+                offered(m, Some(&computer), disk)
+            })
+            .collect(),
+        own: Vec::new(),
+        download,
+        run,
+        chosen,
+        graphics_failure: None,
+    })
 }
 
 /// End the server when Shodh quits. Blocking, bounded by the server's own limits.

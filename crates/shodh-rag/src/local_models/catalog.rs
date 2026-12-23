@@ -2,8 +2,9 @@
 //! for the server, and a short list of models with the revision, size and
 //! SHA-256 of each file.
 //!
-//! The server's hashes are GitHub's published asset digests, compared with the
-//! downloaded archives when the pin was made. The models' hashes are Hugging
+//! The server's hashes are GitHub's published asset digests; the Windows x64,
+//! macOS and Linux x64 archives were also downloaded and compared when the pin
+//! was made. The models' hashes are Hugging
 //! Face's LFS object ids (SHA-256 of the file) at the pinned revisions.
 
 use crate::embeddings::model_store::ModelArtifact;
@@ -14,7 +15,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 pub const SERVER_BUILD: &str = "b13642";
 
 /// Tokens a built-in model works with at once: the prompt, what its tools
-/// return, and its answer. Shodh's own instructions and tools take about a third.
+/// return, and its answer.
 pub const CONTEXT_TOKENS: u32 = 32_768;
 
 /// The server's archive for one platform.

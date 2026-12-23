@@ -441,7 +441,9 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// that scene only), Sarvam's setup, and an http address with a host name refused.
 /// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
 /// `sign-in-antigravity-warning` the warning its "Sign in" shows before any sign-in opens
-/// (the tour never continues past it). `inbox-sign-in-removed` is the Inbox open on the notice
+/// (the tour never continues past it). The `built-in-model*` scenes ([`BUILT_IN_SCENES`]) are
+/// the built-in model's card at each step: offered, downloading, starting, ready and failed,
+/// from a sample status, so nothing is downloaded. `inbox-sign-in-removed` is the Inbox open on the notice
 /// the launch posted: the launch job starts the profile with a settings file as 0.0.11 left it
 /// for a person answering with GitHub Copilot, so the real move off the removed sign-in runs.
 /// `code-map` is a Code conversation of the sample project
@@ -469,6 +471,11 @@ pub const TOUR_SCENES: &[&str] = &[
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
     "code-map",
     "task-sheet",
@@ -525,8 +532,22 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
     "task-sheet",
+];
+/// The built-in model scenes: Settings → Model at the card, in each of its states
+/// (`builtin_model_commands::sample_status`).
+pub const BUILT_IN_SCENES: &[&str] = &[
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-ready",
+    "built-in-model-failed",
 ];
 /// The scene that shows an own server connected: its endpoint is in the settings while
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
@@ -1158,10 +1179,11 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             } else {
                 None
             };
+            let built_in = crate::builtin_model_commands::sample_status(view);
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1715,7 +1737,13 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 72, "9 views and 27 scenes, in 2 themes");
+        assert_eq!(count, 82, "9 views and 32 scenes, in 2 themes");
+        // Each built-in model scene has its sample, shows no conversation, and is toured.
+        for scene in BUILT_IN_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+            assert!(crate::builtin_model_commands::sample_status(scene).is_some());
+        }
+        assert!(crate::builtin_model_commands::sample_status("settings").is_none());
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

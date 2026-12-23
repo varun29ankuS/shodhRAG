@@ -5,6 +5,9 @@ import SearchSettings from '../SearchSettings';
 import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
+import ScreenSettings from '../ScreenSettings';
+import { screenReadable } from '../../features/screen/screenSettingsModel';
+import { THIS_PLATFORM } from '../../lib/startupText';
 import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
@@ -225,6 +228,7 @@ export default function SettingsView({
                 <div className="flex flex-col gap-8">
                   <SendKeySettings />
                   <BackgroundSettings />
+                  {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
                 </div>
               ) : section === 'appearance' ? (
                 <AppearanceSettings />

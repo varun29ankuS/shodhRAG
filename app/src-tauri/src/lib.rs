@@ -85,6 +85,8 @@ use tauri::Manager;
 // The Slack card's commands are registered as `slack::…` (one module level, as the
 // agent coverage check reads them).
 use connectors::{github, slack, slack_index, telegram};
+// Settings → General → Screen's commands, registered one module level deep too.
+use screen_context::commands as screen_commands;
 
 use enhanced_rag_commands::IndexingState;
 use llm_commands::{ApiKeys, LLMState};
@@ -557,6 +559,10 @@ pub fn run() {
                     ));
                 }
             }
+            // Screen context: the shortcut's state and the recent reads, both empty
+            // (the shortcut is registered after the window's first load, when on).
+            app.manage(screen_context::hotkey::HotkeyState::default());
+            app.manage(screen_context::store::ReadStore::default());
             // The embedding, reranker, OCR, answer checking and table models load on
             // first use; unload them when idle.
             if let Some(idle) = shodh_rag::lazy_model::idle_period() {
@@ -1203,6 +1209,11 @@ pub fn run() {
             background::set_close_to_tray,
             background::set_agent_idle_minutes,
             background::set_start_with_windows,
+            // Screen context (Settings → General → Screen)
+            screen_commands::screen_context_status,
+            screen_commands::set_screen_context_enabled,
+            screen_commands::set_screen_context_shortcut,
+            screen_commands::set_screen_blocked_apps,
             shutdown::quit_ready,
             // The main window's first-load handshake (the log says it is ready)
             startup::startup_ready,

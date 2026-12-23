@@ -32,6 +32,7 @@ export type EventIcon =
   | 'scope'
   | 'connector'
   | 'phone'
+  | 'screen'
   | 'other';
 
 /** A run of the details; `strong` marks a new value. */
@@ -285,6 +286,14 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     }
     case 'start_with_windows':
       return sentence('settings', 'Settings changed', change('Start with Windows', onOff(p.old), onOff(p.new)));
+    case 'screen_enabled':
+      return sentence('screen', 'Settings changed', change('Ask about any window', onOff(p.old), onOff(p.new)));
+    case 'screen_shortcut':
+      return sentence('screen', 'Settings changed', change('Screen shortcut', valueText(p.old), valueText(p.new)));
+    case 'screen_blocked_apps': {
+      const apps = Array.isArray(p.new) ? p.new.filter((app): app is string => typeof app === 'string' && app.trim() !== '') : [];
+      return sentence('screen', 'Settings changed', [text('Never read: '), strong(apps.length > 0 ? clip(apps.join(', '), 100) : 'None')]);
+    }
     case 'check_for_updates':
       return sentence('settings', 'Settings changed', change('Check for updates', onOff(p.old), onOff(p.new)));
     case 'app_update_install':
@@ -596,6 +605,26 @@ const PHONE_COMMANDS: Record<string, string> = {
   phone_push_register: 'Set where its notifications go',
 };
 
+/** How a window was read, in words. */
+const SCREEN_METHODS: Record<string, string> = { accessibility: 'accessibility', ocr: 'OCR' };
+
+/**
+ * A window the user's screen shortcut read, or screen text sent to a model: the app,
+ * how many words, how it was read or which model received it. The line never holds the
+ * window's title or text (the Rust side never records them).
+ */
+function screenRead(p: Record<string, unknown>): EventSentence {
+  const app = str(p.app) ?? 'a window';
+  const words = plural(num(p.words) ?? 0, 'word', 'words');
+  if (p.action === 'sent') {
+    const model = str(p.model) ?? 'a model';
+    return sentence('screen', `Sent screen text from ${app} to ${model} (${providerName(p.provider)})`);
+  }
+  const method = str(p.method);
+  const how = method ? SCREEN_METHODS[method] ?? humanize(method).toLowerCase() : null;
+  return sentence('screen', `Read ${app} (${how ? `${words}, ${how}` : words})`, [], p.action === 'read');
+}
+
 function phoneLink(p: Record<string, unknown>): EventSentence {
   const device = str(p.device) ?? 'A phone';
   const command = str(p.command);
@@ -820,6 +849,8 @@ export function describeEvent(row: DescribedEvent): EventSentence {
     }
     case 'phone_link':
       return phoneLink(p);
+    case 'screen_read':
+      return screenRead(p);
     default:
       return sentence('other', humanize(row.eventType || 'event'), [], false);
   }

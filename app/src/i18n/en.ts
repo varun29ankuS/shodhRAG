@@ -141,7 +141,7 @@ export const en = {
   "connectors.tally.privacy": "With a cloud model, the figures Shodh reads go to that model.",
   "connectors.tally.readOnly": "Port {port}. Nothing in Tally is ever changed.",
   "connectors.tally.readable": "Shodh may read",
-  "connectors.tally.step1": "In TallyPrime press F1, then Settings → Connectivity → Client/Server configuration.",
+  "connectors.tally.step1": "In TallyPrime press Alt+Z, then Configure → Client/Server configuration.",
   "connectors.tally.step2": "Set “TallyPrime acts as” to Both and the port to 9000.",
   "connectors.tally.step3": "Restart TallyPrime and open your company.",
   "connectors.tally.title": "Tally",

@@ -21,7 +21,7 @@ Not here: writing to Tally, a Tally on another computer, GST returns, payroll, c
 | Read-only by construction: `Request` is a closed enum, the only thing `Client` can send. The envelope says `Export` in one constant; the only free text is the company's name, escaped, and it comes from Tally's own list. | No model text, TDL or import can be expressed. A party, voucher type or search word is never put in a formula: Shodh reads the period and filters in Rust. A test renders every request with hostile names, parses it back and checks this. |
 | This computer only: `127.0.0.1` and a port. | See 3. |
 | Sums, ageing and signs in Rust with `rust_decimal` (MIT, maintained, exact, checked). `quick-xml` (MIT, already in the lockfile) as a tokenizer: it expands no entities, and a `DOCTYPE` is refused. `reqwest` as elsewhere: no proxy, no redirects, no kept connections. | The model never adds up money. |
-| Tools only in a chat of this app's window. Not on a phone, in Slack, Telegram, automations, side threads, Code, Creator or library sharing. A chat that used Tally is left out of `search_conversations` there, and its answers are not given to the memory learner. | The figures must not reach those places by a detour. |
+| Tools only in a chat of this app's window. Not on a phone, in Slack, Telegram, automations, side threads, Code, Creator or library sharing. A chat that used Tally is left out of `search_conversations` there, a phone can neither open nor continue it nor see its title, and its answers are not given to the memory learner. | The figures must not reach those places by a detour. |
 | Works in Local-only mode. | Nothing leaves the computer: Tally is on it, and that mode allows only a model on it. |
 | A neutral mark, not Tally's logo. | Tally's terms of use grant no rights in its marks and give no rule for others' use. |
 
@@ -47,6 +47,9 @@ Tally run on the same desk. If owners ask for it: a typed private address, off b
 
 "Official" is help.tallysolutions.com. "Observed" is what an open-source project recorded from TallyPrime 7.1 and 7.2
 (facts only; no code or captures were copied). Nothing here has met a real Tally yet.
+
+The setup's path (Alt+Z, Configure, Client/Server configuration) is from Tally's synchronisation and ODBC help pages; its
+XML page says F1, Settings, Advanced Configuration instead.
 
 Requests go out as UTF-16 with a byte-order mark: in ASCII or UTF-8 Tally answers `?` for Indian scripts.
 

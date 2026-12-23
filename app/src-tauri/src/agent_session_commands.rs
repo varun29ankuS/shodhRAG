@@ -253,6 +253,8 @@ struct SessionEntry {
     /// An automation's session ([`start_automation`]): nobody watches it, so its
     /// answers never count as the user's chat and its events never reach a window.
     automation: bool,
+    /// It was given the Tally tools ([`tally_offered`]).
+    accounts: bool,
 }
 
 impl SessionEntry {
@@ -504,6 +506,8 @@ pub struct RemoteFacts {
     pub code: bool,
     /// The mode the session answers in.
     pub agent_mode: AgentMode,
+    /// It has the Tally tools: a chat of this computer's window ([`tally_offered`]).
+    pub accounts: bool,
 }
 
 impl AgentSessions {
@@ -520,7 +524,15 @@ impl AgentSessions {
         self.sessions.get(session_id).map(|entry| RemoteFacts {
             code: entry.code_folder.is_some(),
             agent_mode: entry.agent_mode,
+            accounts: entry.accounts,
         })
+    }
+
+    /// The conversation of a live session.
+    pub fn conversation_of(&self, session_id: &str) -> Option<String> {
+        self.sessions
+            .get(session_id)
+            .map(|entry| entry.conversation_id.clone())
     }
 
     fn entry(&self, session_id: &str) -> Result<Arc<SessionEntry>, AgentCommandError> {
@@ -2930,6 +2942,7 @@ async fn start_attempt(
             primed: AtomicBool::new(false),
             last_used_ms,
             automation: automation.is_some(),
+            accounts: books,
         }),
     );
     sessions

@@ -14,7 +14,8 @@
 //!   desktop refuses here: Code mode and the modes that skip approvals,
 //!   questions into a Code session, and any path outside the folders the user
 //!   linked. An approval from a phone is granted only for Ask and Creator
-//!   steps ([`approval_kind`]).
+//!   steps ([`approval_kind`]). A conversation that read the user's accounts (Tally)
+//!   is neither shown nor continued on a phone ([`check_accounts`]).
 //! - **Activity.** Every call, pairing and removal is recorded
 //!   (`phone_link` events) with the phone's name.
 
@@ -42,6 +43,7 @@ use crate::agent_session_commands::{
     self, AgentSessions, AttachedContext, HistoryTurn, RemoteFacts, SendScope, AGENT_EVENT,
 };
 use crate::agent_tools::files::{containing_root, IndexedRoots, SourceRoots};
+use crate::agent_tools::history::read_accounts;
 use crate::api_key_store;
 use crate::audit_commands::AuditState;
 use crate::calendar_store::TaskPatch;
@@ -654,11 +656,41 @@ fn phone_mode(mode: Option<AgentMode>) -> Result<AgentMode, Value> {
 const CODE_ON_COMPUTER: &str =
     "Code mode works on your computer only. Continue this conversation there.";
 
+const ACCOUNTS_ON_COMPUTER: &str =
+    "This conversation read your Tally accounts. Open it on your computer.";
+
+/// A conversation that read the user's accounts stays on the computer: a phone neither
+/// reads it nor asks on in it, where its figures would be replayed.
+fn check_accounts(record: Option<&ConversationRecord>) -> Result<(), Value> {
+    match record {
+        Some(record) if read_accounts(record) => {
+            Err(shodh_link::bridge::refused(ACCOUNTS_ON_COMPUTER))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// [`check_accounts`] of the saved conversations `ids`; refused when they cannot be read.
+async fn check_saved_accounts(app: &AppHandle, ids: Vec<String>) -> Result<(), Value> {
+    let unavailable = |message: String| json!({ "code": "unavailable", "message": message });
+    let store = crate::conversation_commands::store(app).map_err(unavailable)?;
+    let saved = tokio::task::spawn_blocking(move || store.load())
+        .await
+        .map_err(|e| unavailable(e.to_string()))?
+        .map_err(unavailable)?;
+    saved
+        .iter()
+        .filter(|c| ids.contains(&c.id))
+        .try_for_each(|c| check_accounts(Some(c)))
+}
+
 /// The session a phone's question goes to must be one where every step that
 /// is not the phone's to allow still asks the computer.
 fn check_session(facts: Option<RemoteFacts>) -> Result<(), Value> {
     match facts {
         Some(facts) if facts.code => Err(shodh_link::bridge::refused(CODE_ON_COMPUTER)),
+        // The computer's own chat, with the Tally tools: a phone starts its own session.
+        Some(facts) if facts.accounts => Err(shodh_link::bridge::refused(ACCOUNTS_ON_COMPUTER)),
         Some(facts) => phone_mode(Some(facts.agent_mode)).map(|_| ()).map_err(|_| {
             shodh_link::bridge::refused(
                 "This conversation runs steps without asking on your computer. Continue it there.",
@@ -1060,11 +1092,12 @@ async fn linked_file(app: &AppHandle, raw: &str) -> Result<String, Value> {
 /// no messages, which as a whole exceed one frame. `mode` is the record's
 /// (`"research"`, `"code"`) and `agentMode` the agent mode picked for it
 /// (`"creator"` among them); each is null when the record has none, which
-/// the phone reads as Research.
+/// the phone reads as Research. One that read the user's accounts is listed without its
+/// title, which may name a party or a figure.
 pub fn phone_conversation_summary(record: &ConversationRecord) -> Value {
     json!({
         "id": record.id,
-        "title": record.title,
+        "title": if read_accounts(record) { "Tally accounts" } else { record.title.as_str() },
         "createdAt": record.created_at,
         "updatedAt": record.updated_at,
         "pinned": record.pinned,
@@ -1128,6 +1161,8 @@ async fn dispatch(
                 ));
             }
             let agent_mode = phone_mode(a.agent_mode)?;
+            let ids = std::iter::once(&a.conversation_id).chain(&a.parent_conversation_id);
+            check_saved_accounts(app, ids.cloned().collect()).await?;
             reply(
                 agent_session_commands::start_session(
                     Origin::Elsewhere,
@@ -1154,6 +1189,8 @@ async fn dispatch(
         "agent_send" => {
             let a: SendArgs = args(raw)?;
             check_session(app.state::<AgentSessions>().remote_facts(&a.session_id))?;
+            let conversation = app.state::<AgentSessions>().conversation_of(&a.session_id);
+            check_saved_accounts(app, conversation.into_iter().collect()).await?;
             // Only this phone hears (by push) that this session's answer is ready.
             app.state::<push::Askers>()
                 .asked(&a.session_id, &caller.node_id);
@@ -1347,10 +1384,13 @@ async fn dispatch(
         }
         "load_conversation" => {
             let a: ConversationArgs = args(raw)?;
-            reply(
+            let loaded =
                 crate::conversation_commands::load_conversation(app.clone(), a.conversation_id)
-                    .await,
-            )
+                    .await;
+            if let Ok(record) = &loaded {
+                check_accounts(record.as_ref())?;
+            }
+            reply(loaded)
         }
         "library_folders" => {
             let a: FolderArgs = args(raw)?;
@@ -1535,7 +1575,11 @@ mod tests {
     }
 
     fn facts(code: bool, agent_mode: AgentMode) -> Option<RemoteFacts> {
-        Some(RemoteFacts { code, agent_mode })
+        Some(RemoteFacts {
+            code,
+            agent_mode,
+            accounts: false,
+        })
     }
 
     #[test]
@@ -1713,6 +1757,49 @@ mod tests {
             phone_conversation_summary(&record(json!({"mode": "hologram", "agentMode": "warp"})));
         assert_eq!(newer["mode"], Value::Null);
         assert_eq!(newer["agentMode"], "ask");
+    }
+
+    /// A conversation with a Tally step is not shown on a phone, nor its title; and a phone
+    /// does not ask in a session that has the Tally tools.
+    #[test]
+    fn a_conversation_that_read_the_accounts_stays_on_the_computer() {
+        let record = |tool: &str| {
+            serde_json::from_value::<ConversationRecord>(json!({
+                "id": "c1",
+                "title": "Anand owes 73,600",
+                "messages": [{
+                    "id": "a", "role": "assistant", "content": "73,600", "timestamp": "2026-11-14T09:01:00Z",
+                    "transcript": {"blocks": [], "steps": {"s1": {"tool": tool, "label": "Reading"}}}
+                }],
+                "createdAt": "2026-11-14T09:00:00Z",
+                "updatedAt": "2026-11-14T09:01:00Z",
+                "pinned": false,
+            }))
+            .unwrap()
+        };
+        let books = record("tally_outstanding");
+        let refusal = check_accounts(Some(&books)).unwrap_err();
+        assert_eq!(refusal["code"], "refused");
+        let listed = phone_conversation_summary(&books);
+        assert_eq!(listed["title"], "Tally accounts");
+        assert!(!listed.to_string().contains("73,600"));
+
+        let other = record("search_documents");
+        assert!(check_accounts(Some(&other)).is_ok() && check_accounts(None).is_ok());
+        assert_eq!(
+            phone_conversation_summary(&other)["title"],
+            "Anand owes 73,600"
+        );
+
+        let session = |accounts| {
+            check_session(Some(RemoteFacts {
+                code: false,
+                agent_mode: AgentMode::Ask,
+                accounts,
+            }))
+        };
+        assert!(session(false).is_ok());
+        assert_eq!(session(true).unwrap_err()["code"], "refused");
     }
 
     /// The phone's Approvals: each waiting step says whether the phone may allow it,

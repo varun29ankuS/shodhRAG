@@ -151,6 +151,7 @@ impl LinkHost for Desktop {
             Some(RemoteFacts {
                 code: false,
                 agent_mode: AgentMode::Ask,
+                accounts: false,
             }),
             step,
         )

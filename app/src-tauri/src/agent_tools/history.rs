@@ -137,7 +137,7 @@ fn search<'a>(conversations: &'a [ConversationRecord], query: Option<&str>) -> V
 }
 
 /// Whether an answer in it read the user's accounts, going by the steps the UI saved.
-fn read_accounts(record: &ConversationRecord) -> bool {
+pub(crate) fn read_accounts(record: &ConversationRecord) -> bool {
     fn names_it(value: &Value) -> bool {
         match value {
             Value::Object(map) => map.iter().any(|(key, value)| match value {

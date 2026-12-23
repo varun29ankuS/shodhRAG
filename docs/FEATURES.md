@@ -223,7 +223,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
   - Files outside your home folder stay readable. A command can also change the permissions and dates of your files, and before Linux 6.12 it can stop your other programs.
   - A project folder that contains credentials (such as `~/.config`) is refused.
   - Python's `multiprocessing` locks do not work, because `/dev/shm` is closed.
-- **API keys** are saved in the desktop's keyring (GNOME Keyring or KWallet). Without one, keys cannot be saved: set the provider's environment variable, such as `OPENROUTER_API_KEY`, before starting Shodh.
+- **API keys, connector sign-ins and phone pairing** are saved in the desktop's keyring (GNOME Keyring or KWallet), and cannot be saved without one. For a model, set the provider's environment variable, such as `OPENROUTER_API_KEY`, before starting Shodh.
 - **Artifacts previews** open in their own window, not beside the conversation.
 - **Not on Linux:** search on the graphics card, the table-structure model, saving a PDF directly (the print dialog does it), and keeping the computer available for the phone.
 - **Tray:** GNOME shows tray icons only with an extension (Ubuntu includes it).

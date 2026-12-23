@@ -150,6 +150,16 @@ windows = { version = "0.58", features = [
     "Win32_Storage_Xps",
     # Window bounds in physical pixels whatever the display scale.
     "Win32_UI_HiDpi",
+    # Desktop control (desktop_control/platform/windows.rs): real input where a
+    # control offers no pattern, where an input message came from (a prompt takes
+    # only a person's), the apps the system lists, and windows hidden by the system.
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Dwm",
+    # Only for the type of a field of the call that starts an app.
+    "Win32_System_Registry",
 ] }
 
 # Screen context on macOS (screen_context/platform/macos.rs): the front app, its

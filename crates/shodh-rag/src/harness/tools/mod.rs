@@ -14,6 +14,7 @@
 
 pub mod creation;
 pub mod deferred;
+pub mod desktop;
 pub mod documents;
 pub mod mode;
 pub mod navigate;
@@ -496,6 +497,11 @@ pub struct RunScope {
     /// ([`crate::harness::grounding::followup::is_acknowledgement`]) is not sent back to
     /// search the documents.
     pub memory_instruction: bool,
+    /// The message was typed or spoken by the person in the desktop app's own window, in
+    /// a chat where desktop control may be used. The desktop tools refuse to run without
+    /// it, so it is off unless the app said so for this very message: never for a phone,
+    /// a connector, an automation, a subagent, or a message the app composed.
+    pub desktop_control: bool,
 }
 
 /// A snippet an answer may use: the region of a page the user saved.

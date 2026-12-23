@@ -50,6 +50,7 @@ use crate::conversation_commands::{
     ConversationMode, ConversationRecord, CONVERSATION_CHANGED_EVENT,
 };
 use crate::conversation_turns::SendTurn;
+use crate::desktop_control::tools::Origin;
 use crate::inbox_commands::INBOX_CHANGED_EVENT;
 use crate::memory_learn::TextOrigin;
 use crate::model_picker_commands::ModelOverride;
@@ -1128,7 +1129,8 @@ async fn dispatch(
             }
             let agent_mode = phone_mode(a.agent_mode)?;
             reply(
-                agent_session_commands::agent_start(
+                agent_session_commands::start_session(
+                    Origin::Elsewhere,
                     app.clone(),
                     a.conversation_id,
                     None,
@@ -1164,7 +1166,8 @@ async fn dispatch(
                 ));
             }
             reply(
-                agent_session_commands::agent_send(
+                agent_session_commands::send_message(
+                    Origin::Elsewhere,
                     app.clone(),
                     a.session_id,
                     a.text,

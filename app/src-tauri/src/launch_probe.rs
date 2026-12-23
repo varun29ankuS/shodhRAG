@@ -437,7 +437,9 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
 /// work runs), and `settings-screen` Settings at its Screen part (the screen shortcut, off
-/// as on a new profile). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
+/// as on a new profile). `settings-control` is Settings at its Desktop control part, on with
+/// two apps always allowed ([`set_sample_control`], for that scene only), and
+/// `control-working` a chat while Shodh works in an app. The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
 /// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
 /// that scene only), Sarvam's setup, and an http address with a host name refused.
 /// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
@@ -464,8 +466,10 @@ pub const TOUR_SCENES: &[&str] = &[
     "run-stopped",
     "run-summary",
     "build-card",
+    "control-working",
     "settings-background",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
@@ -523,6 +527,7 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
@@ -1156,6 +1161,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, true)?;
             }
+            set_sample_control(app, data_dir, view, true)?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
@@ -1216,6 +1222,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, false)?;
             }
+            set_sample_control(app, data_dir, view, false)?;
         }
     }
     tracing::info!(
@@ -1234,6 +1241,61 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
         return Err(format!(
             "in {chats_short} views the sidebar shows too few chats whole (each is a \"Launch probe: chats cut\" line)"
         ));
+    }
+    Ok(())
+}
+
+/// Shows (`on`) what the two desktop control scenes are of, or takes it away again; no
+/// other scene has any. Nothing is controlled: the settings are changed as a person's
+/// answer changes them, and the chat is told of a step as a task tells it.
+fn set_sample_control(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
+    use crate::desktop_control::session::{ControlState, Phase};
+
+    match view {
+        "settings-control" => {
+            let prefs = if on {
+                let allowed = |name: &str, key: &str| AllowedApp {
+                    key: key.to_string(),
+                    name: name.to_string(),
+                };
+                DesktopControlPrefs {
+                    enabled: true,
+                    mode: ControlMode::Ask,
+                    allowed_apps: vec![
+                        allowed("Notepad", "c:\\windows\\notepad.exe"),
+                        allowed("Calculator", "c:\\windows\\calc.exe"),
+                    ],
+                }
+            } else {
+                DesktopControlPrefs::default()
+            };
+            let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+                .update(|s| {
+                    s.desktop_control = prefs;
+                    Ok(())
+                })
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+            crate::app_settings::broadcast(app, &saved);
+        }
+        "control-working" => {
+            let state = ControlState {
+                conversation_id: SAMPLE_CONVERSATION_ID.to_string(),
+                app: "Notepad".to_string(),
+                step: "Typing in “Text editor”".to_string(),
+                mode: ControlMode::Ask,
+                always: false,
+                phase: if on { Phase::Working } else { Phase::Ended },
+            };
+            app.emit(crate::desktop_control::tools::STATE_EVENT, &state)
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1718,7 +1780,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 74, "9 views and 28 scenes, in 2 themes");
+        assert_eq!(count, 78, "9 views and 30 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

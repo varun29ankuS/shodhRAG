@@ -9,6 +9,7 @@ mod connectors;
 mod creation_commands;
 mod creations;
 mod database_commands;
+mod desktop_control;
 mod document_upload_commands;
 mod durable_file;
 mod enhanced_rag_commands;
@@ -86,6 +87,7 @@ use tauri::Manager;
 // agent coverage check reads them).
 use connectors::{github, slack, slack_index, telegram};
 // Settings → General → Screen's commands, registered one module level deep too.
+use desktop_control::commands as control_commands;
 use screen_context::commands as screen_commands;
 
 use enhanced_rag_commands::IndexingState;
@@ -562,6 +564,8 @@ pub fn run() {
             // (the shortcut is registered after the window's first load, when on).
             app.manage(screen_context::hotkey::HotkeyState::default());
             app.manage(screen_context::store::ReadStore::default());
+            // Desktop control: no task yet; the system is asked for nothing until one starts.
+            app.manage(desktop_control::session::DesktopControl::default());
             // The embedding, reranker, OCR, answer checking and table models load on
             // first use; unload them when idle.
             if let Some(idle) = shodh_rag::lazy_model::idle_period() {
@@ -1213,6 +1217,12 @@ pub fn run() {
             screen_commands::set_screen_context_enabled,
             screen_commands::set_screen_context_shortcut,
             screen_commands::set_screen_blocked_apps,
+            // Desktop control (Settings → General → Desktop control, and Stop)
+            control_commands::desktop_control_status,
+            control_commands::stop_desktop_control,
+            control_commands::set_desktop_control_enabled,
+            control_commands::set_desktop_control_mode,
+            control_commands::forget_desktop_control_app,
             shutdown::quit_ready,
             // The main window's first-load handshake (the log says it is ready)
             startup::startup_ready,

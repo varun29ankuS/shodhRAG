@@ -14,7 +14,8 @@
 //!   does not exist.
 //! - Every passage is checked against those files again before it is sent,
 //!   and the answer is withheld when what is shared changed meanwhile.
-//! - Answers name files by folder name and file name, never by full path.
+//! - Answers name files by folder name and file name, never by full path, a
+//!   source's internal id or the name of an account's home folder.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -24,9 +25,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::server::{LibraryHost, SharedScope};
-use crate::harness::tools::documents::{OpenDocumentTool, MAX_RANGE_CHARS};
+use crate::harness::tools::documents::{OpenDocumentTool, ReadError, Selection, MAX_RANGE_CHARS};
 use crate::harness::tools::search::{SearchDocumentsTool, MAX_K};
-use crate::harness::tools::sources::{shown_path, summarise_sources};
+use crate::harness::tools::sources::summarise_sources;
 use crate::harness::tools::{HostTool, RunScope, ToolContext, ToolError, UNTRUSTED_NOTICE};
 use crate::harness::truncate_chars;
 use crate::rag_engine::{is_chat_uploads, redact_document_text};
@@ -57,6 +58,8 @@ const NOT_FOUND: &str =
     "No shared document has this id. Use a document_id from search_library or list_documents.";
 const CHANGED: &str = "What Shodh shares changed while this was answered. Try again.";
 const FAILED: &str = "Shodh could not answer this request.";
+const NOT_READY: &str = "Search is not ready yet: Shodh is still setting it up. Try again later.";
+const NOT_READ: &str = "That part of the document could not be read.";
 const NOTHING_SHARED: &str =
     "The shared workspaces hold no indexed documents. Add files to them in Shodh.";
 
@@ -253,6 +256,51 @@ fn shown_title(source: &str, title: Option<&str>) -> Option<String> {
     ))
 }
 
+/// A normalised path's parts, without the empty ones around separators.
+fn parts(path: &str) -> Vec<&str> {
+    path.split('/').filter(|part| !part.is_empty()).collect()
+}
+
+/// How many of `path`'s first parts lead to an account's home folder, that
+/// folder included: this account's (`home`), or another beside it.
+fn account_parts(path: &[&str], home: &[&str]) -> usize {
+    let Some((_, homes)) = home.split_last() else {
+        return 0;
+    };
+    let within = |folder: &[&str]| {
+        path.len() >= folder.len()
+            && path
+                .iter()
+                .zip(folder)
+                .all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+    };
+    // A home right under the drive or "/" (Linux's /root) has no homes beside it.
+    let has_siblings = homes.iter().any(|part| !part.ends_with(':'));
+    if within(home) || (has_siblings && within(homes)) {
+        home.len()
+    } else {
+        0
+    }
+}
+
+/// The folder of the file `source` as another app sees it: the name of its
+/// source's folder `root` and the path inside it. A drive, a home folder's name
+/// (the account's name) and everything above it are left out.
+fn shown_folder(source: &str, root: &str, home: &[&str]) -> Option<String> {
+    let source = parts(source);
+    let folders = &source[..source.len().saturating_sub(1)];
+    let drive = usize::from(folders.first().is_some_and(|part| part.ends_with(':')));
+    let from = parts(root)
+        .len()
+        .saturating_sub(1)
+        .max(drive)
+        .max(account_parts(folders, home));
+    folders
+        .get(from..)
+        .filter(|shown| !shown.is_empty())
+        .map(|shown| shown.join("/"))
+}
+
 impl Shared {
     async fn load(engine: &RAGEngine, scope: &SharedScope) -> anyhow::Result<Self> {
         let rows = engine.document_sources().await?;
@@ -262,13 +310,15 @@ impl Shared {
             .into_iter()
             .map(|row| (row.source, row.title))
             .collect();
-        Ok(Self::of(&rows, &titles, scope))
+        let home = dirs::home_dir().map(|home| normalize_path(&home.to_string_lossy()));
+        Ok(Self::of(&rows, &titles, scope, home.as_deref()))
     }
 
     fn of(
         rows: &[DocumentSourceRow],
         titles: &HashMap<String, String>,
         scope: &SharedScope,
+        home: Option<&str>,
     ) -> Self {
         let files: BTreeSet<String> = scope.files.iter().map(|f| normalize_path(f)).collect();
         let by_source = |row: &DocumentSourceRow| scope.source_ids.contains(&row.space_id);
@@ -293,9 +343,30 @@ impl Shared {
         let mixed = rows
             .iter()
             .any(|row| source_ids.contains(&row.space_id) && !shareable(row));
-        // Folder names come from the shared rows alone, so they cannot depend
-        // on (or tell of) anything else in the library.
-        let summaries = summarise_sources(&shared_rows);
+        // Folder names come from the shared sources' rows alone, so they cannot
+        // depend on (or tell of) anything else in the library. A file shared or
+        // indexed on its own has none: its folder was never picked.
+        let whole: Vec<DocumentSourceRow> = shared_rows
+            .iter()
+            .filter(|row| by_source(row))
+            .cloned()
+            .collect();
+        let roots: HashMap<String, String> = summarise_sources(&whole)
+            .into_iter()
+            .filter(|source| source.files > 1)
+            .filter_map(|source| Some((source.source_id, source.folder?)))
+            .collect();
+        let home = home.map(parts).unwrap_or_default();
+        let mut folders: HashMap<&str, &str> = HashMap::new();
+        for row in &whole {
+            if let Some(root) = roots.get(&row.space_id) {
+                // A file of two sources is shown in the closer folder.
+                let shown = folders.entry(&row.source).or_insert(root);
+                if root.len() > shown.len() {
+                    *shown = root;
+                }
+            }
+        }
         // A file indexed by two sources is one document.
         let mut by_path: BTreeMap<&str, &str> = BTreeMap::new();
         for row in &shared_rows {
@@ -306,12 +377,13 @@ impl Shared {
             .into_iter()
             .map(|(source, id)| {
                 let title = titles.get(source).map(String::as_str);
-                let shown = shown_path(source, &summaries);
                 SharedDocument {
                     id: id.to_string(),
                     source: source.to_string(),
                     name: file_name(source, title),
-                    folder: shown.rsplit_once('/').map(|(folder, _)| folder.to_string()),
+                    folder: folders
+                        .get(source)
+                        .and_then(|root| shown_folder(source, root, &home)),
                     title: shown_title(source, title),
                 }
             })
@@ -390,19 +462,38 @@ fn context(scope: RunScope) -> ToolContext {
     ToolContext::new("library-mcp", "library-mcp", events).with_scope(Arc::new(scope))
 }
 
-/// An in-app tool's error, for another app. Its own words are kept only where
-/// they are about a document already known to be shared; the Activity log gets
-/// `recorded` instead, because they can name the document.
-fn tool_failure(error: &ToolError, recorded: &str) -> Answer {
-    match error {
-        ToolError::NotFound(why) | ToolError::Unavailable(why) => Answer {
-            text: why.clone(),
-            outcome: Outcome::Refused(recorded.to_string()),
-        },
-        other => {
-            tracing::warn!(target: LOG, error = %other, "a library request failed");
-            Answer::failed()
+/// A search's error, for another app: never the in-app tool's own words, which
+/// name tools and settings the other app does not have.
+fn search_failure(error: &ToolError) -> Answer {
+    if matches!(error, ToolError::Unavailable(_)) {
+        return Answer::refused(NOT_READY);
+    }
+    tracing::warn!(target: LOG, error = %error, "a library search failed");
+    Answer::failed()
+}
+
+/// A read's error, for another app, in this server's own words. The Activity
+/// log gets [`NOT_READ`] whatever the reason.
+fn read_failure(error: &ReadError) -> Answer {
+    let text = match error {
+        ReadError::NoPages => {
+            "This document has no pages. Leave page out, or pass offset.".to_string()
         }
+        ReadError::NoSuchPage { page, last } => {
+            format!("There is no page {page}: the document has pages 1 to {last}.")
+        }
+        ReadError::NoText { .. } => "There is no text at this place.".to_string(),
+        ReadError::Unreadable { .. } => {
+            "Shodh could not read the file. It may have been moved or deleted.".to_string()
+        }
+        ReadError::Tool(error) => {
+            tracing::warn!(target: LOG, error = %error, "a library read failed");
+            return Answer::failed();
+        }
+    };
+    Answer {
+        text,
+        outcome: Outcome::Refused(NOT_READ.to_string()),
     }
 }
 
@@ -462,7 +553,7 @@ async fn search(
     let output = SearchDocumentsTool::new(engine.clone())
         .execute(json!({ "query": query, "k": k }), &context(scope))
         .await
-        .map_err(|e| tool_failure(&e, "Search is not ready yet."))?;
+        .map_err(|e| search_failure(&e))?;
     let mut documents = BTreeSet::new();
     let passages: Vec<Value> = passages_of(output.detail)
         .iter()
@@ -472,9 +563,6 @@ async fn search(
             let mut fields = document.describe();
             fields.insert("document".into(), json!(name));
             passage_fields(&mut fields, name, passage);
-            if let Some(score) = passage["score"].as_f64() {
-                fields.insert("score".into(), json!((score * 1000.0).round() / 1000.0));
-            }
             Some((document.id.clone(), Value::Object(fields)))
         })
         .take(limit)
@@ -497,28 +585,27 @@ async fn read(
     let Some(document) = shared.by_id(&args.document_id) else {
         return Err(Answer::refused(NOT_FOUND));
     };
-    let mut wanted = json!({ "path": document.source });
-    match (args.page, args.offset) {
-        (Some(_), Some(_)) => {
-            return Err(Answer::refused("Pass page or offset, not both."));
-        }
-        (Some(0), None) => return Err(Answer::refused("Pages are numbered from 1.")),
-        (Some(page), None) => wanted["page"] = json!(page),
-        (None, Some(start)) => {
-            wanted["range"] =
-                json!({ "start": start, "end": start.saturating_add(MAX_RANGE_CHARS) });
-        }
-        (None, None) => {}
-    }
+    let selection = match (args.page, args.offset) {
+        (Some(0), _) => return Err(Answer::refused("Pages are numbered from 1.")),
+        (Some(page), offset) => Selection::PageFrom {
+            page: usize::try_from(page).unwrap_or(usize::MAX),
+            start: offset.unwrap_or(0),
+        },
+        (None, Some(start)) => Selection::Range {
+            start,
+            end: start.saturating_add(MAX_RANGE_CHARS),
+        },
+        (None, None) => Selection::Beginning,
+    };
     let scope = RunScope {
         files: vec![document.source.clone()],
         restricted: true,
         ..RunScope::default()
     };
     let output = OpenDocumentTool::new(engine.clone())
-        .execute(wanted, &context(scope))
+        .read_part(&document.source, selection, &context(scope))
         .await
-        .map_err(|e| tool_failure(&e, "That part of the document could not be read."))?;
+        .map_err(|e| read_failure(&e))?;
     let detail = output.detail.unwrap_or(Value::Null);
     let mut body = document.describe();
     body.insert("location".into(), detail["location"].clone());
@@ -633,6 +720,8 @@ mod tests {
         ]
     }
 
+    const HOME: &str = "c:/users/asha";
+
     fn scope(sources: &[&str], files: &[&str]) -> SharedScope {
         SharedScope {
             source_ids: sources.iter().map(|s| s.to_string()).collect(),
@@ -647,10 +736,10 @@ mod tests {
     #[test]
     fn only_the_files_of_shared_sources_are_reachable() {
         let rows = library();
-        let none = Shared::of(&rows, &HashMap::new(), &SharedScope::default());
+        let none = Shared::of(&rows, &HashMap::new(), &SharedScope::default(), Some(HOME));
         assert!(none.documents.is_empty() && none.source_ids.is_empty() && none.files.is_empty());
 
-        let papers = Shared::of(&rows, &HashMap::new(), &scope(&["papers"], &[]));
+        let papers = Shared::of(&rows, &HashMap::new(), &scope(&["papers"], &[]), Some(HOME));
         assert_eq!(ids(&papers), ["d2", "d1"]);
         assert!(
             papers.mixed,
@@ -660,13 +749,13 @@ mod tests {
         // Chat uploads and Slack stay out even when a workspace names them.
         let more = scope(&["papers", "chat-uploads:w1", "slack:t:c"], &[]);
         assert_eq!(
-            ids(&Shared::of(&rows, &HashMap::new(), &more)),
+            ids(&Shared::of(&rows, &HashMap::new(), &more, Some(HOME))),
             ["d2", "d1"]
         );
 
         // One file of a source that is not shared: that file alone.
         let single = scope(&[], &["c:/users/asha/private/papers/lease.pdf"]);
-        let shared = Shared::of(&rows, &HashMap::new(), &single);
+        let shared = Shared::of(&rows, &HashMap::new(), &single, Some(HOME));
         assert_eq!(ids(&shared), ["d7"]);
         assert!(shared.source_ids.is_empty(), "its source is not searched");
     }
@@ -676,7 +765,7 @@ mod tests {
         let rows = library();
         // "private" holds a folder of the same name; with only "papers"
         // shared, that must not show.
-        let shared = Shared::of(&rows, &HashMap::new(), &scope(&["papers"], &[]));
+        let shared = Shared::of(&rows, &HashMap::new(), &scope(&["papers"], &[]), Some(HOME));
         let text = list(
             &shared,
             &ListArgs {
@@ -689,6 +778,128 @@ mod tests {
         assert!(text.contains("\"folder\":\"papers/ann\""), "{text}");
         for hidden in ["asha", "users", "private", "will", ".env", "note:"] {
             assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+
+        // Folders as another app sees them, by document id.
+        let folders = |rows: &[DocumentSourceRow], scope: &SharedScope, home: &str| {
+            let shared = Shared::of(rows, &HashMap::new(), scope, Some(home));
+            let mut folders: Vec<(String, Option<String>)> = shared
+                .documents
+                .into_iter()
+                .map(|d| (d.id, d.folder))
+                .collect();
+            folders.sort();
+            folders
+        };
+        let shown = |id: &str, folder: Option<&str>| (id.to_string(), folder.map(String::from));
+
+        // Two files dropped from one folder are a source each, with an internal
+        // id: neither id nor the folder is told, nor a single picked file's.
+        let dropped = [
+            row("d1", "src-81f2", "c:/users/asha/tax/a.pdf"),
+            row("d2", "src-93c7", "c:/users/asha/tax/b.pdf"),
+            row("d3", "src-other", "c:/users/asha/tax/c.pdf"),
+            row("d4", "src-other", "c:/users/asha/tax/d.pdf"),
+        ];
+        let picked = scope(&["src-81f2", "src-93c7"], &["c:/users/asha/tax/c.pdf"]);
+        assert_eq!(
+            folders(&dropped, &picked, HOME),
+            [shown("d1", None), shown("d2", None), shown("d3", None)]
+        );
+
+        // Two folders of one name: the name, never the id that tells them apart in Shodh.
+        let twins = [
+            row("d1", "src-1", "c:/users/asha/x/papers/a.pdf"),
+            row("d2", "src-1", "c:/users/asha/x/papers/b.pdf"),
+            row("d3", "src-2", "d:/y/papers/a.pdf"),
+            row("d4", "src-2", "d:/y/papers/b.pdf"),
+        ];
+        assert!(folders(&twins, &scope(&["src-1", "src-2"], &[]), HOME)
+            .iter()
+            .all(|(_, folder)| folder.as_deref() == Some("papers")));
+
+        // The home folder, one above it, a whole drive and another account's home.
+        let home = [
+            row("d1", "home", "c:/users/asha/a.pdf"),
+            row("d2", "home", "c:/users/asha/tax/2025/b.pdf"),
+        ];
+        let below = [shown("d1", None), shown("d2", Some("tax/2025"))];
+        assert_eq!(folders(&home, &scope(&["home"], &[]), HOME), below);
+        let drive = [
+            row("d1", "all", "c:/users/asha/a.pdf"),
+            row("d2", "all", "c:/users/ravi/tax/b.pdf"),
+            row("d3", "all", "c:/work/c.pdf"),
+            row("d4", "all", "c:/d.pdf"),
+        ];
+        let below = [
+            shown("d1", None),
+            shown("d2", Some("tax")),
+            shown("d3", Some("work")),
+            shown("d4", None),
+        ];
+        assert_eq!(folders(&drive, &scope(&["all"], &[]), HOME), below);
+        let mac = [
+            row("d1", "all", "/Users/Asha/a.pdf"),
+            row("d2", "all", "/Users/Asha/Tax/b.pdf"),
+            row("d3", "all", "/Users/Ravi/Letters/c.pdf"),
+        ];
+        let below = [
+            shown("d1", None),
+            shown("d2", Some("Tax")),
+            shown("d3", Some("Letters")),
+        ];
+        assert_eq!(folders(&mac, &scope(&["all"], &[]), "/Users/Asha"), below);
+        // Linux's root account: no other homes beside it.
+        let root = [
+            row("d1", "root", "/root/a.pdf"),
+            row("d2", "root", "/root/tax/b.pdf"),
+            row("d3", "data", "/data/c.pdf"),
+            row("d4", "data", "/data/d.pdf"),
+        ];
+        let below = [
+            shown("d1", None),
+            shown("d2", Some("tax")),
+            shown("d3", Some("data")),
+            shown("d4", Some("data")),
+        ];
+        assert_eq!(
+            folders(&root, &scope(&["root", "data"], &[]), "/root"),
+            below
+        );
+    }
+
+    #[test]
+    fn errors_name_nothing_the_other_app_does_not_have() {
+        let texts = [
+            search_failure(&ToolError::Unavailable(
+                "Tell the user to wait; see Ask.".into(),
+            )),
+            read_failure(&ReadError::NoPages),
+            read_failure(&ReadError::NoSuchPage { page: 9, last: 3 }),
+            read_failure(&ReadError::NoText {
+                location: "characters 9–9 of 3".into(),
+                title: "Will".into(),
+            }),
+            read_failure(&ReadError::Unreadable {
+                file: "will.pdf".into(),
+            }),
+            read_failure(&ReadError::Tool(ToolError::NotFound(
+                "will.pdf is not indexed; use search_documents.".into(),
+            ))),
+        ]
+        .map(|answer| answer.text.to_lowercase());
+        assert!(texts[2].contains("pages 1 to 3"), "{}", texts[2]);
+        for text in texts {
+            for hidden in [
+                "range",
+                "search_documents",
+                "passage",
+                "index",
+                "ask",
+                "will",
+            ] {
+                assert!(!text.contains(hidden), "{hidden} in {text}");
+            }
         }
     }
 
@@ -719,7 +930,7 @@ mod tests {
         let rows: Vec<DocumentSourceRow> = (0..MAX_LISTED + 5)
             .map(|i| row(&format!("d{i:03}"), "s", &format!("c:/s/{i:03}.pdf")))
             .collect();
-        let shared = Shared::of(&rows, &HashMap::new(), &scope(&["s"], &[]));
+        let shared = Shared::of(&rows, &HashMap::new(), &scope(&["s"], &[]), Some(HOME));
         let page = |offset| {
             let answer = list(
                 &shared,

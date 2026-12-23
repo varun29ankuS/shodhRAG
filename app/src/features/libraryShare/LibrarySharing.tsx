@@ -17,6 +17,8 @@ import type { ConnectStep, LibrarySharingStatus } from './shareModel';
 /** Requests arrive in bursts, and one is in the Activity log a moment after it is announced. */
 const RELOAD_AFTER_MS = 400;
 const COPIED_MS = 2000;
+/** "1 minute ago" is counted in minutes. */
+const CLOCK_MS = 60_000;
 const LABEL = 'm-0 text-small font-medium text-shodh-text-secondary';
 
 /** One app: Connect shows what to copy and where it goes. */
@@ -80,7 +82,7 @@ function ConnectApp({ step }: { step: ConnectStep }) {
  * enforces both (`library_share.rs`), this card only shows and changes them.
  */
 export default function LibrarySharing() {
-  const { workspaces } = useWorkspaces();
+  const { workspaces, status: listStatus, error: listError } = useWorkspaces();
   const [status, setStatus] = useState<LibrarySharingStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -125,12 +127,18 @@ export default function LibrarySharing() {
     };
   }, [load]);
 
+  useEffect(() => {
+    const clock = window.setInterval(() => setNow(new Date()), CLOCK_MS);
+    return () => window.clearInterval(clock);
+  }, []);
+
   const save = async (enabled: boolean, picked: string[]) => {
     setSaving(true);
     try {
       const next = await invoke<LibrarySharingStatus>('set_library_sharing', { enabled, workspaces: picked });
       asked.current += 1;
       setStatus(next);
+      setNow(new Date());
     } catch (e) {
       notify.error(tr('settings.librarySharing.notSaved'), { description: errorText(e) });
       load();
@@ -168,9 +176,12 @@ export default function LibrarySharing() {
         <>
           <div role="group" aria-labelledby={`${headingId}-workspaces`} className="flex flex-col gap-2">
             <p id={`${headingId}-workspaces`} className={LABEL}>{tr('settings.librarySharing.sharedWorkspaces')}</p>
-            {workspaces.length === 0 ? (
+            {listStatus === 'error' && <p role="alert" className="m-0 text-small text-shodh-error">{listError}</p>}
+            {listStatus === 'loading' && <p role="status" className="m-0 text-small text-shodh-text-muted">{tr('settings.librarySharing.loading')}</p>}
+            {listStatus === 'ready' && workspaces.length === 0 && (
               <p className="m-0 text-small text-shodh-text-muted">{tr('settings.librarySharing.noWorkspaces')}</p>
-            ) : (
+            )}
+            {workspaces.length > 0 && (
               <div className="flex flex-wrap gap-x-5 gap-y-2">
                 {workspaces.map(w => (
                   <label key={w.id} className="inline-flex items-center gap-2 min-w-0 max-w-full text-small text-shodh-text">

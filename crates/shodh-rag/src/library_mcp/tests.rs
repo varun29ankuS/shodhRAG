@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{Notify, RwLock};
 
-use super::bridge::{self, CLOSED, MODERN_VERSION, NOT_LISTENING};
+use super::bridge::{self, supported_versions, CLOSED, MODERN_VERSION, NOT_LISTENING};
 use super::endpoint::{connect, Endpoint};
 use super::library::{Outcome, CONNECT, LIST_DOCUMENTS, READ_DOCUMENT, SEARCH_LIBRARY, TOOLS};
 use super::lock;
@@ -336,7 +336,8 @@ async fn another_app_gets_a_passage_with_its_page_and_nothing_unshared() {
     );
     let page = first["page"].as_str().unwrap();
     assert_eq!(first["cite_as"], format!("Harbour.pdf, p. {page}"));
-    assert!(first["score"].is_number());
+    // A keyword score depends on the whole library, unshared documents included.
+    assert!(first.get("score").is_none());
     let id = first["document_id"].as_str().unwrap().to_string();
     // The private document says the same words and is nowhere in the answer;
     // neither is any path of this computer.
@@ -396,6 +397,63 @@ async fn another_app_gets_a_passage_with_its_page_and_nothing_unshared() {
     assert!(lock(&library.host.activity)
         .iter()
         .any(|a| a.tool == CONNECT && a.client == "shodh"));
+}
+
+/// A page longer than one answer says where to read on, and that offset with
+/// the same page gives the rest, still cited with its page.
+#[tokio::test]
+async fn a_page_longer_than_an_answer_can_be_read_to_its_end() {
+    let library = Box::pin(Library::open()).await;
+    // 110 lines of small print, about 17,000 characters.
+    let lines: Vec<String> = (0..110)
+        .map(|n| {
+            format!(
+                "Entry {n} of the harbour ledger lists the boats that came in, the cargo they \
+                 carried, the weather on the pier and the name of the person who wrote it down."
+            )
+        })
+        .collect();
+    let page = lines
+        .iter()
+        .zip(0u8..)
+        .map(|(line, n)| text(40.0, 740.0 - 6.0 * f32::from(n), 4.0, line))
+        .collect();
+    let file = library.dir.path().join("papers").join("Ledger.pdf");
+    std::fs::write(&file, build_pdf(&[page], None)).unwrap();
+    Box::pin(library.host.engine.write().await.add_document_from_file(
+        &file,
+        HashMap::from([("space_id".to_string(), "papers".to_string())]),
+    ))
+    .await
+    .unwrap();
+
+    let client = library.client().await;
+    let listed = client
+        .call_tool(LIST_DOCUMENTS, json!({ "name_contains": "ledger" }))
+        .await
+        .unwrap();
+    let id = body(&listed.text)["documents"][0]["document_id"].clone();
+    let client = &client;
+    let read = |args: Value| async move {
+        let answer = client.call_tool(READ_DOCUMENT, args).await.unwrap();
+        assert!(!answer.is_error, "{}", answer.text);
+        body(&answer.text)
+    };
+    let words = |read: &Value| {
+        let passages = read["passages"].as_array().unwrap();
+        assert!(passages
+            .iter()
+            .all(|p| p["cite_as"].as_str().unwrap().ends_with(", p. 1")));
+        let text: Vec<&str> = passages.iter().filter_map(|p| p["text"].as_str()).collect();
+        text.join(" ")
+    };
+    let first = read(json!({ "document_id": id, "page": 1 })).await;
+    let next = first["next_offset"].as_u64().expect("the page was cut");
+    assert!(words(&first).contains("Entry 0 of"));
+    assert!(!words(&first).contains("Entry 109 of"));
+    let rest = read(json!({ "document_id": id, "page": 1, "offset": next })).await;
+    assert!(words(&rest).contains("Entry 109 of"));
+    assert!(rest.get("next_offset").is_none(), "{rest}");
 }
 
 #[tokio::test]
@@ -531,7 +589,7 @@ async fn the_current_protocol_revision_needs_no_handshake() {
     assert_eq!(discovered["id"], "d");
     let result = &discovered["result"];
     assert_eq!(result["resultType"], "complete");
-    assert_eq!(result["supportedVersions"], json!([MODERN_VERSION]));
+    assert_eq!(result["supportedVersions"], json!(supported_versions()));
     assert!(result["capabilities"]["tools"].is_object());
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
@@ -561,7 +619,10 @@ async fn the_current_protocol_revision_needs_no_handshake() {
     assert_eq!(refused["error"]["code"], -32022);
     assert_eq!(
         refused["error"]["data"],
-        json!({ "supported": [MODERN_VERSION], "requested": "2030-01-01" })
+        json!({
+            "supported": ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"],
+            "requested": "2030-01-01"
+        })
     );
     let bare = json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": call });
     assert_eq!(raw.ask(bare).await["error"]["code"], -32602);

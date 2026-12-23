@@ -37,7 +37,8 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 const REQUEST_WAIT: Duration = Duration::from_secs(10);
 /// How long one request may take, waiting for a free place included.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
-/// How long the bridge has to take the reply before the connection closes.
+/// How long the bridge may take to read the reply, and then to close the
+/// connection, before the app closes it.
 const TAKE_WAIT: Duration = Duration::from_secs(10);
 /// Pause after a failed accept, so an error that stays does not spin.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(200);
@@ -105,15 +106,15 @@ fn invisible(c: char) -> bool {
 #[derive(Default)]
 struct Rate {
     recent: VecDeque<Instant>,
-    /// The window's first refusal was recorded.
-    told: bool,
+    /// When a refusal was last recorded.
+    told: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Pace {
     Go,
-    /// Over the limit; `record` for the first refusal only, so a flood of
-    /// requests does not become a flood of Activity entries.
+    /// Over the limit; `record` for one refusal per [`RATE_WINDOW`] at most,
+    /// so a flood of requests does not become a flood of Activity entries.
     Wait {
         record: bool,
     },
@@ -130,11 +131,14 @@ impl Rate {
         }
         if self.recent.len() < MAX_PER_WINDOW {
             self.recent.push_back(now);
-            self.told = false;
             return Pace::Go;
         }
-        let record = !self.told;
-        self.told = true;
+        let record = self
+            .told
+            .is_none_or(|told| now.duration_since(told) >= RATE_WINDOW);
+        if record {
+            self.told = Some(now);
+        }
         Pace::Wait { record }
     }
 }
@@ -143,6 +147,8 @@ struct Shared {
     host: Arc<dyn LibraryHost>,
     running: Arc<Semaphore>,
     rate: Mutex<Rate>,
+    /// [`TAKE_WAIT`]; shorter in a test.
+    take_wait: Duration,
 }
 
 /// An Activity entry that is written whatever happens to its request: a
@@ -184,6 +190,7 @@ impl Server {
             host,
             running: Arc::new(Semaphore::new(MAX_RUNNING)),
             rate: Mutex::default(),
+            take_wait: TAKE_WAIT,
         });
         let task = tokio::spawn(accept_loop(listener, shared, stop.clone()));
         tracing::info!(target: LOG, "the library is shared with other apps on this computer");
@@ -248,13 +255,22 @@ async fn connection(stream: ServerStream, shared: Arc<Shared>) {
         Ok(Ok(Line::TooLong)) => refuse_unread(&shared, "The request is too long."),
         Ok(Ok(Line::End) | Err(_)) | Err(_) => return,
     };
-    if let Err(e) = write_line(&mut writer, &reply).await {
-        tracing::debug!(target: LOG, error = %e, "an answer was not delivered");
-        return;
+    // An end that never reads would otherwise keep its place among
+    // MAX_CONNECTIONS for ever.
+    match tokio::time::timeout(shared.take_wait, write_line(&mut writer, &reply)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            tracing::debug!(target: LOG, error = %e, "an answer was not delivered");
+            return;
+        }
+        Err(_) => {
+            tracing::debug!(target: LOG, "an answer was not taken in time");
+            return;
+        }
     }
     // Closing a pipe can drop what the other end has not read yet, so the
     // bridge closes first.
-    let _ = tokio::time::timeout(TAKE_WAIT, read_line(&mut reader, 0)).await;
+    let _ = tokio::time::timeout(shared.take_wait, read_line(&mut reader, 0)).await;
 }
 
 /// Refuse a request that could not be read.
@@ -376,5 +392,76 @@ mod tests {
         assert_eq!(rate.check(start), Pace::Wait { record: true });
         assert_eq!(rate.check(start), Pace::Wait { record: false });
         assert_eq!(rate.check(start + RATE_WINDOW), Pace::Go);
+    }
+
+    /// Requests spread over the window free one place at a time, so allowed
+    /// and refused requests take turns: still one entry per window.
+    #[test]
+    fn a_steady_overload_is_recorded_once_per_window() {
+        let mut rate = Rate::default();
+        let start = Instant::now();
+        let step = RATE_WINDOW / u32::try_from(MAX_PER_WINDOW).unwrap();
+        for i in 0..MAX_PER_WINDOW as u32 {
+            assert_eq!(rate.check(start + step * i), Pace::Go);
+        }
+        let mut recorded = 0;
+        for i in 0..2 * MAX_PER_WINDOW as u32 {
+            let now = start + RATE_WINDOW + step * i;
+            assert_eq!(rate.check(now), Pace::Go);
+            match rate.check(now) {
+                Pace::Wait { record } => recorded += u32::from(record),
+                Pace::Go => panic!("over the limit at {i}"),
+            }
+        }
+        assert_eq!(recorded, 2, "two windows of overload");
+    }
+
+    /// Answers every request with more text than a socket's buffers hold.
+    #[cfg(unix)]
+    struct LongAnswer(usize);
+
+    #[cfg(unix)]
+    #[async_trait]
+    impl LibraryHost for LongAnswer {
+        async fn scope(&self) -> Result<SharedScope, String> {
+            Err("x".repeat(self.0))
+        }
+        fn engine(&self) -> Arc<RwLock<RAGEngine>> {
+            unreachable!("nothing is shared, so the index is not asked")
+        }
+        fn record(&self, _: Activity) {}
+    }
+
+    /// The other end sends a request, never reads the answer and never closes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_end_that_never_reads_does_not_keep_its_place() {
+        use super::super::wire::MAX_REPLY_BYTES;
+        use tokio::io::AsyncReadExt;
+
+        const LONG: usize = 8 * MAX_REPLY_BYTES;
+        let (ours, mut theirs) = tokio::net::UnixStream::pair().unwrap();
+        let request = Request {
+            v: WIRE_VERSION,
+            client: Client::default(),
+            ask: Ask::Tool {
+                tool: library::LIST_DOCUMENTS.to_string(),
+                args: serde_json::json!({}),
+            },
+        };
+        write_line(&mut theirs, &request).await.unwrap();
+        let shared = Arc::new(Shared {
+            host: Arc::new(LongAnswer(LONG)),
+            running: Arc::new(Semaphore::new(MAX_RUNNING)),
+            rate: Mutex::default(),
+            take_wait: Duration::from_millis(200),
+        });
+        tokio::time::timeout(Duration::from_secs(30), connection(ours, shared))
+            .await
+            .expect("the connection was kept open");
+        // The answer had started and did not fit, so the write was what waited.
+        let mut taken = Vec::new();
+        theirs.read_to_end(&mut taken).await.unwrap();
+        assert!(!taken.is_empty() && taken.len() < LONG, "{}", taken.len());
     }
 }

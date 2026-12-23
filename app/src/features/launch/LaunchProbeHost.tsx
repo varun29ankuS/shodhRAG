@@ -48,6 +48,7 @@ import type { TranscriptAction, TranscriptState } from '../agent/reducer';
 import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
+import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
 import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
@@ -456,6 +457,21 @@ export function LaunchProbeHost(): null {
           if (button.getAttribute('aria-expanded') === wanted) button.click();
           button.closest(`[data-testid="${LIBRARY_SHARING_CARD}"]`)?.scrollIntoView({ block: 'start' });
         });
+      } else if (payload.kind === 'show' && payload.view === 'settings-screen') {
+        // Settings at its Screen part (the screen shortcut), as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
         reviewRef.current?.close();

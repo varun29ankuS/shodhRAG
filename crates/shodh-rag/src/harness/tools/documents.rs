@@ -44,8 +44,14 @@ impl OpenDocumentTool {
 
 /// What part of the document to return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Selection {
+pub(crate) enum Selection {
     Page(usize),
+    /// A page from its `start`th character on, to read on where a long page
+    /// was cut ([`Read::next_start`]).
+    PageFrom {
+        page: usize,
+        start: usize,
+    },
     Range {
         start: usize,
         end: usize,
@@ -62,7 +68,58 @@ enum Selection {
 
 impl Selection {
     fn wants_page(self) -> bool {
-        matches!(self, Selection::Page(_) | Selection::PageOrRange { .. })
+        matches!(
+            self,
+            Selection::Page(_) | Selection::PageFrom { .. } | Selection::PageOrRange { .. }
+        )
+    }
+}
+
+/// Why part of a document could not be read. In the app it becomes a
+/// [`ToolError`] in words that name the app's own tools; the library server
+/// (`library_mcp`) has other words for it.
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    NoPages,
+    NoSuchPage {
+        page: usize,
+        last: usize,
+    },
+    NoText {
+        location: String,
+        title: String,
+    },
+    /// The indexed file is gone or cannot be parsed.
+    Unreadable {
+        file: String,
+    },
+    Tool(ToolError),
+}
+
+impl From<ToolError> for ReadError {
+    fn from(error: ToolError) -> Self {
+        ReadError::Tool(error)
+    }
+}
+
+impl From<ReadError> for ToolError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::NoPages => ToolError::NotFound(
+                "This document has no page structure; request a character range instead"
+                    .to_string(),
+            ),
+            ReadError::NoSuchPage { page, last } => ToolError::NotFound(format!(
+                "Page {page} not found; the document has pages 1 to {last}"
+            )),
+            ReadError::NoText { location, title } => {
+                ToolError::NotFound(format!("No text found at {location} of {title}"))
+            }
+            ReadError::Unreadable { file } => ToolError::Unavailable(format!(
+                "{file} is indexed but could not be read from disk. It may have been moved or deleted; re-index its folder."
+            )),
+            ReadError::Tool(error) => error,
+        }
     }
 }
 
@@ -177,11 +234,9 @@ fn parsed_pages(parsed: &ParsedDocument) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn page_text(pages: &[(usize, String)], page: usize) -> Result<String, ToolError> {
+fn page_text(pages: &[(usize, String)], page: usize) -> Result<String, ReadError> {
     if pages.is_empty() {
-        return Err(ToolError::NotFound(
-            "This document has no page structure; request a character range instead".to_string(),
-        ));
+        return Err(ReadError::NoPages);
     }
     let text: Vec<&str> = pages
         .iter()
@@ -190,9 +245,7 @@ fn page_text(pages: &[(usize, String)], page: usize) -> Result<String, ToolError
         .collect();
     if text.is_empty() {
         let last = pages.iter().map(|(p, _)| *p).max().unwrap_or(1);
-        return Err(ToolError::NotFound(format!(
-            "Page {page} not found; the document has pages 1 to {last}"
-        )));
+        return Err(ReadError::NoSuchPage { page, last });
     }
     Ok(text.join("\n"))
 }
@@ -230,7 +283,8 @@ struct Read {
     segments: Vec<Segment>,
     /// How to continue when the selection was cut.
     hint: Option<String>,
-    /// The character a range read continues from when it was cut.
+    /// The character the read continues from when it was cut: of the page for
+    /// a page read, else of the document.
     next_start: Option<usize>,
 }
 
@@ -311,6 +365,32 @@ fn pack(units: Vec<Unit>, max: usize, sep: &str) -> Vec<Segment> {
         }
     }
     out.extend(current.map(|(s, _)| s));
+    out
+}
+
+/// The characters of `units` joined by `sep`.
+fn units_chars(units: &[Unit], sep: &str) -> usize {
+    let text: usize = units.iter().map(|u| u.text.chars().count()).sum();
+    text + units.len().saturating_sub(1) * sep.chars().count()
+}
+
+/// `units` without the first `start` characters of them joined by `sep`; a
+/// unit that `start` falls into keeps the rest of its text.
+fn skip_units(units: Vec<Unit>, start: usize, sep: &str) -> Vec<Unit> {
+    let gap = sep.chars().count();
+    let mut begin = 0usize;
+    let mut out = Vec::new();
+    for mut unit in units {
+        let end = begin + unit.text.chars().count();
+        if end > start {
+            if begin < start {
+                unit.text = unit.text.chars().skip(start - begin).collect();
+                unit.region = None;
+            }
+            out.push(unit);
+        }
+        begin = end + gap;
+    }
     out
 }
 
@@ -437,13 +517,46 @@ fn range_segments(slice: &str, pages: &[(usize, String)]) -> Vec<Segment> {
     segments
 }
 
+/// What a selection holds: its passages, where they are, how to continue in
+/// words, and the character to continue from.
+type Part = (Vec<Segment>, String, Option<String>, Option<usize>);
+
+/// Page `page` from its `start`th character on, up to [`MAX_RANGE_CHARS`].
+fn page_part(
+    parsed: &ParsedDocument,
+    pages: &[(usize, String)],
+    page: usize,
+    start: usize,
+) -> Result<Part, ReadError> {
+    const SEP: &str = "\n\n";
+    let text = page_text(pages, page)?;
+    let units = block_units(parsed, page, &text).unwrap_or_else(|| paragraph_units(&text));
+    let total = units_chars(&units, SEP);
+    let units = skip_units(units, start, SEP);
+    let left = units_chars(&units, SEP);
+    let units = limit_units(units, MAX_RANGE_CHARS, SEP);
+    let more = left - units_chars(&units, SEP);
+    let next = (more > 0).then(|| total - more);
+    let hint = next.map(|_| format!("[page truncated: {more} more characters]"));
+    let mut segments = pack(units, MAX_READ_PASSAGE_CHARS, SEP);
+    for segment in &mut segments {
+        segment.page = Some(page.to_string());
+    }
+    let location = if start == 0 {
+        format!("page {page}")
+    } else {
+        format!("page {page} from character {start}")
+    };
+    Ok((segments, location, hint, next))
+}
+
 /// Select and cut the requested part of a parsed document. `pages` are its
 /// page texts (from the parser, or read from the PDF directly).
 fn render(
     parsed: &ParsedDocument,
     pages: &[(usize, String)],
     selection: Selection,
-) -> Result<Read, ToolError> {
+) -> Result<Read, ReadError> {
     let (selection, note) = match selection {
         Selection::PageOrRange { page, start, end } => {
             if pages.is_empty() {
@@ -461,26 +574,8 @@ fn render(
         other => (other, None),
     };
     let (segments, location, hint, next_start) = match selection {
-        Selection::Page(page) => {
-            let text = page_text(pages, page)?;
-            let total = text.chars().count();
-            let hint = (total > MAX_RANGE_CHARS).then(|| {
-                format!(
-                    "[page truncated: {} more characters]",
-                    total - MAX_RANGE_CHARS
-                )
-            });
-            let units = block_units(parsed, page, &text).unwrap_or_else(|| paragraph_units(&text));
-            let mut segments = pack(
-                limit_units(units, MAX_RANGE_CHARS, "\n\n"),
-                MAX_READ_PASSAGE_CHARS,
-                "\n\n",
-            );
-            for segment in &mut segments {
-                segment.page = Some(page.to_string());
-            }
-            (segments, format!("page {page}"), hint, None)
-        }
+        Selection::Page(page) => page_part(parsed, pages, page, 0)?,
+        Selection::PageFrom { page, start } => page_part(parsed, pages, page, start)?,
         Selection::Range { start, end } => {
             let (slice, total) = slice_chars(&parsed.content, start, end);
             let shown_end = start + slice.chars().count();
@@ -514,9 +609,9 @@ fn render(
             )
         }
         Selection::PageOrRange { .. } => {
-            return Err(ToolError::Failed(
+            return Err(ReadError::Tool(ToolError::Failed(
                 "internal error: page-or-range was not resolved".to_string(),
-            ))
+            )))
         }
     };
     let location = match note {
@@ -524,10 +619,10 @@ fn render(
         None => location,
     };
     if segments.is_empty() {
-        return Err(ToolError::NotFound(format!(
-            "No text found at {location} of {}",
-            parsed.title
-        )));
+        return Err(ReadError::NoText {
+            location,
+            title: parsed.title.clone(),
+        });
     }
     Ok(Read {
         title: parsed.title.clone(),
@@ -677,9 +772,21 @@ impl HostTool for OpenDocumentTool {
                 reasons: "pass `passage` (the number of one of its search results) or `path` (its file name)".to_string(),
             })?,
         };
-        check_requested_path(requested)?;
         let selection = selection(&args)?;
+        Ok(self.read_part(requested, selection, ctx).await?)
+    }
+}
 
+impl OpenDocumentTool {
+    /// Read `selection` of the one indexed file `requested` names, as far as
+    /// the run's scope allows it.
+    pub(crate) async fn read_part(
+        &self,
+        requested: &str,
+        selection: Selection,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ReadError> {
+        check_requested_path(requested)?;
         let matches = {
             let rag = self.rag.read().await;
             rag.find_indexed_sources(requested)
@@ -688,29 +795,29 @@ impl HostTool for OpenDocumentTool {
         };
         let source = match matches.as_slice() {
             [] => {
-                return Err(ToolError::NotFound(format!(
+                return Err(ReadError::Tool(ToolError::NotFound(format!(
                     "{} is not an indexed file. Name a document by the number of one of its passages from search_documents.",
                     file_name(requested)
-                )))
+                ))))
             }
             [one] => one.clone(),
             many => match super::document_named(ctx, requested)? {
                 // Several indexed files have this name; the one this conversation found is meant.
                 Some(found) if many.contains(&found.path) => found.path,
                 _ => {
-                    return Err(ToolError::NotFound(format!(
+                    return Err(ReadError::Tool(ToolError::NotFound(format!(
                         "{} matches {} indexed files; name the one you mean by the number of one of its passages from search_documents.",
                         file_name(requested),
                         many.len()
-                    )))
+                    ))))
                 }
             },
         };
         if source.contains("://") {
-            return Err(ToolError::Forbidden(
+            return Err(ReadError::Tool(ToolError::Forbidden(
                 "Only indexed files can be opened; calendar items and notes are not files"
                     .to_string(),
-            ));
+            )));
         }
         if !ctx.scope().allows_path(&source) {
             // A file of a source the scope searches (a workspace's chat
@@ -728,19 +835,19 @@ impl HostTool for OpenDocumentTool {
                 .map(|row| row.space_id)
                 .collect();
             if !may_open(ctx.scope(), &source, &owners) {
-                return Err(ToolError::Forbidden(
+                return Err(ReadError::Tool(ToolError::Forbidden(
                     ctx.scope().outside_message(&file_name(&source)),
-                ));
+                )));
             }
         }
 
         // A file that may hold secrets is never read to the model, even when an
         // index from before that rule still names it.
         if let Some(reason) = crate::indexing::secret_file_reason(Path::new(&source)) {
-            return Err(ToolError::Forbidden(format!(
+            return Err(ReadError::Tool(ToolError::Forbidden(format!(
                 "{} is not opened: {reason}.",
                 file_name(&source)
-            )));
+            ))));
         }
         let path = source.clone();
         let wants_page = selection.wants_page();
@@ -757,11 +864,8 @@ impl HostTool for OpenDocumentTool {
         })
         .await
         .map_err(|e| ToolError::Failed(format!("Reading the document was interrupted: {e}")))?
-        .map_err(|e| {
-            ToolError::Unavailable(format!(
-                "{} is indexed but could not be read from disk. It may have been moved or deleted; re-index its folder.",
-                file_name(&source)
-            ))
+        .map_err(|_| ReadError::Unreadable {
+            file: file_name(&source),
         })?;
         let mut read = render(&parsed, &pages, selection)?;
         // The file is read again from disk: what the model reads is redacted as
@@ -1165,7 +1269,7 @@ mod tests {
         assert!(out.text_for_model.contains("second page"));
         assert!(out.text_for_model.starts_with(UNTRUSTED_NOTICE));
         assert_eq!(out.summary_for_ui, "Read Acme MSA, page 2");
-        let missing = render(&parsed, &pages, Selection::Page(9)).unwrap_err();
+        let missing = ToolError::from(render(&parsed, &pages, Selection::Page(9)).unwrap_err());
         assert_eq!(
             missing.to_string(),
             "Page 9 not found; the document has pages 1 to 2"
@@ -1181,6 +1285,52 @@ mod tests {
         assert!(range.text_for_model.contains("continue with range start=5"));
         let unpaged = doc("plain", &[]);
         assert!(render(&unpaged, &[], Selection::Page(1)).is_err());
+    }
+
+    /// A page longer than one read says where to read on, and reading on from
+    /// there until nothing is left gives the whole page, each word once.
+    #[test]
+    fn a_long_page_is_read_to_its_end() {
+        // Paragraphs of several lengths, one longer than a whole read.
+        let mut n = 0;
+        let paragraphs: Vec<String> = [900, 40, 2600, 7, 1800]
+            .into_iter()
+            .map(|words| {
+                let words: Vec<String> = (0..words)
+                    .map(|_| {
+                        n += 1;
+                        format!("w{n:05}")
+                    })
+                    .collect();
+                words.join(" ")
+            })
+            .collect();
+        let page = paragraphs.join("\n\n");
+        let parsed = doc("", &[(1, page.as_str()), (2, "short page")]);
+        let pages = parsed_pages(&parsed);
+        let mut text = String::new();
+        let mut next = Some(0);
+        let mut reads = 0;
+        while let Some(start) = next {
+            let read = render(&parsed, &pages, Selection::PageFrom { page: 1, start }).unwrap();
+            assert_eq!(read.hint.is_some(), read.next_start.is_some());
+            assert!(read.next_start.is_none_or(|n| n > start), "no progress");
+            assert!(read.segments.iter().all(|s| s.page.as_deref() == Some("1")));
+            for segment in &read.segments {
+                text.push_str(&segment.text);
+            }
+            next = read.next_start;
+            reads += 1;
+        }
+        assert_eq!(reads, page.chars().count().div_ceil(MAX_RANGE_CHARS));
+        let letters = |t: &str| t.split_whitespace().collect::<String>();
+        assert_eq!(letters(&text), letters(&page));
+
+        // A whole page has nothing to read on to, and none past its end.
+        let whole = render(&parsed, &pages, Selection::Page(2)).unwrap();
+        assert_eq!((whole.next_start, whole.hint), (None, None));
+        let past = render(&parsed, &pages, Selection::PageFrom { page: 2, start: 50 });
+        assert!(matches!(past, Err(ReadError::NoText { .. })));
     }
 
     #[test]

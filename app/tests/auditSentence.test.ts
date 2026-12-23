@@ -82,6 +82,9 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'close_to_tray', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'agent_idle_minutes', old: 10, new: 0, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'start_with_windows', old: false, new: true, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'screen_enabled', old: false, new: true, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'screen_shortcut', old: 'Ctrl+Alt+Space', new: 'Ctrl+Alt+K', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'screen_blocked_apps', old: [], new: ['Slack', 'Microsoft Teams'], via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'check_for_updates', old: true, new: false, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'app_update_install', old: '0.0.10', new: '0.0.11', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'memory_learning_stop', old: 'auto', new: 'off', discarded: 3, via: 'ui' } },
@@ -196,6 +199,10 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'library_request', payload: { client: 'cursor', tool: 'read_document', outcome: 'refused', reason: 'No shared document has this id.' } },
   { eventType: 'library_request', payload: { client: 'cursor', tool: 'list_documents', outcome: 'failed' } },
   { eventType: 'library_request', payload: { client: 'Unknown app', tool: 'unknown', outcome: 'stopped' } },
+  // The screen shortcut: a read, and screen text sent to a model
+  { eventType: 'screen_read', payload: { action: 'read', app: 'Google Chrome', method: 'accessibility', words: 214 } },
+  { eventType: 'screen_read', payload: { action: 'read', app: 'Preview', method: 'ocr', words: 88 } },
+  { eventType: 'screen_read', payload: { action: 'sent', app: 'Google Chrome', words: 214, model: 'nemotron-3-super-120b-a12b:free', provider: 'openrouter' } },
 ];
 
 test('a library sharing change says what is shared, and the switch only when it moved', () => {
@@ -217,6 +224,17 @@ test('a library request names the other app as its own claim, and what it did in
   const tools = [...rust.matchAll(/pub const (?:SEARCH_LIBRARY|READ_DOCUMENT|LIST_DOCUMENTS|CONNECT): &str = "([a-z_]+)";/g)].map(m => m[1]);
   assert.equal(tools.length, 4);
   for (const tool of tools) assert.doesNotMatch(said({ client: 'a', tool, outcome: 'done' }), /does not share/, tool);
+});
+
+test('a screen read names the app, the words and how it was read, never the window', () => {
+  const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'screen_read', payload }));
+  assert.equal(said({ action: 'read', app: 'Chrome', method: 'accessibility', words: 214 }), 'Read Chrome (214 words, accessibility)');
+  assert.equal(said({ action: 'read', app: 'Preview', method: 'ocr', words: 1 }), 'Read Preview (1 word, OCR)');
+  assert.equal(
+    said({ action: 'sent', app: 'Chrome', words: 214, model: 'claude-opus-5-5', provider: 'anthropic' }),
+    'Sent screen text from Chrome to claude-opus-5-5 (Anthropic)',
+  );
+  assert.equal(describeEvent({ eventType: 'screen_read', payload: { action: 'read', app: 'Chrome' } }).icon, 'screen');
 });
 
 test('a phone link entry names the phone and never a command id', () => {

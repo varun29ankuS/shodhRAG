@@ -129,10 +129,15 @@ pub enum AuditEventType {
     /// Another AI app on this computer asked for the shared library: its name for
     /// itself, the tool and how it ended, never the question or a path.
     LibraryRequest,
+    /// The user's screen shortcut read a window (`action: read`: the app, how it
+    /// was read and how many words), or screen text was sent to a model
+    /// (`action: sent`: the app, the words, the model and its provider). Never
+    /// the window's title or any of its text.
+    ScreenRead,
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 18] = [
+    pub const ALL: [AuditEventType; 19] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -151,6 +156,7 @@ impl AuditEventType {
         AuditEventType::ScopeChange,
         AuditEventType::PhoneLink,
         AuditEventType::LibraryRequest,
+        AuditEventType::ScreenRead,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -173,6 +179,7 @@ impl AuditEventType {
             AuditEventType::ScopeChange => "scope_change",
             AuditEventType::PhoneLink => "phone_link",
             AuditEventType::LibraryRequest => "library_request",
+            AuditEventType::ScreenRead => "screen_read",
         }
     }
 }
@@ -423,6 +430,10 @@ mod tests {
         assert_eq!(
             "library_request".parse::<AuditEventType>().unwrap(),
             AuditEventType::LibraryRequest
+        );
+        assert_eq!(
+            "screen_read".parse::<AuditEventType>().unwrap(),
+            AuditEventType::ScreenRead
         );
     }
 

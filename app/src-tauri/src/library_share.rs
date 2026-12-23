@@ -473,7 +473,8 @@ pub async fn library_sharing_status(app: AppHandle) -> Result<LibrarySharingStat
     status(&app).await
 }
 
-/// `ids` that name a workspace, once each, with the workspaces' names.
+/// `ids` that name a workspace the person can see, once each, with the workspaces'
+/// names. An archived one is dropped: it would be shared again, unseen, once unarchived.
 async fn known_workspaces(
     workspaces: &WorkspaceState,
     ids: Vec<String>,
@@ -482,7 +483,7 @@ async fn known_workspaces(
         return Err("Too many workspaces.".to_string());
     }
     let listed = workspaces
-        .run(|s| s.list(true))
+        .run(|s| s.list(false))
         .await
         .map_err(|e| e.to_string())?;
     Ok(listed
@@ -649,6 +650,35 @@ mod tests {
             scope(dir.path(), &state).await,
             Err(NONE_PICKED.to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn a_save_keeps_only_workspaces_the_person_can_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = WorkspaceState::at(Some((dir.path().join("shodh.db"), None)));
+        workspace(&state, "ws-open", "open").await;
+        workspace(&state, "ws-archived", "archived").await;
+        let picked = || {
+            let ids = ["ws-open", "ws-archived", "ws-deleted"];
+            known_workspaces(&state, ids.map(str::to_string).to_vec())
+        };
+        let kept = |names: Vec<(String, String)>| {
+            let mut ids: Vec<String> = names.into_iter().map(|(id, _)| id).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(kept(picked().await.unwrap()), ["ws-archived", "ws-open"]);
+        state
+            .run(|s| {
+                let patch = WorkspacePatch {
+                    archived: Some(true),
+                    ..WorkspacePatch::default()
+                };
+                s.update("ws-archived", &patch).map(|_| ())
+            })
+            .await
+            .unwrap();
+        assert_eq!(kept(picked().await.unwrap()), ["ws-open"]);
     }
 
     #[tokio::test]

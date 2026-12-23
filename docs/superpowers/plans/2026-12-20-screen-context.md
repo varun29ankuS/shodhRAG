@@ -19,8 +19,8 @@
 - Nothing is read without the user asking (hotkey, or a Show me click for the small OCR re-check). The agent can never trigger a read.
 - No screenshot or window pixel is written to disk, ever (this includes the Windows OCR path).
 - Password fields (UIA `IsPassword`, AX `AXSecureTextField`) are never read; blocked apps are never read.
-- Default blocked apps: 1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane, Keychain Access. Private-title markers: `InPrivate`, `Incognito`, `Private Browsing`.
-- Default shortcut: `Ctrl+Alt+Space` (Windows), `Option+Shift+Space` (macOS); verified against OS built-ins before Task 7 is merged.
+- Default blocked apps: 1Password, Bitwarden, KeePass, KeePassXC, LastPass, Dashlane, Keychain Access, Passwords (Apple, macOS 15), Proton Pass, NordPass, Enpass, Keeper. Private-title markers: `InPrivate`, `Incognito`, `Private Browsing`.
+- Default shortcut: ``Alt+` `` (Windows), ``Option+` `` (macOS): two keys, the user's choice 2026-12-21 after the collision research in PR B (Ctrl+Alt+Space is AltGr+Space and Claude's quick entry). Checked on real layouts at the gate before PR C.
 - UI labels 1–3 words, one-line messages, no paragraphs. Exact copy where this plan fixes it.
 - Activity never stores the window title.
 - Hotkey chats: tools exactly `search_documents`, `open_document`, `list_sources`; the scope stays when the chat is opened in Ask.
@@ -49,6 +49,21 @@
 PR A branches from `design/screen-context`, so the spec and this plan ship with the first PR; later PRs branch from `master`.
 Each PR: push, open, CI green, screenshots attached for UI changes (Windows + macOS where the feature runs), merge
 per the merge-when-green rule. No release is cut with PR B merged and PR C not merged unless the feature is off.
+
+**Gate before PR C turns the feature on** (CI cannot do these; each is done on real machines and its numbers or
+findings are written into PR C):
+- Read times and walk limits measured on real apps (Chrome, Edge, VS Code, Excel with a long sheet, Acrobat or a PDF
+  viewer, Slack, Teams, Outlook; Safari, Mail, Notes and an Electron app on macOS), on a real Windows machine and a
+  real Mac. A read slower than about 3 s is a bug to fix (spec §5.2); `WalkLimits::DEFAULT` and
+  `MIN_ACCESSIBLE_WORDS` are set from these numbers.
+- `PrintWindow(PW_RENDERFULLCONTENT)` checked on a DPI-unaware window on a monitor scaled above 100%: the capture's
+  size matches the window's physical bounds and OCR boxes land on the text.
+- The default shortcuts checked on real keyboard layouts (including AltGr layouts on Windows and non-US layouts on
+  macOS) and against the apps the PR B research names; the user picks the pair before the defaults ship on.
+- Login pages read in Chrome and Edge (thin tree, so the OCR fallback): with the password hidden, and revealed with
+  the page's eye button. A revealed field is an ordinary text field to the page (`type="text"`), so neither the tree
+  nor the painting-out marks it; what the read then holds is recorded, and the user decides whether that is
+  acceptable before the feature ships on.
 
 ### Task 0: Spike: does a hidden main window still drive the panel? (decides the architecture)
 
@@ -176,7 +191,7 @@ windows.
   - `WindowRead { read_id: String, app: String, title: String, window: ScreenRect, selection: Option<String>, elements: Vec<ScreenElement>, method: ReadMethod, words: usize }`.
   - `ReadOutcome { Read(WindowRead), ShodhInFront, Blocked { app: String }, PrivateWindow { app: String }, Elevated { app: String }, NoText { app: String }, PermissionNeeded(Permission), OcrNeedsNewerMac }`; `Permission { Accessibility, ScreenRecording }`.
 - Produces (in `filter.rs`):
-  - `pub const DEFAULT_BLOCKED_APPS: [&str; 7]` (the constraint list), `pub const PRIVATE_TITLE_MARKERS: [&str; 3]`.
+  - `pub const DEFAULT_BLOCKED_APPS: [&str; 12]` (the constraint list), `pub const PRIVATE_TITLE_MARKERS: [&str; 3]`.
   - `pub fn block_reason(app: &str, title: &str, user_blocked: &[String]) -> Option<ReadOutcome>` (case-insensitive app match; title markers → `PrivateWindow`).
   - `pub fn keep(el: &RawElement) -> bool` (drops password, off-screen, empty-text, zero-size).
   - `pub fn reading_order(els: &mut [RawElement])` (rows by `y` with a tolerance of half the median line height, then `x`).
@@ -297,7 +312,7 @@ windows.
 - Settings copy: row label `Screen`, switch label `Ask about any window`, shortcut field label `Shortcut`, state text `Taken` when `taken`, list label `Never read`.
 
 - [ ] **Step 1: Failing tests**
-  - `screen_prefs_default_off_with_platform_shortcut` (PR B: `enabled == false`; Windows `Ctrl+Alt+Space`, macOS `Option+Shift+Space`). Task 10 changes this test to default on.
+  - `screen_prefs_default_off_with_platform_shortcut` (PR B: `enabled == false`; Windows ``Alt+` ``, macOS ``Option+` ``). Task 10 changes this test to default on.
   - `agent_cannot_write_screen_settings` (extends `denied_keys_are_never_writable`).
   - `registration_happens_only_in_startup_ready` (static scan: `hotkey::register` is called from `startup.rs::startup_ready` and `commands.rs` only, never from `lib.rs` setup).
   - `tip_shows_once` (two registrations → one notice).

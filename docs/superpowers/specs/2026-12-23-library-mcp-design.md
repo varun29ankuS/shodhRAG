@@ -27,8 +27,9 @@ other AI app ──stdio (MCP)── bridge: the Shodh program with `library-mcp
 | **No TCP port.** Windows: a named pipe whose only access entry is this user, remote clients refused, first instance only. macOS and Linux: a 0600 socket in a 0700 folder, with the peer's uid checked. | `docs/FEATURES.md` promises no local server; a port is reachable by every user and, through a browser, by web pages. |
 | The bridge also checks the other end (the pipe's owner, or the socket's owner and peer). | Another user could otherwise create the name first and feed the calling model false passages. |
 | **Three tools:** `search_library`, `read_document`, `list_documents`, on the code of the in-app tools. | The same ranking, pages and scope rules as in Shodh. |
-| Documents are named by the index's own random id, never by path. | An id outside the scope is indistinguishable from one that does not exist, and no path leaves. |
-| **The scope is the picked workspaces' folders and files**, read again from the settings and the workspace store before each request and before its answer leaves. | Unpicking, archiving, deleting or switching off takes effect at once, including for a request in progress. Chat uploads, notes, connector messages and files that look like secrets are never shared. |
+| Documents are named by the index's own random id, never by path. | An id outside the scope is indistinguishable from one that does not exist, and no path leaves. `folder` is the shared folder's name and the path inside it; it is left out for files shared or indexed on their own, and never holds a source's internal id or a home folder's name (the account name). |
+| Search answers have no score; best comes first. | Keyword scores use statistics of the whole library, so a score would say something about documents that are not shared. |
+| **The scope is the picked workspaces' folders and files**, read again from the settings and the workspace store before each request and before its answer leaves. | Unpicking, archiving, deleting or switching off takes effect at once, including for a request in progress. An archived workspace is also dropped from the picked ones at the next change in the card. Chat uploads, notes, connector messages and files that look like secrets are never shared. |
 | **Local-only mode turns sharing off.** The switch is disabled and says so. | Shodh cannot tell whether the other app uses a cloud model, so allowing it would break what Local-only mode promises. The person's choice is kept, and applies again when Local-only mode is off. |
 | Settings restored from a backup come back with sharing off. | The lost change may have been turning it off. |
 | **Connect copies a command or snippet;** Shodh writes no other app's config file. | Nothing of the person's can be damaged, so there is nothing to back up or disconnect. Switching sharing off cuts every app off. |
@@ -37,14 +38,18 @@ other AI app ──stdio (MCP)── bridge: the Shodh program with `library-mcp
 ## 3. Limits
 
 A request is at most 64 KiB and an answer 1 MiB; a search returns at most 10 passages, a list 100 documents.
-32 connections, 4 requests worked on at once, 120 a minute from all apps together, 120 s for one. Over the rate, the
-first refusal is recorded and the rest are only refused, so a flood does not fill the Activity log.
+32 connections, 4 requests worked on at once, 120 a minute from all apps together, 120 s for one. Over the rate, at
+most one refusal a minute is recorded and the rest are only refused, so a flood does not fill the Activity log. An
+app that does not read its answer within 10 s is disconnected, so it cannot hold a place.
+
+A read returns at most 12,000 characters. When more follows, the answer has `next_offset`; passing it as `offset`
+(with the same `page`, if one was read) gives the rest.
 
 ## 4. Activity
 
 Every request is a `library_request` entry: the app's name for itself, the tool, how it ended, how many documents.
 Never the question, a title or a path. The name is untrusted: invisible and direction-changing characters are
-removed, it is cut to 40 characters, and it is shown as "Another app (name)". The entry is queued before the answer
+removed, it is cut to 40 characters, and it is shown as "Another app (name)". Shodh's own assistant, when it reads the log, does not get the name. The entry is queued before the answer
 leaves, also when the other app gives up.
 
 ## 5. Threat model

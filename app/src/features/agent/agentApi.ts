@@ -21,6 +21,14 @@ import type { AttachedContext } from '../ask/imageAttachments';
 
 export const RUNTIME_PROGRESS_EVENT = 'agent_runtime_progress';
 
+/** A conversation's answer waits for a built-in model, before its session exists. */
+export const BUILT_IN_EVENT = 'agent_built_in_model';
+
+export interface BuiltInWait {
+  conversationId: string;
+  model: string;
+}
+
 /** `AgentCommandError` from the backend. */
 export interface AgentError {
   code: FailureCode;
@@ -345,6 +353,8 @@ export const agentApi = {
   steer: (sessionId: string, text: string, steerId: string | null = null, turn: SteerTurn | null = null) =>
     call<string>('agent_steer', { sessionId, text, steerId, turn }),
   abort: (sessionId: string) => call<void>('agent_abort', { sessionId }),
+  /** Stop a conversation's answer whose session does not exist yet: it waits for a built-in model. */
+  stopStart: (conversationId: string) => call<void>('agent_stop_start', { conversationId }),
   /**
    * `forConversation`: also allow what the prompt offered for the rest of the session.
    * `reviewToken`: from the Code command prompt that showed every file it marks reviewed.
@@ -405,6 +415,10 @@ export function useSessionCounts(): SessionCounts | null {
   }, []);
   useTauriEvent(AGENT_SESSIONS_EVENT, isSessionCounts, setCounts);
   return counts;
+}
+
+export function isBuiltInWait(value: unknown): value is BuiltInWait {
+  return typeof value === 'object' && value !== null && typeof (value as BuiltInWait).conversationId === 'string' && typeof (value as BuiltInWait).model === 'string';
 }
 
 /** Runtime download progress while `agentApi.installRuntime` runs. */

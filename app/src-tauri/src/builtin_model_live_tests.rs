@@ -21,11 +21,11 @@ use shodh_rag::harness::{
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
 use shodh_rag::local_models::catalog::{Sampling, CONTEXT_TOKENS, MODELS};
-use shodh_rag::local_models::prefix::Prefix;
 use shodh_rag::local_models::process::GuardCommand;
-use shodh_rag::local_models::{Connection, LocalModels};
+use shodh_rag::local_models::{CancellationToken, Connection, LocalModels};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+use crate::agent_session_commands::fixed_text;
 use crate::agent_tools::{build_registry, testing, AGENT_CANNOT_DO};
 
 /// The longest one answer may take: its tool calls are read and written on a processor.
@@ -103,7 +103,8 @@ fn guard() -> GuardCommand {
 struct Chat {
     session: OmpSession,
     events: UnboundedReceiver<AgentEvent>,
-    /// What starting it took: the first question waits for it too.
+    /// What starting it, and the model when it did not run, took: the first question
+    /// waits for it too.
     starting: Duration,
 }
 
@@ -135,9 +136,8 @@ impl Chat {
         model.env.extend(connection.runtime_env(None));
         model.config_digest = Some(connection.config_digest());
         let profile = AgentProfile::assistant().for_small_context();
-        let (system_prompt, _) = prompt(registry, &profile);
         let started = Instant::now();
-        let prefix = Prefix::new(&system_prompt, &registry.definitions(&profile));
+        let (system_prompt, prefix) = fixed_text(data, registry, &profile, false, false);
         let start = OmpSession::start(SessionConfig {
             launch: LaunchSpec {
                 binary: shodh_rag::harness::sidecar::default_binary_path(data),
@@ -157,7 +157,9 @@ impl Chat {
             grounding: None,
             code: None,
         });
-        let (started_session, _) = tokio::join!(start, models.prepare(connection, &prefix));
+        let stop = CancellationToken::new();
+        let (started_session, _) =
+            tokio::join!(start, models.prepare(connection.clone(), &prefix, &stop));
         let (session, events) = started_session.unwrap();
         Self {
             session,
@@ -240,8 +242,10 @@ const LATER: Duration = Duration::from_secs(10);
 async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
     let data = tempfile::tempdir().unwrap();
     let smallest = &MODELS[0];
+    let host = testing::host().await;
+    let registry = Arc::new(build_registry(host.host.clone()).unwrap());
     let models = || {
-        LocalModels::new(data.path(), guard())
+        let models = LocalModels::new(data.path(), guard())
             // The likeliest word every time, so every run measures the same answer.
             .with_own_sampling(Sampling {
                 temperature: 0.0,
@@ -250,7 +254,11 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
                 min_p: 0.0,
                 presence_penalty: smallest.sampling.presence_penalty,
             })
-            .with_log(|line| println!("SERVER {line}"))
+            .with_log(|line| println!("SERVER {line}"));
+        let profile = AgentProfile::assistant().for_small_context();
+        let (_, own) = fixed_text(data.path(), &registry, &profile, false, false);
+        models.ask_own_text(move || Box::pin(std::future::ready(Some(own.clone()))));
+        models
     };
     let first_start = Arc::new(models());
     first_start
@@ -263,10 +271,8 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         .join("local-models")
         .join(smallest.artifact().relative_path);
     let own = first_start.add_own(&file).unwrap();
-    let host = testing::host().await;
-    let registry = Arc::new(build_registry(host.host.clone()).unwrap());
 
-    let connection = connected(&first_start, data.path(), &own.id).await;
+    let (connection, started) = connected(&first_start, data.path(), &own.id).await;
     println!(
         "MEASURED {} on {:?}, {} threads",
         smallest.name,
@@ -274,6 +280,7 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         std::thread::available_parallelism().map_or(0, usize::from)
     );
     let mut chat = Chat::start(data.path(), &first_start, &connection, &registry, "first").await;
+    chat.starting += started;
     let first = chat
         .ask("What notice period does my office lease require?")
         .await;
@@ -286,8 +293,9 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
     first_start.stop();
 
     let restarted = Arc::new(models());
-    let connection = connected(&restarted, data.path(), &own.id).await;
+    let (connection, started) = connected(&restarted, data.path(), &own.id).await;
     let mut chat = Chat::start(data.path(), &restarted, &connection, &registry, "third").await;
+    chat.starting += started;
     let after_restart = chat.ask("When does my office lease end?").await;
     chat.session.shutdown().await;
 
@@ -306,17 +314,19 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
     }
 }
 
-/// Start the model as the app does, with its address where the runtime reads it.
-async fn connected(models: &Arc<LocalModels>, data: &std::path::Path, id: &str) -> Connection {
+/// Start the model as the app does, and how long it took, with its address where the runtime reads it.
+async fn connected(
+    models: &Arc<LocalModels>,
+    data: &std::path::Path,
+    id: &str,
+) -> (Connection, Duration) {
     let started = Instant::now();
     let connection = models.connect(id).await.unwrap();
-    println!(
-        "MEASURED model started in {:.1} s",
-        started.elapsed().as_secs_f64()
-    );
+    let took = started.elapsed();
+    println!("MEASURED model started in {:.1} s", took.as_secs_f64());
     let config = endpoint::models_config(&[], models.provider_config());
     OmpLayout::new(data)
         .write_models_config(config.as_ref())
         .unwrap();
-    connection
+    (connection, took)
 }

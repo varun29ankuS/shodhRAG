@@ -3,9 +3,15 @@
 //! the model reads it once: what it read is kept beside the models and loaded in a
 //! moment at the next start, after an idle unload and for a new chat.
 //!
-//! Only Shodh's own text is kept, never a question, an answer or a document. The file
-//! holds the numbers the model turned that text into, and belongs to one model, engine
-//! and processor.
+//! The file holds the numbers the model turned a text into, from which the text can be
+//! told. So only Shodh's own is ever written: the prompt and tools of a chat without the
+//! person's connected tools and skills, whose descriptions may be theirs
+//! ([`super::LocalModels::ask_own_text`]). It is read and written while the server starts,
+//! before its address and key are given to anyone, so no other text can be in the model
+//! at that moment. A chat with more tools adds them in memory only
+//! ([`super::LocalModels::prepare`]).
+//!
+//! A file belongs to one model file, engine, context and processor.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -19,8 +25,11 @@ use crate::harness::protocol::HostToolDefinition;
 /// The folder the read texts are kept in.
 const FOLDER: &str = "read";
 const EXTENSION: &str = "state";
+const PART: &str = "part";
 /// Texts kept: a few models, and the tools as they were before a setting changed.
 const KEPT: usize = 4;
+/// The most the kept texts take together.
+pub(super) const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// The fixed text of a chat.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,39 +88,83 @@ pub(super) fn folder(root: &Path) -> PathBuf {
     root.join(FOLDER)
 }
 
-/// The file of `text`, as read by the model in `model` (`size` bytes) on `processor`.
+/// What the names of a model's files begin with.
+fn model_part(id: &str) -> String {
+    hex::encode(&Sha256::digest(id.as_bytes())[..8])
+}
+
+/// The file of `text`, as read by the model `id` in `file`
+/// ([`super::Model::file`]) on `processor`.
 pub(super) fn file_name(
     text: &str,
-    model: &Path,
-    size: u64,
+    id: &str,
+    file: &str,
     context: u32,
     processor: Processor,
 ) -> String {
-    let what = json!([
-        text,
-        model.file_name().map(|n| n.to_string_lossy()),
-        size,
-        context,
-        super::catalog::SERVER_BUILD,
-        processor,
-    ]);
+    let what = json!([text, file, context, super::catalog::SERVER_BUILD, processor]);
     let digest = Sha256::digest(what.to_string().as_bytes());
-    format!("{}.{EXTENSION}", hex::encode(&digest[..16]))
+    format!(
+        "{}-{}.{EXTENSION}",
+        model_part(id),
+        hex::encode(&digest[..16])
+    )
 }
 
-/// Deletes all but the files used last.
-pub(super) fn tidy(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    let mut files: Vec<(SystemTime, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+/// The name a file has until it is whole.
+pub(super) fn part_name(name: &str) -> String {
+    format!("{name}.{PART}")
+}
+
+pub(super) fn remove(file: &Path) {
+    match std::fs::remove_file(file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(error = %e, "a text a model had read could not be removed"),
+    }
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default()
+}
+
+/// Deletes what an earlier start did not finish writing.
+pub(super) fn remove_parts(folder: &Path) {
+    for file in files(folder) {
+        if file.extension().is_some_and(|e| e == PART) {
+            remove(&file);
+        }
+    }
+}
+
+/// Deletes what the model `id` had read.
+pub(super) fn forget(folder: &Path, id: &str) {
+    let model = model_part(id);
+    for file in files(folder) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with(&model) {
+            remove(&file);
+        }
+    }
+}
+
+/// Deletes all but the files used last: at most [`KEPT`], of `most` bytes together.
+pub(super) fn tidy(folder: &Path, most: u64) {
+    let mut found: Vec<(SystemTime, u64, PathBuf)> = files(folder)
+        .into_iter()
+        .filter_map(|file| {
+            let data = std::fs::metadata(&file).ok()?;
+            Some((data.modified().ok()?, data.len(), file))
+        })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    for (_, file) in files.into_iter().skip(KEPT) {
-        if let Err(e) = std::fs::remove_file(&file) {
-            tracing::debug!(error = %e, "an old text could not be removed");
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut bytes = 0u64;
+    for (n, (_, size, file)) in found.into_iter().enumerate() {
+        bytes = bytes.saturating_add(size);
+        if n >= KEPT || bytes > most {
+            remove(&file);
         }
     }
 }
@@ -157,34 +210,59 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_read_again_for_another_model_or_processor() {
-        let name = |text: &str, model: &str, processor| {
-            file_name(text, Path::new(model), 5, 4096, processor)
-        };
-        let this = name("a", "/m/a.gguf", Processor::Cpu);
-        assert_eq!(this, name("a", "/m/a.gguf", Processor::Cpu));
-        assert_ne!(this, name("b", "/m/a.gguf", Processor::Cpu));
-        assert_ne!(this, name("a", "/m/b.gguf", Processor::Cpu));
-        assert_ne!(this, name("a", "/m/a.gguf", Processor::Graphics));
+    fn a_text_is_read_again_for_another_file_or_processor() {
+        let name =
+            |text: &str, file: &str, processor| file_name(text, "own-a", file, 4096, processor);
+        let this = name("a", "f1", Processor::Cpu);
+        assert_eq!(this, name("a", "f1", Processor::Cpu));
+        assert_ne!(this, name("b", "f1", Processor::Cpu));
+        assert_ne!(this, name("a", "f2", Processor::Cpu));
+        assert_ne!(this, name("a", "f1", Processor::Graphics));
         assert!(this.ends_with(".state"));
     }
 
+    fn left(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = files(dir)
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        left
+    }
+
     #[test]
-    fn only_the_last_few_texts_are_kept() {
+    fn only_the_last_few_texts_are_kept_and_never_too_much() {
         let dir = tempfile::tempdir().unwrap();
         for n in 0..6u64 {
-            let file = std::fs::File::create(dir.path().join(format!("{n}.state"))).unwrap();
+            let path = dir.path().join(format!("{n}.state"));
+            std::fs::write(&path, [0; 10]).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
             file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + n))
                 .unwrap();
         }
-        tidy(dir.path());
-        let mut left: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["2.state", "3.state", "4.state", "5.state"]);
-        tidy(&dir.path().join("not-there"));
+        tidy(dir.path(), 1000);
+        assert_eq!(
+            left(dir.path()),
+            ["2.state", "3.state", "4.state", "5.state"]
+        );
+        tidy(dir.path(), 25);
+        assert_eq!(left(dir.path()), ["4.state", "5.state"]);
+        tidy(dir.path(), 5);
+        assert!(left(dir.path()).is_empty(), "one too large is not kept");
+        tidy(&dir.path().join("not-there"), 5);
+    }
+
+    #[test]
+    fn a_models_files_and_unfinished_ones_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = |id| file_name("a", id, "f", 4096, Processor::Cpu);
+        for file in [name("one"), name("two"), part_name(&name("two"))] {
+            std::fs::write(dir.path().join(file), b"x").unwrap();
+        }
+        remove_parts(dir.path());
+        assert_eq!(left(dir.path()).len(), 2);
+        forget(dir.path(), "one");
+        assert_eq!(left(dir.path()), [name("two")]);
     }
 
     #[test]

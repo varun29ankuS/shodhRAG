@@ -6,7 +6,7 @@
 //! measures both and the faster one is kept in [`FILE`], for this model, engine,
 //! graphics and driver.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -117,21 +117,53 @@ impl Speed {
     }
 }
 
-/// The faster one. Graphics that could not be measured lose; a processor that could
-/// not leaves the graphics.
-pub fn faster(graphics: Option<Speed>, cpu: Option<Speed>) -> Processor {
-    match (graphics, cpu) {
-        (Some(graphics), Some(cpu)) if cpu.step_seconds() < graphics.step_seconds() * MARGIN => {
-            Processor::Cpu
+/// What measuring a model on one processor gave.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Measured {
+    Speed(Speed),
+    /// It did not finish in the time a usable speed takes.
+    TooSlow,
+    /// The model does not load there.
+    CantRun,
+    /// The measurement itself failed: it says nothing of the speed.
+    Unknown,
+}
+
+impl Measured {
+    fn speed(self) -> Option<Speed> {
+        match self {
+            Self::Speed(speed) => Some(speed),
+            _ => None,
         }
-        (Some(_), _) => Processor::Graphics,
-        (None, _) => Processor::Cpu,
+    }
+}
+
+/// The faster one, and whether that is certain enough to keep: both sides have to say
+/// something, and one of them that it runs. What failed loses.
+pub fn faster(graphics: Measured, cpu: Measured) -> (Processor, bool) {
+    use Measured::{CantRun, Speed, TooSlow, Unknown};
+    match (graphics, cpu) {
+        (Speed(graphics), Speed(cpu)) => {
+            let cpu_wins = cpu.step_seconds() < graphics.step_seconds() * MARGIN;
+            let faster = if cpu_wins {
+                Processor::Cpu
+            } else {
+                Processor::Graphics
+            };
+            (faster, true)
+        }
+        (Speed(_), other) => (Processor::Graphics, other != Unknown),
+        (other, Speed(_)) => (Processor::Cpu, other != Unknown),
+        (_, CantRun) => (Processor::Graphics, graphics == TooSlow),
+        _ => (Processor::Cpu, false),
     }
 }
 
 /// A measured choice.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
+    /// The model it is for.
+    pub model: String,
     pub processor: Processor,
     pub graphics: Option<Speed>,
     pub cpu: Option<Speed>,
@@ -140,28 +172,31 @@ pub struct Choice {
 }
 
 impl Choice {
-    pub fn new(graphics: Option<Speed>, cpu: Option<Speed>) -> Self {
-        Self {
-            processor: faster(graphics, cpu),
-            graphics,
-            cpu,
+    /// The choice between what was measured, and whether to keep it.
+    pub fn between(model: &str, graphics: Measured, cpu: Measured) -> (Self, bool) {
+        let (processor, certain) = faster(graphics, cpu);
+        let choice = Self {
+            model: model.to_string(),
+            processor,
+            graphics: graphics.speed(),
+            cpu: cpu.speed(),
             at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
-        }
+        };
+        (choice, certain)
     }
 }
 
-/// What a choice holds for: the model's file, the engine, the graphics and their
-/// drivers.
-pub fn key(model: &Path, size: u64, devices: &[Device]) -> String {
+/// What a choice holds for: the model's file ([`super::Model::file`]), the engine, the
+/// graphics and their drivers.
+pub fn key(file: &str, devices: &[Device]) -> String {
     let drivers: Vec<(String, Option<String>)> = match probe_gpus() {
         GpuProbe::Devices(found) => found.into_iter().map(|d| (d.name, d.driver)).collect(),
         GpuProbe::Unsupported | GpuProbe::Failed(_) => Vec::new(),
     };
     let names: Vec<&str> = devices.iter().map(|d| d.name.as_str()).collect();
-    let file = model.file_name().map(|n| n.to_string_lossy());
-    let what = json!([file, size, SERVER_BUILD, names, drivers]);
+    let what = json!([file, SERVER_BUILD, names, drivers]);
     hex::encode(&Sha256::digest(what.to_string().as_bytes())[..16])
 }
 
@@ -191,12 +226,31 @@ pub fn remember(folder: &Path, key: &str, choice: Choice) {
         };
         choices.remove(&oldest);
     }
+    write(folder, &choices);
+}
+
+/// The models measured on this computer.
+pub fn measured(folder: &Path) -> BTreeSet<String> {
+    read(folder).into_values().map(|c| c.model).collect()
+}
+
+/// Measure `model` again at its next start.
+pub fn forget(folder: &Path, model: &str) {
+    let mut choices = read(folder);
+    let before = choices.len();
+    choices.retain(|_, choice| choice.model != model);
+    if choices.len() < before {
+        write(folder, &choices);
+    }
+}
+
+fn write(folder: &Path, choices: &BTreeMap<String, Choice>) {
     let write = || -> std::io::Result<()> {
         let path = folder.join(FILE);
         let temporary = path.with_extension("json.tmp");
         std::fs::write(
             &temporary,
-            serde_json::to_vec_pretty(&choices).map_err(std::io::Error::other)?,
+            serde_json::to_vec_pretty(choices).map_err(std::io::Error::other)?,
         )?;
         std::fs::rename(&temporary, &path)
     };
@@ -213,8 +267,8 @@ mod tests {
         text.lines().map(str::to_string).collect()
     }
 
-    fn speed(reads: f64, writes: f64) -> Option<Speed> {
-        Some(Speed { reads, writes })
+    fn speed(reads: f64, writes: f64) -> Measured {
+        Measured::Speed(Speed { reads, writes })
     }
 
     #[test]
@@ -253,22 +307,42 @@ mod tests {
 
     #[test]
     fn the_faster_one_is_chosen() {
-        // Integrated graphics that read faster and write as fast.
-        assert_eq!(
-            faster(speed(180.0, 9.0), speed(60.0, 9.0)),
-            Processor::Graphics
-        );
-        // Slower ones, and ones too close to call.
-        assert_eq!(faster(speed(40.0, 5.0), speed(60.0, 9.0)), Processor::Cpu);
-        assert_eq!(faster(speed(61.0, 9.0), speed(60.0, 9.0)), Processor::Cpu);
-        assert_eq!(faster(None, speed(60.0, 9.0)), Processor::Cpu);
-        assert_eq!(faster(speed(40.0, 5.0), None), Processor::Graphics);
+        use Measured::{CantRun, TooSlow, Unknown};
+        let slow = speed(40.0, 5.0);
+        let fast = speed(180.0, 9.0);
+        let usual = speed(60.0, 9.0);
+        for (graphics, cpu, chosen) in [
+            // Integrated graphics that read faster and write as fast.
+            (fast, usual, (Processor::Graphics, true)),
+            // Slower ones, and ones too close to call.
+            (slow, usual, (Processor::Cpu, true)),
+            (speed(61.0, 9.0), usual, (Processor::Cpu, true)),
+            (TooSlow, usual, (Processor::Cpu, true)),
+            (slow, TooSlow, (Processor::Graphics, true)),
+            // Only the graphics hold the model.
+            (slow, CantRun, (Processor::Graphics, true)),
+            (TooSlow, CantRun, (Processor::Graphics, true)),
+            // One side says nothing: used now, measured again at the next start.
+            (Unknown, usual, (Processor::Cpu, false)),
+            (slow, Unknown, (Processor::Graphics, false)),
+            (Unknown, CantRun, (Processor::Graphics, false)),
+            (Unknown, Unknown, (Processor::Cpu, false)),
+            (TooSlow, TooSlow, (Processor::Cpu, false)),
+        ] {
+            assert_eq!(faster(graphics, cpu), chosen, "{graphics:?} {cpu:?}");
+        }
     }
 
     #[test]
     fn the_servers_timings_are_read() {
         let answer = json!({"timings": {"prompt_per_second": 217.7, "predicted_per_second": 26.5}});
-        assert_eq!(Speed::of(&answer), speed(217.7, 26.5));
+        assert_eq!(
+            Speed::of(&answer),
+            Some(Speed {
+                reads: 217.7,
+                writes: 26.5
+            })
+        );
         assert_eq!(Speed::of(&json!({"content": "x"})), None);
         assert_eq!(
             Speed::request()["prompt"].as_array().unwrap().len(),
@@ -283,17 +357,27 @@ mod tests {
             id: "Vulkan0".into(),
             name: "Iris".into(),
         }];
-        let this = key(Path::new("/m/a.gguf"), 5, &iris);
-        assert_eq!(this, key(Path::new("/other/a.gguf"), 5, &iris));
-        assert_ne!(this, key(Path::new("/m/a.gguf"), 6, &iris));
-        assert_ne!(this, key(Path::new("/m/a.gguf"), 5, &[]));
+        let this = key("f1", &iris);
+        assert_eq!(this, key("f1", &iris));
+        assert_ne!(this, key("f2", &iris));
+        assert_ne!(this, key("f1", &[]));
         assert_eq!(remembered(dir.path(), &this), None);
-        let choice = Choice::new(speed(40.0, 5.0), speed(60.0, 9.0));
-        remember(dir.path(), &this, choice);
-        assert_eq!(remembered(dir.path(), &this), Some(choice));
+        let (choice, certain) = Choice::between("a", speed(40.0, 5.0), speed(60.0, 9.0));
+        assert!(certain);
+        remember(dir.path(), &this, choice.clone());
+        assert_eq!(remembered(dir.path(), &this), Some(choice.clone()));
         assert_eq!(choice.processor, Processor::Cpu);
+        assert_eq!(measured(dir.path()), BTreeSet::from(["a".to_string()]));
+        forget(dir.path(), "b");
+        assert_eq!(remembered(dir.path(), &this), Some(choice.clone()));
+        forget(dir.path(), "a");
+        assert_eq!(remembered(dir.path(), &this), None);
         for n in 0..40 {
-            remember(dir.path(), &format!("k{n}"), Choice { at: n, ..choice });
+            let choice = Choice {
+                at: n,
+                ..choice.clone()
+            };
+            remember(dir.path(), &format!("k{n}"), choice);
         }
         assert_eq!(read(dir.path()).len(), KEPT);
         std::fs::write(dir.path().join(FILE), "not json").unwrap();

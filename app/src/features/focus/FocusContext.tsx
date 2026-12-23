@@ -100,6 +100,8 @@ interface SideLive {
   queue: TranscriptAction[];
   frame: number | null;
   settled: boolean;
+  /** What its session is started under, once it is asked for. */
+  startKey: string | null;
   abortTimer: number | null;
   /** Thread links stored with a thread created by this question. */
   links: { parentThreadId: string | null; parentTurnId: string | null };
@@ -446,6 +448,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       threadId,
       anchor: { conversationId, parentMessageId, target: level.target },
       purpose,
+      startKey: null,
       sessionId: null,
       // Passages carried from the answers the question continues keep their
       // numbers, so the side answer's citations of them open them.
@@ -546,7 +549,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       : scope;
     const launch = async (override: ModelOverride | null) => {
       try {
-        const sessionId = await api.start(sideSessionKey(conversationId, threadId), instructions, conversationId, override, sideMode(conversationId));
+        live.startKey = sideSessionKey(conversationId, threadId);
+        const sessionId = await api.start(live.startKey, instructions, conversationId, override, sideMode(conversationId));
         if (live.settled) return;
         live.sessionId = sessionId;
         setRuntimeInstalled(true);
@@ -588,7 +592,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       const key = sideSessionKey(level.conversationId, `${level.threadId}-summary`);
       const launch = async (override: ModelOverride | null) => {
         try {
-          const sessionId = await api.start(key, instructions, level.conversationId, override, sideMode(level.conversationId));
+          live.startKey = key;
+          const sessionId = await api.start(live.startKey, instructions, level.conversationId, override, sideMode(level.conversationId));
           if (live.settled) return;
           live.sessionId = sessionId;
           setRuntimeInstalled(true);
@@ -635,7 +640,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         const key = sideSessionKey(level.conversationId, `${level.threadId}-refine`);
         const launch = async (override: ModelOverride | null) => {
           try {
-            const sessionId = await api.start(key, instructions, level.conversationId, override, sideMode(level.conversationId));
+            live.startKey = key;
+            const sessionId = await api.start(live.startKey, instructions, level.conversationId, override, sideMode(level.conversationId));
             if (live.settled) return;
             live.sessionId = sessionId;
             setRuntimeInstalled(true);
@@ -687,6 +693,9 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     }
     if (live.sessionId === null) {
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
+      if (live.startKey !== null) {
+        api.stopStart(live.startKey).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+      }
       return;
     }
     if (live.transcript.interrupting) return;
@@ -779,7 +788,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       }, REPAIR_TIMEOUT_MS);
       const launch = async (override: ModelOverride | null) => {
         try {
-          const sessionId = await api.start(key, null, conversationId, override, sideMode(conversationId));
+          live.startKey = key;
+          const sessionId = await api.start(live.startKey, null, conversationId, override, sideMode(conversationId));
           if (live.settled) {
             closeRepairSession();
             return;

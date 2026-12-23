@@ -31,8 +31,8 @@ export interface DownloadProgress {
   total: number;
 }
 
-/** `comparing`: the first start measures the graphics and the processor. */
-export type StartStep = 'loading' | 'comparing';
+/** The first start measures the graphics and the processor (`comparing`) and reads what every chat begins with (`reading`). */
+export type StartStep = 'loading' | 'comparing' | 'reading';
 
 /** How far the model is with the prompt it reads (0 to 1); `ahead`: before any question. */
 export interface Reading {
@@ -58,6 +58,10 @@ export interface BuiltInStatus {
   reading: Reading | null;
   chosen: string | null;
   graphicsFailure: string | null;
+  /** The model a card sets up now, in this window or another. */
+  settingUp: string | null;
+  /** The models whose speed was compared: they can be measured again. */
+  measured: string[];
 }
 
 /** What the person asked for in this window, while it runs and after it failed. */
@@ -101,6 +105,10 @@ export interface ModelEntry {
   offered: OfferedModel | null;
   own: OwnModel | null;
   recommended: boolean;
+  /** A card asked for what runs now, so its Stop ends it; a chat's start is stopped in the chat. */
+  stoppable: boolean;
+  /** Its speed was compared. */
+  measured: boolean;
   state: ModelState;
 }
 
@@ -124,7 +132,10 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
     return { kind: 'downloading', progress: download.progress, stopping: request.stopping };
   }
   if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime, stopping: request.stopping };
-  if (run.kind === 'starting' && run.model === id) return { kind: 'starting', step: run.step, stopping: request.stopping };
+  if (run.kind === 'starting' && run.model === id) {
+    if (run.step === 'reading') return { kind: 'reading', progress: status.reading?.progress ?? 0, stopping: request.stopping };
+    return { kind: 'starting', step: run.step, stopping: request.stopping };
+  }
   if (request.using === id) return { kind: 'starting', step: 'loading', stopping: request.stopping };
   if (request.failure?.model === id) return { kind: 'failed', reason: request.failure.reason };
   if (run.kind === 'failed' && run.model === id) return { kind: 'failed', reason: run.reason };
@@ -132,9 +143,6 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
   if (disk.kind === 'part') return { kind: 'partial', bytes: disk.bytes };
   if (disk.kind === 'no') return { kind: 'absent' };
   if (status.chosen === id && !status.engineInstalled) return { kind: 'engineMissing' };
-  if (status.chosen === id && status.reading?.ahead && run.kind === 'ready' && run.model === id) {
-    return { kind: 'reading', progress: status.reading.progress, stopping: request.stopping };
-  }
   if (status.chosen === id) return { kind: 'ready', processor: run.kind === 'ready' && run.model === id ? run.processor : null };
   return { kind: 'downloaded' };
 }
@@ -150,6 +158,10 @@ export function settled(status: BuiltInStatus, request: BuiltInRequest): BuiltIn
  * failed, else the recommended one; every other model below it.
  */
 export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQUEST): BuiltInCardView {
+  const run = (id: string) => ({
+    stoppable: status.download !== null || request.using === id || status.settingUp === id,
+    measured: status.measured.includes(id),
+  });
   const entries: ModelEntry[] = [
     ...status.models.map(m => ({
       id: m.id,
@@ -157,6 +169,7 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
       offered: m,
       own: null,
       recommended: m.id === status.recommended,
+      ...run(m.id),
       state: stateOf(m.id, m.onDisk, true, status, request),
     })),
     ...status.own.map(m => ({
@@ -165,13 +178,14 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
       offered: null,
       own: m,
       recommended: false,
+      ...run(m.id),
       state: stateOf(m.id, { kind: 'yes' }, m.found, status, request),
     })),
   ];
   const inState = (...kinds: ModelState['kind'][]) => entries.find(e => kinds.includes(e.state.kind));
   const main =
     inState('downloading', 'runtime') ??
-    inState('starting') ??
+    inState('starting', 'reading') ??
     entries.find(e => e.id === status.chosen) ??
     inState('failed') ??
     entries.find(e => e.recommended) ??
@@ -194,10 +208,14 @@ export function gigabytes(bytes: number, format: (n: number) => string): string 
   return `${format(Math.round(bytes / 1e8) / 10)} GB`;
 }
 
-/** What the chat shows while a built-in model reads (`model`: the run's, once it started); null when it does not. */
-export function readingPercent(reading: Reading | null, model: string | null): number | null {
-  if (!reading || (model !== null && !model.startsWith('shodh-builtin/'))) return null;
-  return percent({ bytes: reading.progress, total: 1 });
+/** What a chat of a built-in model waits for. */
+export type ChatWait = { kind: 'comparing' } | { kind: 'reading'; percent: number };
+
+/** What the chat waits for, when its `model` is a built-in one; null when it waits for none, or its model is not known. */
+export function chatWait(run: RunState | null, reading: Reading | null, model: string | null): ChatWait | null {
+  if (!model?.startsWith('shodh-builtin/')) return null;
+  if (run?.kind === 'starting' && run.step === 'comparing') return { kind: 'comparing' };
+  return reading && { kind: 'reading', percent: percent({ bytes: reading.progress, total: 1 }) };
 }
 
 /** How far a download is, 0 to 100. */

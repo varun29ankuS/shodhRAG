@@ -20,8 +20,8 @@ import type { CiteInstead } from './GroundingFlags';
 import { ProviderErrorCard } from '../modelPicker/ProviderErrorCard';
 import type { ProviderErrorActions } from '../modelPicker/ProviderErrorCard';
 import { answeredByLine } from '../modelPicker/fallbackChain';
-import { useBuiltInReading } from '../builtinModel/builtinApi';
-import { readingPercent } from '../builtinModel/builtinCard';
+import { useChatWait } from '../builtinModel/builtinApi';
+import { tr } from '../../i18n/tr';
 
 /** Why a fallback model answered, as the note under the answer says it. */
 
@@ -155,9 +155,11 @@ export function Transcript({
     activity = transcript.thinking.trim() ? 'Thinking…' : transcript.blocks.length === 0 ? 'Reading your question…' : 'Working…';
   }
 
-  // A built-in model on a processor reads for seconds: how far it is.
-  const read = readingPercent(useBuiltInReading(live), transcript.model);
-  if (activity && !transcript.checking && read !== null) activity = `Reading ${read}%`;
+  // A built-in model on a processor starts and reads for seconds: how far it is.
+  const wait = useChatWait(live, transcript.model);
+  if (activity && !transcript.checking && wait) {
+    activity = wait.kind === 'comparing' ? tr('settings.builtInModel.comparing') : `Reading ${wait.percent}%`;
+  }
 
   return (
     <div className={cn('flex flex-col min-w-0', compact ? 'gap-2.5' : 'gap-3.5')}>

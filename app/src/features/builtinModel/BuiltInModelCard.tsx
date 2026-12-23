@@ -227,7 +227,7 @@ function Failure({ reason }: { reason: string }) {
   );
 }
 
-function MainModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry; busy: boolean; graphicsFailure: string | null; onUse: (id: string) => void }) {
+function MainModel({ entry, busy, graphicsFailure, onUse, onMeasure }: { entry: ModelEntry; busy: boolean; graphicsFailure: string | null; onUse: (id: string) => void; onMeasure: (id: string) => void }) {
   const action = actionLabel(entry.state);
   const { state } = entry;
   return (
@@ -251,7 +251,12 @@ function MainModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry;
             {action}
           </button>
         )}
-        {working(state) && <StopButton stopping={state.stopping} />}
+        {working(state) && entry.stoppable && <StopButton stopping={state.stopping} />}
+        {state.kind === 'ready' && entry.measured && (
+          <button type="button" className={BUTTON} disabled={busy} title={tr('settings.builtInModel.measureAgainHint')} onClick={() => onMeasure(entry.id)}>
+            {tr('settings.builtInModel.measureAgain')}
+          </button>
+        )}
         {removable(entry) && <RemoveButton entry={entry} disabled={busy} />}
       </div>
       <StateLine entry={entry} graphicsFailure={graphicsFailure} />
@@ -292,12 +297,13 @@ function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<type
   const { setInstalled } = useRuntimeSetup();
   const onRuntime = () => setInstalled(true);
   const onUse = (id: string) => void builtInModels.use(id, onRuntime);
+  const onMeasure = (id: string) => void builtInModels.measureAgain(id, onRuntime);
   const { main, shown, others, engine, busy, failure } = view;
   const row = (entry: ModelEntry) => <OtherModel key={entry.id} entry={entry} busy={busy} graphicsFailure={status.graphicsFailure} onUse={onUse} />;
   return (
     <>
       {main ? (
-        <MainModel entry={main} busy={busy} graphicsFailure={status.graphicsFailure} onUse={onUse} />
+        <MainModel entry={main} busy={busy} graphicsFailure={status.graphicsFailure} onUse={onUse} onMeasure={onMeasure} />
       ) : (
         <p role="status" className="m-0 text-small text-shodh-text-secondary">
           {tr('settings.builtInModel.needsMemory', { gb: Math.min(...status.models.map(m => m.memoryGb)) })}

@@ -163,19 +163,32 @@ struct Passage {
 /// what to say, so the answer is a clear message, never an empty reply or an
 /// answer from memory that reads as if it came from the user's files.
 pub const SEARCH_NOT_READY: &str = "Search is not ready yet: Shodh is still setting up the search \
-     models on this computer (a one-time download). No other tool can search the user's files \
-     either, so call none. Answer now: tell the user that their files can be searched once \
+     models on this computer (a one-time download). Don't try other tools to search the \
+     user's files. Answer any other part as usual. Tell the user that their files can be searched once \
      setup finishes, which Ask shows with its progress, and do not answer from memory as if you \
      had searched their files.";
 
-/// A failed search as the model reads it.
-fn search_failure(error: anyhow::Error) -> ToolError {
+/// The same for a model on this computer: a small one told less plainly goes through its
+/// other tools until its answer is ended.
+pub const SEARCH_NOT_READY_SHORT: &str = "Search is not ready yet: Shodh is still setting up the \
+     search models on this computer (a one-time download). No other tool can search the user's \
+     files either, so call none for them. Answer now: tell the user that their files can be \
+     searched once setup finishes, which Ask shows with its progress, and do not answer from \
+     memory as if you had searched their files.";
+
+/// A failed search as the model reads it. `small`: the model of a small context.
+fn search_failure(error: anyhow::Error, small: bool) -> ToolError {
     let models_missing = error
         .chain()
         .any(|cause| cause.downcast_ref::<SearchModelsMissing>().is_some())
         || format!("{error:#}").contains(SEARCH_MODELS_MISSING_CODE);
     if models_missing {
-        ToolError::Unavailable(SEARCH_NOT_READY.to_string())
+        let told = if small {
+            SEARCH_NOT_READY_SHORT
+        } else {
+            SEARCH_NOT_READY
+        };
+        ToolError::Unavailable(told.to_string())
     } else {
         ToolError::Failed(format!("Search failed: {error}"))
     }
@@ -968,6 +981,7 @@ impl HostTool for SearchDocumentsTool {
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let small = ctx.output_chars() < super::MAX_MODEL_OUTPUT_CHARS;
         let query = req_str(&args, "query", SEARCH_DOCUMENTS)?;
         let query_owned = truncate_query(query);
         let query = query_owned.as_str();
@@ -1032,7 +1046,7 @@ impl HostTool for SearchDocumentsTool {
         let mut results = if !plan.limited {
             rag.search_comprehensive(query, k, None)
                 .await
-                .map_err(search_failure)?
+                .map_err(|e| search_failure(e, small))?
         } else if set.is_empty() {
             // A limit that resolves to nothing finds nothing, never everything.
             Vec::new()
@@ -1049,7 +1063,7 @@ impl HostTool for SearchDocumentsTool {
             let mut hits = rag
                 .search_comprehensive(query, fetch, Some(filter))
                 .await
-                .map_err(search_failure)?;
+                .map_err(|e| search_failure(e, small))?;
             if !pages.is_empty() {
                 // The page limit applies to the user's files; passages of the
                 // scope's sources are kept whatever their page.
@@ -1170,7 +1184,7 @@ mod tests {
             anyhow::Error::from(SearchModelsMissing).context("embedding the query"),
             anyhow::anyhow!("{}", SearchModelsMissing),
         ] {
-            match search_failure(error) {
+            match search_failure(error, false) {
                 ToolError::Unavailable(message) => {
                     assert_eq!(message, SEARCH_NOT_READY);
                     assert!(!message.contains(SEARCH_MODELS_MISSING_CODE));
@@ -1179,8 +1193,12 @@ mod tests {
             }
         }
         assert_eq!(
-            search_failure(anyhow::anyhow!("disk full")),
+            search_failure(anyhow::anyhow!("disk full"), false),
             ToolError::Failed("Search failed: disk full".to_string())
+        );
+        assert_eq!(
+            search_failure(SearchModelsMissing.into(), true),
+            ToolError::Unavailable(SEARCH_NOT_READY_SHORT.to_string())
         );
     }
 

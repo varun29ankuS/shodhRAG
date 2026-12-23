@@ -139,6 +139,8 @@ export const en = {
   "settings.builtInModel.keep": "Keep",
   "settings.builtInModel.linkFailed": "The link could not be opened",
   "settings.builtInModel.loading": "Loading…",
+  "settings.builtInModel.measureAgain": "Measure again",
+  "settings.builtInModel.measureAgainHint": "Compare graphics and processor",
   "settings.builtInModel.memory": "{gb} GB memory",
   "settings.builtInModel.modelPage": "Open the model’s page",
   "settings.builtInModel.needsMemory": "Needs {gb} GB memory",

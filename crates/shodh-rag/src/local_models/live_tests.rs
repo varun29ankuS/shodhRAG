@@ -42,10 +42,15 @@ const ALWAYS_THE_SAME: Sampling = Sampling {
 /// One test at a time: each runs a model.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// This test binary, running one of the entries below.
+/// This test binary, running one of its entries.
 fn entry(name: &str) -> (PathBuf, Vec<OsString>) {
+    entry_of("live_tests", name)
+}
+
+/// This test binary, running the entry `name` of `file`.
+pub(super) fn entry_of(file: &str, name: &str) -> (PathBuf, Vec<OsString>) {
     let args = [
-        &format!("local_models::live_tests::{name}"),
+        &format!("local_models::{file}::{name}"),
         "--exact",
         "--ignored",
         "--nocapture",
@@ -185,6 +190,7 @@ async fn a_built_in_model_calls_a_tool_through_the_agent_runtime() {
         .register(Arc::new(omp::Ping {
             calls: calls.clone(),
             load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+            schema: omp::ping_schema(),
         }))
         .unwrap();
     let (session, mut events) = OmpSession::start(SessionConfig {
@@ -444,12 +450,22 @@ async fn the_fixed_text_of_a_chat_is_read_once() {
         (count("cache_n"), count("prompt_n"))
     };
     let read = Arc::new(Mutex::new(Vec::new()));
+    let folder = dir.join("local-models").join("read");
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     for start in ["read", "loaded"] {
         let models = Arc::new(models_in(&dir));
         let told = read.clone();
         models.on_reading(move |reading| lock(&told).push(reading));
+        let own = prefix.clone();
+        models.ask_own_text(move || Box::pin(std::future::ready(Some(own.clone()))));
         let connection = models.connect(&id).await.unwrap();
-        assert!(models.prepare(&connection, &prefix).await);
+        // The size the engine says it kept is the size it read.
+        assert!(lock(&models.watched.own).is_some());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let stop = CancellationToken::new();
+        assert!(models.prepare(connection.clone(), &prefix, &stop).await);
         let ahead = std::mem::take(&mut *lock(&read));
         // Told only when it reads; loading takes a moment.
         assert_eq!(!ahead.is_empty(), start == "read", "{ahead:?}");
@@ -459,8 +475,6 @@ async fn the_fixed_text_of_a_chat_is_read_once() {
         // For the folder the next start reads.
         models.stop();
     }
-    let kept = std::fs::read_dir(dir.join("local-models").join("read")).unwrap();
-    assert!(kept.count() >= 1);
 }
 
 /// A graphics card that takes too long leaves the processor too.
@@ -511,13 +525,19 @@ async fn a_start_can_be_stopped() {
     let _turn = TURN.lock().await;
     let (dir, id) = installed().await;
     let models = Arc::new(models_in(&dir));
+    let (first, second) = (CancellationToken::new(), CancellationToken::new());
     let stop = async {
         while !matches!(models.state(), RunState::Starting { .. }) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        models.cancel_start();
+        first.cancel();
+        second.cancel();
     };
-    let (started, waiting, ()) = tokio::join!(models.connect(&id), models.connect(&id), stop);
+    let (started, waiting, ()) = tokio::join!(
+        models.connect_until(&id, &first),
+        models.connect_until(&id, &second),
+        stop
+    );
     assert_eq!(started.map(|_| ()), Err(LocalModelError::Cancelled));
     assert_eq!(waiting.map(|_| ()), Err(LocalModelError::Cancelled));
     assert_eq!(models.state(), RunState::Stopped);

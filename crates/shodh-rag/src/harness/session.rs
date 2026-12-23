@@ -648,6 +648,10 @@ struct Inner {
     /// host_tool_call id → (step id, task)
     inflight: Mutex<HashMap<String, (String, AbortHandle)>>,
     calls_in_run: AtomicU32,
+    /// The model's finished turns in the active run.
+    turns_in_run: AtomicU32,
+    /// The turn a call was first refused in, past the budget.
+    refused_in_turn: Mutex<Option<u32>>,
     /// Tools that succeeded in the active run: a claim that the user has
     /// none of some data stands only on one that reads it
     /// ([`flag_unverified_absence`]).
@@ -800,6 +804,9 @@ impl Inner {
                         let _ = tx.send(response.clone());
                     }
                 }
+            }
+            InboundFrame::TurnEnd => {
+                self.turns_in_run.fetch_add(1, Ordering::SeqCst);
             }
             InboundFrame::Malformed { frame_type, error } => {
                 tracing::warn!(target: "shodh::harness", session = %self.session_id, frame_type, error, "unexpected omp frame shape; skipped");
@@ -1451,10 +1458,18 @@ impl Inner {
         } else {
             self.calls_in_run.fetch_add(1, Ordering::SeqCst) + 1
         };
-        // One call past the budget is refused, and the model told to answer. A small model
-        // may go on calling tools for as long as it is let: the next call ends the answer.
-        if self.profile.small_context
-            && call_index > self.profile.max_tool_calls + 1
+        // Calls past the budget are refused, and the model told to answer. A small model
+        // may go on calling tools for as long as it is let: a call of a later turn, which
+        // has read the refusal, ends the answer.
+        let calls_on =
+            call.tool_name != UPDATE_PLAN && call_index > self.profile.max_tool_calls && {
+                let turn = self.turns_in_run.load(Ordering::SeqCst);
+                turn > *lock(&self.refused_in_turn).get_or_insert(turn)
+            };
+        // An automation keeps to its estimate, and what it did so far is not lost.
+        if calls_on
+            && self.profile.small_context
+            && !self.profile.is_automation()
             && lock(&self.state).end_because(&format!(
                 "No answer after {} steps. Try a narrower question or a larger model.",
                 self.profile.max_tool_calls
@@ -1941,6 +1956,8 @@ impl Inner {
             let started =
                 state.begin_run(&run_id, &self.session_id, &self.model, &prompt_id, now_ms());
             self.calls_in_run.store(0, Ordering::SeqCst);
+            self.turns_in_run.store(0, Ordering::SeqCst);
+            *lock(&self.refused_in_turn) = None;
             lock(&self.tools_ok_in_run).clear();
             self.passages_in_run.reset();
             self.passages_in_run
@@ -2671,6 +2688,8 @@ impl OmpSession {
             pending: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             calls_in_run: AtomicU32::new(0),
+            turns_in_run: AtomicU32::new(0),
+            refused_in_turn: Mutex::new(None),
             tools_ok_in_run: Mutex::new(HashSet::new()),
             passages_in_run,
             plan_in_run: Arc::new(RunPlan::new()),
@@ -3175,6 +3194,8 @@ mod tests {
             pending: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             calls_in_run: AtomicU32::new(0),
+            turns_in_run: AtomicU32::new(0),
+            refused_in_turn: Mutex::new(None),
             tools_ok_in_run: Mutex::new(HashSet::new()),
             passages_in_run: Arc::new(RunPassages::new()),
             plan_in_run: Arc::new(RunPlan::new()),
@@ -6030,8 +6051,8 @@ mod tests {
         .await;
     }
 
-    /// A small model that won't stop calling tools: one refusal tells it to answer, the
-    /// next call ends the run, with the reason instead of "Interrupted".
+    /// A small model that won't stop calling tools: the refusals of one turn tell it to
+    /// answer, a call of the next ends the run, with the reason instead of "Interrupted".
     #[tokio::test]
     async fn a_small_model_that_keeps_calling_tools_is_ended() {
         let call = |n: u32| {
@@ -6039,12 +6060,15 @@ mod tests {
                 r#"{{"type":"host_tool_call","id":"h{n}","toolCallId":"t{n}","toolName":"list_tasks","arguments":{{}}}}"#
             )
         };
-        for (small, answers) in [(true, false), (true, true), (false, false)] {
+        let assistant = AgentProfile::assistant;
+        for (profile, ends, answers) in [
+            (assistant().for_small_context(), true, false),
+            (assistant().for_small_context(), true, true),
+            (assistant(), false, false),
+            (AgentProfile::automation().for_small_context(), false, true),
+        ] {
             let (mut inner, mut events, mut out) = offline_session(None, None);
-            if small {
-                let session = Arc::get_mut(&mut inner).unwrap();
-                session.profile = AgentProfile::assistant().for_small_context();
-            }
+            Arc::get_mut(&mut inner).unwrap().profile = profile;
             let max = inner.profile.max_tool_calls;
             inner
                 .start_run("What is due?", Some("run-1".into()), RunScope::default())
@@ -6052,13 +6076,17 @@ mod tests {
             let (prompt_id, _) = sent_prompt(&mut out);
             inner.calls_in_run.store(max, Ordering::SeqCst);
 
-            feed(&inner, &call(1));
-            assert!(
-                matches!(next_frame(&mut out).await, OutboundFrame::HostToolResult { id, is_error: true, .. } if id == "h1")
-            );
+            // Both of one turn: the model has not read the first refusal yet.
+            for n in [1, 2] {
+                feed(&inner, &call(n));
+                assert!(
+                    matches!(next_frame(&mut out).await, OutboundFrame::HostToolResult { id, is_error: true, .. } if id == format!("h{n}"))
+                );
+            }
+            feed(&inner, r#"{"type":"turn_end"}"#);
             // Ended once, however many calls come.
             let mut aborts = 0;
-            for n in [2, 3] {
+            for n in [3, 4] {
                 feed(&inner, &call(n));
                 loop {
                     match next_frame(&mut out).await {
@@ -6071,7 +6099,7 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(aborts, usize::from(small));
+            assert_eq!(aborts, usize::from(ends));
 
             let status = if answers { "completed" } else { "aborted" };
             feed(
@@ -6092,7 +6120,7 @@ mod tests {
                 panic!("the run did not finish");
             };
             assert!(provider_error.is_none());
-            match (small, answers) {
+            match (ends, answers) {
                 (true, false) => {
                     assert_eq!(*status, RunStatus::Error);
                     assert!(error

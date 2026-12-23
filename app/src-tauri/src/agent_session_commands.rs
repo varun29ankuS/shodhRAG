@@ -46,7 +46,7 @@ use shodh_rag::harness::{
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
 use shodh_rag::local_models::prefix::Prefix;
-use shodh_rag::local_models::LocalModels;
+use shodh_rag::local_models::{LocalModelError, LocalModels};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
@@ -81,6 +81,10 @@ use shodh_rag::rag_engine::{chat_uploads_source, RAGEngine, SharedReranker, CHAT
 use shodh_rag::user_memory::learn::{memory_request, MemoryRequest};
 use shodh_rag::user_memory::Actor;
 use shodh_rag::workspaces::instructions_block;
+
+/// A conversation's answer waits for a built-in model (its conversation id and the
+/// model), whose state comes with the built-in models' own events.
+pub const BUILT_IN_EVENT: &str = "agent_built_in_model";
 
 /// Tauri event name for agent events.
 pub const AGENT_EVENT: &str = "agent_event";
@@ -430,6 +434,11 @@ pub struct AgentSessions {
     install_lock: AsyncMutex<()>,
     /// Stops that download.
     install_stop: Mutex<Option<CancellationToken>>,
+    /// The starts and questions that wait for a built-in model, by conversation, each
+    /// with its own stop.
+    waiting: Mutex<Vec<(u64, String, CancellationToken)>>,
+    /// Numbers those.
+    waited: AtomicU64,
     /// Sessions being launched right now (counted against the cap).
     starting: AtomicUsize,
     /// Side-thread sessions being launched right now (counted against the side cap).
@@ -437,6 +446,30 @@ pub struct AgentSessions {
     /// The answers being saved by the backend, one per accepted question (shared with
     /// every session's event forwarder).
     turns: Arc<TurnRecorder>,
+}
+
+/// A start or a question of a conversation that Stop can end while it waits for a
+/// built-in model.
+struct Waiting<'a> {
+    sessions: &'a AgentSessions,
+    n: u64,
+    stop: CancellationToken,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.sessions.waits().retain(|(n, ..)| *n != self.n);
+    }
+}
+
+/// What Stop gives a start or a question that was still waiting.
+fn stopped_error() -> AgentCommandError {
+    AgentCommandError {
+        code: STOPPED,
+        message: "Stopped".into(),
+        cooling: None,
+        turn_saved: false,
+    }
 }
 
 /// Counts a launch in progress for as long as it is alive.
@@ -518,6 +551,31 @@ impl AgentSessions {
         let stop = self.install_stop.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(stop) = stop.as_ref() {
             stop.cancel();
+        }
+    }
+
+    fn waits(&self) -> std::sync::MutexGuard<'_, Vec<(u64, String, CancellationToken)>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait_in(&self, conversation_id: &str) -> Waiting<'_> {
+        let n = self.waited.fetch_add(1, Ordering::Relaxed);
+        let stop = CancellationToken::new();
+        self.waits()
+            .push((n, conversation_id.to_string(), stop.clone()));
+        Waiting {
+            sessions: self,
+            n,
+            stop,
+        }
+    }
+
+    /// Stop what waits for a built-in model in this conversation, and in no other.
+    fn stop_waiting(&self, conversation_id: &str) {
+        for (_, conversation, stop) in self.waits().iter() {
+            if conversation == conversation_id {
+                stop.cancel();
+            }
         }
     }
 
@@ -1935,42 +1993,46 @@ fn ask_prompt(
     profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
 }
 
-/// Have the built-in model that was just chosen read the fixed text of a new chat, so
-/// the first question is answered as fast as the next ones.
-pub(crate) async fn read_ahead(app: &AppHandle) -> CommandResult<()> {
-    let models = built_in_models(app);
-    let Some(connection) = models.connection() else {
-        return Ok(());
-    };
+/// The system prompt of an Ask session ([`ask_prompt`]) and the fixed text a built-in
+/// model reads before a question of it.
+pub(crate) fn fixed_text(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> (String, Prefix) {
+    let prompt = ask_prompt(
+        app_data_dir,
+        registry,
+        profile,
+        controls,
+        no_control_built_in,
+    );
+    let prefix = Prefix::new(&prompt, &registry.definitions(profile));
+    (prompt, prefix)
+}
+
+/// The fixed text of a new chat in the person's default mode, with Shodh's own tools
+/// only: connected tools and skills have descriptions a person may have written, and
+/// what a model reads of this text is kept on disk
+/// ([`LocalModels::ask_own_text`]).
+pub(crate) async fn own_fixed_text(app: &AppHandle) -> CommandResult<Prefix> {
     let app_data_dir = app_data_dir(app)?;
     let settings = SettingsStore::in_dir(&app_data_dir)
         .load()
         .map_err(|e| AgentCommandError::invalid(format!("Settings could not be read: {e}")))?;
     let registry = base_registry(app).await?;
-    let tools = chat_tools_with(
-        app,
+    let mut profile = AgentProfile::assistant();
+    profile.mode = settings.agent.default_mode;
+    let (_, prefix) = fixed_text(
+        &app_data_dir,
         &registry,
-        None,
-        None,
+        &profile.for_small_context(),
         false,
-        settings.policy.local_only,
-    )
-    .await
-    .tools;
-    let profile = AgentProfile::assistant().for_small_context();
-    let (registry, profile) = session_registry(&registry, profile, false, tools);
-    let prefix = Prefix::new(
-        &ask_prompt(
-            &app_data_dir,
-            &registry,
-            &profile,
-            false,
-            settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
-        ),
-        &registry.definitions(&profile),
+        settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
     );
-    models.prepare(&connection, &prefix).await;
-    Ok(())
+    Ok(prefix)
 }
 
 /// The summary and choices of a finished `finish_creation` step's detail.
@@ -2238,6 +2300,7 @@ async fn start_attempt(
 ) -> CommandResult<StartAttempt> {
     let started = Instant::now();
     check_id("conversation id", &conversation_id)?;
+    let waiting = sessions.wait_in(&conversation_id);
     refuse_connector_conversation(&conversation_id)?;
     let parent_conversation_id = parent_conversation_id
         .map(|p| p.trim().to_string())
@@ -2485,17 +2548,28 @@ async fn start_attempt(
             model: model_id,
             ..
         } => {
-            let connection = app
-                .state::<crate::builtin_model_commands::BuiltInModelState>()
-                .models()
-                .connect(model_id.trim())
+            // The conversation shows how far the model is.
+            if let Err(e) = app.emit(
+                BUILT_IN_EVENT,
+                json!({ "conversationId": conversation_id, "model": model.model_arg }),
+            ) {
+                tracing::debug!(error = %e, "telling a conversation of its model failed");
+            }
+            let connection = built_in_models(&app)
+                .connect_until(model_id.trim(), &waiting.stop)
                 .await
-                .map_err(|e| AgentCommandError {
-                    code: "model_config",
-                    message: e.to_string(),
-                    cooling: None,
-                    turn_saved: false,
+                .map_err(|e| match e {
+                    LocalModelError::Cancelled => stopped_error(),
+                    e => AgentCommandError {
+                        code: "model_config",
+                        message: e.to_string(),
+                        cooling: None,
+                        turn_saved: false,
+                    },
                 })?;
+            if waiting.stop.is_cancelled() {
+                return Err(stopped_error());
+            }
             crate::connect_commands::write_models_config(
                 &app_data_dir(&app)?,
                 &settings.models.clone().sanitized(),
@@ -2692,7 +2766,7 @@ async fn start_attempt(
             &extra_names,
         ),
         None => {
-            let base = ask_prompt(
+            let (base, fixed) = fixed_text(
                 &app_data_dir,
                 &registry,
                 &profile,
@@ -2701,10 +2775,7 @@ async fn start_attempt(
             );
             // Side threads and automations have prompts of their own, each used once.
             if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
-                prefix = Some(Arc::new(Prefix::new(
-                    &base,
-                    &registry.definitions(&profile),
-                )));
+                prefix = Some(Arc::new(fixed));
             }
             match &instructions {
                 Some(extra) => format!(
@@ -2787,18 +2858,29 @@ async fn start_attempt(
         }
         config
     });
-    let start = OmpSession::start(SessionConfig {
-        launch,
-        profile,
-        registry,
-        audit: tool_audit.clone(),
-        grounding,
-        code,
-    });
+    let reading = waiting.stop.child_token();
+    let start = async {
+        let session = OmpSession::start(SessionConfig {
+            launch,
+            profile,
+            registry,
+            audit: tool_audit.clone(),
+            grounding,
+            code,
+        })
+        .await;
+        if session.is_err() {
+            // Said now, not once the model has read.
+            reading.cancel();
+        }
+        session
+    };
     // The model reads the chat's fixed text while the runtime starts.
     let read_ahead = async {
         if let (Some(connection), Some(prefix)) = (&built_in, &prefix) {
-            built_in_models(&app).prepare(connection, prefix).await;
+            built_in_models(&app)
+                .prepare(connection.clone(), prefix, &reading)
+                .await;
         }
     };
     let (session, _) = tokio::join!(start, read_ahead);
@@ -3719,15 +3801,12 @@ async fn send_question(
     if let Some(prefix) = &entry.prefix {
         let models = built_in_models(app);
         if let Some(connection) = models.connection() {
-            if !models.prepare(&connection, prefix).await {
+            let sessions = app.state::<AgentSessions>();
+            let waiting = sessions.wait_in(&entry.conversation_id);
+            if !models.prepare(connection, prefix, &waiting.stop).await {
                 learn.forget_run(&request_id);
                 memory.forget_run(&request_id);
-                return Err(AgentCommandError {
-                    code: STOPPED,
-                    message: "Stopped".into(),
-                    cooling: None,
-                    turn_saved: false,
-                });
+                return Err(stopped_error());
             }
         }
     }
@@ -4106,17 +4185,26 @@ pub async fn agent_abort(
     let session = sessions.get(&session_id)?;
     if let Some(run_id) = session.active_run_id() {
         end_control(&app, run_id).await;
-    } else if sessions
-        .entry(&session_id)
-        .is_ok_and(|entry| entry.prefix.is_some())
-    {
-        // Its question waits for the model to read the fixed text.
-        built_in_models(&app).stop_preparing();
+    } else if let Ok(entry) = sessions.entry(&session_id) {
+        // Its question may wait for a built-in model to read the fixed text.
+        sessions.stop_waiting(&entry.conversation_id);
     }
     save_turn(&app, |sink| {
         sessions.turns.stop(sink, &session_id, now_ms())
     });
     Ok(session.abort().await?)
+}
+
+/// Stop in a conversation whose session does not exist yet: it waits for a built-in
+/// model, which goes on starting only for another conversation that wants it.
+#[tauri::command]
+pub async fn agent_stop_start(
+    conversation_id: String,
+    sessions: State<'_, AgentSessions>,
+) -> CommandResult<()> {
+    check_id("conversation id", &conversation_id)?;
+    sessions.stop_waiting(&conversation_id);
+    Ok(())
 }
 
 /// Approve or decline a pending write/destructive step. `for_conversation`

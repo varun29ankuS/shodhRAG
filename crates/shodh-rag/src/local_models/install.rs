@@ -6,6 +6,7 @@
 //! nothing in the archive decides where a file goes.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -73,6 +74,9 @@ pub struct Engine {
     pub server: PathBuf,
     /// The Vulkan library, where the build has one.
     pub graphics_library: Option<PathBuf>,
+    /// Arguments that come before the server's own: for tests, whose engine is a program
+    /// with its own.
+    pub first_args: Vec<OsString>,
 }
 
 fn server_name() -> &'static str {
@@ -135,6 +139,7 @@ pub fn installed(runtime: &Path, archive: &ServerArchive) -> Option<Engine> {
     Some(Engine {
         server,
         graphics_library,
+        first_args: Vec::new(),
     })
 }
 

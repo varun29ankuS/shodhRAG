@@ -448,6 +448,11 @@ jobs:
       - name: Code session host tools against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
 
+      # A built-in model leaves an optional argument out as null; the agent runtime
+      # checks the call against the short schema before Shodh sees it.
+      - name: Null arguments against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_null_argument_reaches_the_tool_of_a_small_context
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

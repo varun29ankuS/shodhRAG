@@ -41,17 +41,20 @@ Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 G
 The assistant's full prompt and its roughly 100 tools could fill most of a 32,768-token context, and a processor would read them for minutes. `AgentProfile::for_small_context` gives a built-in model:
 
 - `SHORT_INSTRUCTIONS`: the rules on searching first, citing passages, treating document text as data and honest answers are the same text as in the full prompt (shared macros in `profile.rs`); the rest is shorter.
-- `SHORT_TOOLS`: 21 tools. At most 8 calls an answer; a model that goes on after being told to answer is ended, and the chat says so. For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
+- `SHORT_TOOLS`: 21 tools. At most 8 calls an answer; a model that calls again in a later turn, after it was told to answer, is ended, and the chat says so (never an automation). For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
 - Tool results of at most 10,000 characters instead of 24,000.
 
 The prompt's text is the same every time, so the server reads it once and reuses it for the next question and the next chat. A conversation that still outgrows the context is compacted by the agent runtime, which recognises `llama-server`'s message.
 
 ## Speed (`speed.rs`, `prefix.rs`)
 
-- **Where it runs.** A card with memory of its own that holds the model is used unmeasured, as is Metal. Otherwise the first start reads 512 tokens and writes 24 on each and keeps the faster (10% in favour of the processor) in `local-models/speed.json`, for that model file, engine, device and driver. The card says **Comparing speeds** meanwhile.
-- **What it reads first.** The tools and rules are the same in every chat. The model reads them once, right after **Use** or with the first question; the server's state (about 130 MB for the 2B) is saved in `local-models/read` and loaded in a fraction of a second at the next start, after an idle unload and for a new chat. It holds Shodh's own text only, never a question, an answer or a document. The four used last are kept.
+- **Where it runs.** A card with memory of its own that holds the model is used unmeasured, as is Metal. Otherwise the first start reads 512 tokens and writes 24 on each and keeps the faster (10% in favour of the processor) in `local-models/speed.json`, for that model file, engine, device and driver. The card and the chat say **Comparing speeds** meanwhile. A choice is kept only when both sides were measured, or one was too slow or can't load the model; nothing is measured on battery saver. **Measure again** on the card compares once more.
+- **What it reads first.** The tools and rules are the same in every chat. The model reads them once, at its first start, and the server's state (about 130 MB for the 2B) is saved in `local-models/read`: later starts, new chats and an idle unload load it in a fraction of a second. The card says **Preparing 40%** meanwhile, and the model is chosen after it.
+- **What is in that file.** Shodh's own text only: the assistant's prompt and Shodh's own tools, in the person's default mode. What a server has read can be told from its state, so the text is read and saved while the server starts, before anyone gets its address or key: no question can be in it. The number of saved tokens is checked against the number read before the file gets its name; on a mismatch or any error it is deleted. A chat with connected tools or skills, whose descriptions a person may have written, reads those in memory only.
+- **How long it is kept.** The four used last, 2 GB together, and only with 4 GB free. A file belongs to one model file (its SHA-256, or path, size and time for an own file), engine, context and processor. Deleting a model deletes its files.
 - **How much.** `HostTool::short` gives a small context a one-line description and only the usual arguments; limits are left out of the schema and still checked. omp's added argument on every tool is off for these models.
-- **What the person sees.** `builtin-model-reading` carries how far it is: **Preparing 40%** with **Stop** on the card, **Reading 40%** in the chat, where Esc stops it.
+- **What the person sees.** `builtin-model-reading` carries how far it is: **Preparing 40%** on the card, **Reading 40%** in a chat of a built-in model.
+- **Who stops what.** Everyone who waits for a model has a stop of their own: the card, and each conversation, also before its session exists (`agent_stop_start`). A start ends when nobody waits for it any more.
 
 ## Parts later work reuses
 
@@ -78,7 +81,7 @@ The click installs the agent runtime too when it is missing: without it no model
 
 ## Proof
 
-`local_models/tests.rs` (no network): wrong checksum, resume, cancel, low disk, delete, own file. `local_models/live_tests.rs` (CI, Windows and macOS, the real server and a 0.56 GB Qwen3.5 0.8B): a tool call through the agent runtime, the key, unloading and reloading, a graphics card that fails at the start, is too slow, or fails during an answer, stopping a start, and the server's end when its parent is killed. On macOS they run in their own job, `macos-models`.
+`local_models/tests.rs` (no network): wrong checksum, resume, cancel, low disk, delete, own file. `local_models/scripted_tests.rs` runs the test binary as the engine: what is read and saved in which order, damaged and partial files, connected tools, faster graphics, and whose Stop stops what. `local_models/live_tests.rs` (CI, Windows and macOS, the real server and a 0.56 GB Qwen3.5 0.8B): a tool call through the agent runtime, the key, unloading and reloading, a graphics card that fails at the start, is too slow, or fails during an answer, stopping a start, and the server's end when its parent is killed. On macOS they run in their own job, `macos-models`.
 
 `app/src-tauri/src/builtin_model_live_tests.rs`: the size of the prompt and tools (every run), and, in the `app-models` job on a Windows runner's processor, the 2B with the assistant's real prompt and tools. It must search when asked about a document and reuse the prompt; the `MEASURED` lines in the log give prompt tokens and the time to the first word.
 

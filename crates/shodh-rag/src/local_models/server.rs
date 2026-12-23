@@ -112,7 +112,8 @@ impl Launch<'_> {
     /// The server's arguments. Nothing secret: a command line is visible to
     /// every program of this user.
     fn args(&self) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec!["--model".into(), self.model.into()];
+        let mut args = self.engine.first_args.clone();
+        args.extend(["--model".into(), self.model.into()]);
         let mut add = |values: &[&str]| args.extend(values.iter().map(OsString::from));
         add(&["--alias", self.alias]);
         add(&["--host", "127.0.0.1", "--port", "0"]);
@@ -188,7 +189,11 @@ fn graphics_env(engine: &Engine) -> Option<(OsString, OsString)> {
 }
 
 /// What the engine lists as devices. Blocking.
-pub fn list_devices(engine: &Engine, guard: &GuardCommand) -> Result<Vec<String>, StartError> {
+pub fn list_devices(
+    engine: &Engine,
+    guard: &GuardCommand,
+    stop: &CancellationToken,
+) -> Result<Vec<String>, StartError> {
     let mut env = process::system_env();
     env.extend(graphics_env(engine));
     let (process, lines) = ManagedProcess::start(&Program {
@@ -201,8 +206,13 @@ pub fn list_devices(engine: &Engine, guard: &GuardCommand) -> Result<Vec<String>
     let deadline = Instant::now() + LIST_TIMEOUT;
     let mut listed = Vec::new();
     loop {
-        match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if stop.is_cancelled() {
+            return Err(StartError::Stopped);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match lines.recv_timeout(left.min(STOP_CHECK)) {
             Ok(line) => listed.push(line),
+            Err(RecvTimeoutError::Timeout) if left > STOP_CHECK => {}
             Err(RecvTimeoutError::Timeout) => return Err(StartError::TimedOut),
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -417,6 +427,7 @@ mod tests {
             Engine {
                 server: PathBuf::from("/engine/llama-server"),
                 graphics_library: Some(PathBuf::from("/engine/graphics/libggml-vulkan.so")),
+                first_args: Vec::new(),
             },
             GuardCommand {
                 program: PathBuf::from("/shodh"),

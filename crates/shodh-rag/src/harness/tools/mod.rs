@@ -1461,7 +1461,7 @@ impl ToolRegistry {
                         .map_or(r.tool.description(), |s| s.description)
                         .to_string(),
                     parameters: if profile.small_context {
-                        short_schema(r.tool.schema(), short.map_or(&[][..], |s| s.arguments))
+                        short_schema(r.tool.schema(), short.map(|s| s.arguments))
                     } else {
                         nullable_optionals(r.tool.schema())
                     },
@@ -1858,6 +1858,53 @@ fn strip_intent(args: Value) -> Value {
     }
 }
 
+/// `schema` without its limits, which take room in a small context; a call is still
+/// checked against the whole schema. `arguments`: of a tool that says itself what a small
+/// model needs ([`HostTool::short`]), the ones it names (all when empty), without their
+/// explanations. `None`: another tool, whose explanations are all it has.
+fn short_schema(mut schema: Value, arguments: Option<&[&str]>) -> Value {
+    fn strip(schema: &mut Value, explained: bool) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        for limit in [
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+            "minProperties",
+            "maxProperties",
+            "additionalProperties",
+        ] {
+            object.remove(limit);
+        }
+        if explained {
+            object.remove("description");
+        }
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.values_mut().for_each(|p| strip(p, explained));
+        }
+        if let Some(items) = object.get_mut("items") {
+            strip(items, explained);
+        }
+        for key in ["anyOf", "oneOf"] {
+            if let Some(options) = object.get_mut(key).and_then(Value::as_array_mut) {
+                options.iter_mut().for_each(|o| strip(o, explained));
+            }
+        }
+    }
+    let named = arguments.filter(|names| !names.is_empty());
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(names) = named {
+            properties.retain(|name, _| names.contains(&name.as_str()));
+        }
+    }
+    strip(&mut schema, arguments.is_some());
+    schema
+}
+
 /// The schema sent to the runtime: every optional top-level property also
 /// accepts `null`.
 ///
@@ -1874,49 +1921,6 @@ fn strip_intent(args: Value) -> Value {
 /// empty string is how some models leave an optional string out, and the
 /// host reads it as not given ([`unset_markers_as_null`]) before checking the
 /// tool's own schema, which keeps the limit.
-/// `schema` with only `arguments` (all when empty) and without what a model does
-/// without: the limits and their explanations. A call is still checked against the whole
-/// schema.
-fn short_schema(mut schema: Value, arguments: &[&str]) -> Value {
-    fn strip(schema: &mut Value) {
-        let Some(object) = schema.as_object_mut() else {
-            return;
-        };
-        for limit in [
-            "description",
-            "minLength",
-            "maxLength",
-            "minimum",
-            "maximum",
-            "minItems",
-            "maxItems",
-            "minProperties",
-            "maxProperties",
-            "additionalProperties",
-        ] {
-            object.remove(limit);
-        }
-        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
-            properties.values_mut().for_each(strip);
-        }
-        if let Some(items) = object.get_mut("items") {
-            strip(items);
-        }
-        for key in ["anyOf", "oneOf"] {
-            if let Some(options) = object.get_mut(key).and_then(Value::as_array_mut) {
-                options.iter_mut().for_each(strip);
-            }
-        }
-    }
-    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        if !arguments.is_empty() {
-            properties.retain(|name, _| arguments.contains(&name.as_str()));
-        }
-    }
-    strip(&mut schema);
-    schema
-}
-
 pub(crate) fn nullable_optionals(mut schema: Value) -> Value {
     let required: Vec<String> = schema
         .get("required")
@@ -3356,10 +3360,18 @@ mod tests {
             "required": ["query"]
         });
         assert_eq!(
-            short_schema(schema.clone(), &["query", "description", "items"]),
+            short_schema(schema.clone(), Some(&["query", "description", "items"])),
             short
         );
-        assert!(short_schema(schema, &[])["properties"]["hidden"].is_object());
+        let all = short_schema(schema.clone(), Some(&[]));
+        assert!(all["properties"]["hidden"].is_object());
+        // A tool without a short form keeps its explanations.
+        let whole = short_schema(schema, None);
+        assert_eq!(
+            whole["properties"]["query"],
+            json!({"type": "string", "description": "What"})
+        );
+        assert!(whole["properties"]["hidden"].is_object());
     }
 
     #[test]

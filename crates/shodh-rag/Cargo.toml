@@ -155,6 +155,7 @@ windows = { version = "0.58", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }

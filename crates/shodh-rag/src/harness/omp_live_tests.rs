@@ -388,7 +388,7 @@ async fn sessions_contact_only_the_configured_provider_and_ignore_the_folders_mo
 
 /// A scripted Anthropic provider whose first answer calls `tool` and whose
 /// next answers are text. Logs the tools each request offered.
-async fn calling_provider(log: Log, tool: &'static str) -> u16 {
+async fn calling_provider(log: Log, tool: &'static str, arguments: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let answered = Arc::new(Mutex::new(0usize));
@@ -430,7 +430,7 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
                         ),
                         (
                             "content_block_delta",
-                            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"q\":\"x\"}"}}),
+                            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": arguments}}),
                         ),
                         (
                             "content_block_stop",
@@ -460,6 +460,12 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
 pub(crate) struct Ping {
     pub(crate) calls: Arc<Mutex<Vec<Value>>>,
     pub(crate) load_mode: crate::harness::protocol::ToolLoadMode,
+    pub(crate) schema: Value,
+}
+
+/// One text, which may be left out.
+pub(crate) fn ping_schema() -> Value {
+    json!({"type": "object", "properties": {"q": {"type": "string"}}})
 }
 
 #[async_trait::async_trait]
@@ -477,7 +483,7 @@ impl crate::harness::tools::HostTool for Ping {
         "Ping the probe."
     }
     fn schema(&self) -> Value {
-        json!({"type": "object", "properties": {"q": {"type": "string"}}})
+        self.schema.clone()
     }
     fn tier(&self) -> crate::harness::RiskTier {
         crate::harness::RiskTier::Read
@@ -518,7 +524,7 @@ async fn ping_in_code_session(
     use crate::harness::{AgentEvent, AgentHarness};
 
     let log: Log = Arc::default();
-    let port = calling_provider(log.clone(), "probe__ping").await;
+    let port = calling_provider(log.clone(), "probe__ping", r#"{"q":"x"}"#).await;
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("main.rs"), "fn main() {}").unwrap();
     let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -527,6 +533,7 @@ async fn ping_in_code_session(
         .register(Arc::new(Ping {
             calls: calls.clone(),
             load_mode,
+            schema: ping_schema(),
         }))
         .unwrap();
     let profile = AgentProfile {
@@ -626,6 +633,70 @@ async fn code_sessions_offer_discoverable_host_tools_by_name() {
     let names: Vec<&str> = offered.trim_start_matches("tools ").split(',').collect();
     assert!(names.contains(&"probe__ping"), "{offered}");
     assert_eq!(calls, [json!({"q": "x"})]);
+}
+
+/// Models leave an optional argument out as `null` (`"sources": null`). A small context's
+/// short schema has to let such a call through, as the full one does
+/// ([`super::tools::nullable_optionals`]).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_null_argument_reaches_the_tool_of_a_small_context() {
+    use crate::harness::profile::AgentProfile;
+    use crate::harness::session::{OmpSession, SessionConfig};
+    use crate::harness::tools::ToolRegistry;
+    use crate::harness::{AgentEvent, AgentHarness};
+
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+    let call = r#"{"q":"x","sources":null,"limit":null}"#;
+    let port = calling_provider(Arc::default(), "probe__ping", call).await;
+    let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(Ping {
+            calls: calls.clone(),
+            load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "sources": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
+                "required": ["q"]
+            }),
+        }))
+        .unwrap();
+    let profile = AgentProfile {
+        allowed_tools: vec!["probe__ping".into()],
+        ..AgentProfile::assistant().for_small_context()
+    };
+    let (session, mut events) = OmpSession::start(SessionConfig {
+        launch: spec_with(binary, data.path(), port, 9, None),
+        profile,
+        registry: Arc::new(registry),
+        audit: None,
+        grounding: None,
+        code: None,
+    })
+    .await
+    .unwrap();
+    session.prompt("Ping the probe.", None).await.unwrap();
+    let mut seen = Vec::new();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(event) = events.recv().await {
+            let finished = matches!(event, AgentEvent::RunFinished { .. });
+            seen.push(event);
+            if finished {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    session.shutdown().await;
+    let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(calls, [json!({"q": "x"})], "{seen:?}");
 }
 
 /// The omp binary of the long-prompt check: `SHODH_OMP_PATH`, else the

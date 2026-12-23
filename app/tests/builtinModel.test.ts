@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BuiltInRequest, BuiltInStatus, OfferedModel } from '../src/features/builtinModel/builtinCard.ts';
-import { NO_REQUEST, cardView, gigabytes, percent, readingPercent, settled } from '../src/features/builtinModel/builtinCard.ts';
+import { NO_REQUEST, cardView, chatWait, gigabytes, percent, settled } from '../src/features/builtinModel/builtinCard.ts';
 
 const offered = (id: string, more: Partial<OfferedModel> = {}): OfferedModel => ({
   id, name: id.toUpperCase(), license: 'Apache-2.0', page: 'https://huggingface.co/x', sizeBytes: 3e9, memoryGb: 8, fits: true, onDisk: { kind: 'no' }, ...more,
@@ -22,6 +22,8 @@ const status = (more: Partial<BuiltInStatus> = {}): BuiltInStatus => ({
   reading: null,
   chosen: null,
   graphicsFailure: null,
+  settingUp: null,
+  measured: [],
   ...more,
 });
 const request = (more: Partial<BuiltInRequest>): BuiltInRequest => ({ ...NO_REQUEST, ...more });
@@ -144,18 +146,43 @@ test('sizes and progress', () => {
   assert.equal(percent({ step: 'downloading', bytes: 2, total: 3 }), 66);
 });
 
-test('a model that reads ahead shows how far it is, with Stop, and a question it reads does not', () => {
-  const ready = { models: [offered('small', { onDisk: yes })], run: { kind: 'ready', model: 'small', processor: 'cpu' } as const, chosen: 'small' };
-  const ahead = cardView(status({ ...ready, reading: { progress: 0.42, ahead: true } }));
+test('a model that reads for the first time shows how far it is, and a chat that reads does not', () => {
+  const models = [offered('small', { onDisk: yes })];
+  const run = { kind: 'starting', model: 'small', step: 'reading' } as const;
+  const ahead = cardView(status({ models, run, reading: { progress: 0.42, ahead: true } }));
   assert.deepEqual(ahead.main?.state, { kind: 'reading', progress: 0.42, stopping: false });
-  assert.equal(ahead.busy, false, 'it answers already');
-  assert.equal(cardView(status({ ...ready, reading: { progress: 0.42, ahead: false } })).main?.state.kind, 'ready');
+  assert.equal(ahead.busy, true);
+  assert.deepEqual(cardView(status({ models, run })).main?.state, { kind: 'reading', progress: 0, stopping: false });
+  const ready = { kind: 'ready', model: 'small', processor: 'cpu' } as const;
+  for (const ahead of [true, false]) {
+    assert.equal(cardView(status({ models, chosen: 'small', run: ready, reading: { progress: 0.42, ahead } })).main?.state.kind, 'ready');
+  }
 });
 
-test('a chat shows the reading of its own model only', () => {
+test('a card stops only what a card asked for', () => {
+  const run = { kind: 'starting', model: 'small', step: 'loading' } as const;
+  const models = [offered('small', { onDisk: yes })];
+  assert.equal(cardView(status({ models, run })).main?.stoppable, false, 'a chat started it');
+  assert.equal(cardView(status({ models, run, settingUp: 'small' })).main?.stoppable, true, 'before a reload, or in another window');
+  assert.equal(cardView(status({ models, run }), request({ using: 'small' })).main?.stoppable, true);
+});
+
+test('a model whose speed was compared can be measured again', () => {
+  const view = cardView(status({ chosen: 'small', measured: ['small'], models: [offered('small', { onDisk: yes }), offered('large', { onDisk: yes })] }));
+  assert.equal(view.main?.measured, true);
+  assert.equal(view.others[0].measured, false);
+});
+
+test('a chat shows what its own model does, and only a built-in one', () => {
   const reading = { progress: 0.426, ahead: false };
-  assert.equal(readingPercent(reading, 'shodh-builtin/qwen3.5-2b'), 42);
-  assert.equal(readingPercent(reading, null), 42, 'its model is known once it runs');
-  assert.equal(readingPercent(reading, 'openrouter/x'), null);
-  assert.equal(readingPercent(null, 'shodh-builtin/qwen3.5-2b'), null);
+  const comparing = { kind: 'starting', model: 'qwen3.5-2b', step: 'comparing' } as const;
+  const ready = { kind: 'ready', model: 'qwen3.5-2b', processor: 'cpu' } as const;
+  const model = 'shodh-builtin/qwen3.5-2b';
+  assert.deepEqual(chatWait(ready, reading, model), { kind: 'reading', percent: 42 });
+  assert.deepEqual(chatWait(null, reading, model), { kind: 'reading', percent: 42 });
+  assert.deepEqual(chatWait(comparing, null, model), { kind: 'comparing' });
+  assert.equal(chatWait(ready, null, model), null);
+  for (const other of [null, 'openrouter/x']) {
+    assert.equal(chatWait(comparing, reading, other), null, 'another chat, or a model not known yet');
+  }
 });

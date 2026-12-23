@@ -20,21 +20,25 @@ pub mod install;
 mod live_tests;
 pub mod prefix;
 pub mod process;
+#[cfg(test)]
+mod scripted_tests;
 pub mod server;
 pub mod speed;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio_util::sync::CancellationToken;
+/// Stops a caller of [`LocalModels::connect_until`] and [`LocalModels::prepare`].
+pub use tokio_util::sync::CancellationToken;
 
 use crate::embeddings::model_store::{
     ArtifactState, ByteSource, InstallPhase, InstallProgress, ModelStore, ModelStoreError,
@@ -85,6 +89,8 @@ pub enum LocalModelError {
     Downloading,
     #[error("Stopped")]
     Cancelled,
+    #[error("Turn off battery saver first")]
+    SavesBattery,
     #[error("Not enough disk space: {needed} needed, {free} free")]
     DiskSpace { needed: String, free: String },
     #[error("Couldn't reach the download server. Check the internet connection and try again")]
@@ -177,6 +183,8 @@ pub enum StartStep {
     Loading,
     /// The first time only: the graphics and the processor are compared.
     Comparing,
+    /// The first time only: the model reads the fixed text of a chat ([`prefix`]).
+    Reading,
 }
 
 /// The step a download is at.
@@ -201,7 +209,8 @@ pub struct DownloadProgress {
 
 struct Running {
     model: String,
-    path: PathBuf,
+    /// [`Model::file`].
+    file: String,
     server: Server,
     context: u32,
     /// Which start this is: another start is another server, even on the same port.
@@ -209,6 +218,17 @@ struct Running {
 }
 
 impl Running {
+    /// The file of `text` as this server's model read it.
+    fn read_name(&self, text: &str) -> String {
+        prefix::file_name(
+            text,
+            &self.model,
+            &self.file,
+            self.context,
+            self.server.processor,
+        )
+    }
+
     /// The address of its OpenAI-compatible API (`http://127.0.0.1:<port>/v1`).
     fn base_url(&self) -> String {
         format!("{}/v1", self.server.address())
@@ -339,6 +359,8 @@ struct Watched {
     ahead: AtomicBool,
     /// The fixed texts it has read since it loaded ([`prefix`]), by file name.
     read: Mutex<HashSet<String>>,
+    /// The file of Shodh's own text ([`LocalModels::ask_own_text`]), once it is kept.
+    own: Mutex<Option<String>>,
     on_reading: OnceLock<TellReading>,
     log: Option<Watch>,
 }
@@ -350,7 +372,7 @@ impl Watched {
         }
         if let Some(progress) = prefix::progress(line) {
             self.set_reading(Some(progress));
-        } else if ["prompt eval time", "n_decoded", "stop processing"]
+        } else if ["prompt eval time", "n_gen =", "stop processing"]
             .iter()
             .any(|end| line.contains(end))
         {
@@ -376,14 +398,32 @@ impl Watched {
 
     /// The model reads the fixed text of a chat now, or no longer.
     fn set_ahead(&self, ahead: bool) {
-        self.ahead.store(ahead, Ordering::SeqCst);
-        self.set_reading(ahead.then_some(0.0));
+        if self.ahead.swap(ahead, Ordering::SeqCst) != ahead {
+            self.set_reading(ahead.then_some(0.0));
+        }
     }
 
     /// The server is another one, or none.
     fn reset(&self) {
         lock(&self.read).clear();
+        *lock(&self.own) = None;
         self.set_reading(None);
+    }
+}
+
+/// The model reads the fixed text of a chat for as long as this is alive.
+struct Ahead<'a>(&'a Watched);
+
+impl<'a> Ahead<'a> {
+    fn new(watched: &'a Watched) -> Self {
+        watched.set_ahead(true);
+        Self(watched)
+    }
+}
+
+impl Drop for Ahead<'_> {
+    fn drop(&mut self) {
+        self.0.set_ahead(false);
     }
 }
 
@@ -394,6 +434,54 @@ struct Graphics {
     only: Option<String>,
 }
 type InUse = Box<dyn Fn(&str) -> bool + Send + Sync>;
+type OwnText = Box<dyn Fn() -> BoxFuture<'static, Option<Prefix>> + Send + Sync>;
+
+/// One who waits for a model.
+struct Caller {
+    n: u64,
+    model: String,
+    /// Cancelled once it does not want the model any more.
+    stop: CancellationToken,
+}
+
+/// Those who wait for a model, and the start that runs for them.
+#[derive(Default)]
+struct Callers {
+    next: u64,
+    waiting: Vec<Caller>,
+    starting: Option<(String, CancellationToken)>,
+}
+
+impl Callers {
+    fn want(&self, model: &str) -> bool {
+        self.waiting
+            .iter()
+            .any(|c| c.model == model && !c.stop.is_cancelled())
+    }
+
+    /// Stops the start nobody waits for any more.
+    fn stop_unwanted(&self) {
+        if let Some((model, start)) = &self.starting {
+            if !self.want(model) {
+                start.cancel();
+            }
+        }
+    }
+}
+
+/// A [`Caller`] for as long as this is alive.
+struct Calling {
+    models: Arc<LocalModels>,
+    n: u64,
+}
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        let mut callers = lock(&self.models.callers);
+        callers.waiting.retain(|c| c.n != self.n);
+        callers.stop_unwanted();
+    }
+}
 
 /// The models on this computer and the one server that runs them.
 pub struct LocalModels {
@@ -409,11 +497,11 @@ pub struct LocalModels {
     graphics_failure: Mutex<Option<String>>,
     /// The running download's model (`None`: the engine alone) and its stop.
     download: Mutex<Option<(Option<String>, CancellationToken)>>,
-    /// Stops the running start and those waiting for it; later ones get a new one.
-    start: Mutex<CancellationToken>,
+    callers: Mutex<Callers>,
     own_file: Mutex<()>,
     changed: OnceLock<Changed>,
     in_use: OnceLock<InUse>,
+    own_text: OnceLock<OwnText>,
     idle_unload: Duration,
     /// How an own model picks its words; its file's or llama.cpp's way when `None`.
     own_sampling: Option<Sampling>,
@@ -423,10 +511,16 @@ pub struct LocalModels {
     /// How long the graphics card may take to load a model.
     graphics_wait: Duration,
     watched: Arc<Watched>,
-    /// Held while a fixed text is read or loaded ([`LocalModels::prepare`]).
+    /// Held while a chat's fixed text is read or loaded ([`LocalModels::prepare`]).
     preparing: tokio::sync::Mutex<()>,
-    /// Stops that.
+    /// Stops that when the server is replaced.
     stop_preparing: Mutex<CancellationToken>,
+    /// [`computer::free_space`] and [`computer::saves_battery`], or a test's own.
+    free_space: fn(&Path) -> std::io::Result<u64>,
+    saves_battery: fn() -> bool,
+    /// Runs in the engine's place.
+    #[cfg(test)]
+    test_engine: Option<install::Engine>,
 }
 
 impl std::fmt::Debug for LocalModels {
@@ -459,6 +553,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What is needed to start one model.
 struct Model {
     id: String,
+    /// Tells its file from any other: what is measured and read holds for one file.
+    file: String,
     path: PathBuf,
     sampling: Option<Sampling>,
 }
@@ -475,10 +571,11 @@ impl LocalModels {
             starts: AtomicU64::new(0),
             graphics_failure: Mutex::new(None),
             download: Mutex::new(None),
-            start: Mutex::new(CancellationToken::new()),
+            callers: Mutex::default(),
             own_file: Mutex::new(()),
             changed: OnceLock::new(),
             in_use: OnceLock::new(),
+            own_text: OnceLock::new(),
             idle_unload: server::IDLE_UNLOAD,
             own_sampling: None,
             devices: None,
@@ -486,6 +583,10 @@ impl LocalModels {
             watched: Arc::default(),
             preparing: tokio::sync::Mutex::new(()),
             stop_preparing: Mutex::new(CancellationToken::new()),
+            free_space: computer::free_space,
+            saves_battery: computer::saves_battery,
+            #[cfg(test)]
+            test_engine: None,
         }
     }
 
@@ -519,6 +620,16 @@ impl LocalModels {
     /// session's run) before its server is replaced.
     pub fn ask_in_use(&self, in_use: impl Fn(&str) -> bool + Send + Sync + 'static) {
         let _ = self.in_use.set(Box::new(in_use));
+    }
+
+    /// Ask `own_text` for the fixed text of a chat as far as it is Shodh's own: nothing
+    /// a person or a connected tool wrote. The model reads it at its first start, and
+    /// what it read is kept on disk ([`prefix`]).
+    pub fn ask_own_text(
+        &self,
+        own_text: impl Fn() -> BoxFuture<'static, Option<Prefix>> + Send + Sync + 'static,
+    ) {
+        let _ = self.own_text.set(Box::new(own_text));
     }
 
     fn notify(&self) {
@@ -666,6 +777,7 @@ impl LocalModels {
             }
             return Ok(Model {
                 id: id.to_string(),
+                file: model.source.sha256.to_string(),
                 path: self.root.join(model.artifact().relative_path),
                 sampling: Some(model.sampling),
             });
@@ -675,11 +787,22 @@ impl LocalModels {
             .into_iter()
             .find(|m| m.id == id)
             .ok_or(LocalModelError::NotInstalled)?;
-        if !own.path.is_file() {
+        let Some(data) = std::fs::metadata(&own.path).ok().filter(|d| d.is_file()) else {
             return Err(LocalModelError::FileMissing(own.path.display().to_string()));
-        }
+        };
+        let changed = data
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .unwrap_or_default();
         Ok(Model {
             id: own.id,
+            file: format!(
+                "{} {} {}",
+                own.path.display(),
+                data.len(),
+                changed.as_nanos()
+            ),
             path: own.path,
             sampling: self.own_sampling,
         })
@@ -828,8 +951,13 @@ impl LocalModels {
         if self.downloading().flatten().as_deref() == Some(id) {
             return Err(LocalModelError::Downloading);
         }
+        if lock(&self.callers).want(id) {
+            return Err(self.busy(id));
+        }
         let _slot = self.slot.lock().await;
         self.end_if(|running| running.model == id).await?;
+        prefix::forget(&prefix::folder(&self.root), id);
+        speed::forget(&self.root, id);
         if let Some(model) = catalog::curated(id) {
             let dir = self.root.join(model.source.folder());
             match tokio::fs::remove_dir_all(&dir).await {
@@ -873,8 +1001,12 @@ impl LocalModels {
         self.with_running(|running| running.provider_config())
     }
 
-    /// End the server now, whatever uses it (the app is closing). Blocking.
+    /// End the server and the running start now, whatever uses it (the app is closing).
+    /// Blocking.
     pub fn stop(&self) {
+        if let Some((_, start)) = &lock(&self.callers).starting {
+            start.cancel();
+        }
         let running = lock(&self.running).take();
         if let Some(running) = running {
             running.server.stop();
@@ -882,8 +1014,18 @@ impl LocalModels {
         }
     }
 
-    /// End the running server when `which` holds, unless something is using it.
+    fn busy(&self, id: &str) -> LocalModelError {
+        LocalModelError::Busy(self.installed_name(id).unwrap_or_else(|| id.to_string()))
+    }
+
+    /// End the running server when `which` holds, unless something is using it. Reading
+    /// a chat's fixed text ahead is not using it: that is stopped first.
     async fn end_if(&self, which: impl Fn(&Running) -> bool) -> Result<(), LocalModelError> {
+        if !lock(&self.running).as_ref().is_some_and(|r| which(r)) {
+            return Ok(());
+        }
+        std::mem::take(&mut *lock(&self.stop_preparing)).cancel();
+        let _preparing = self.preparing.lock().await;
         let ended = {
             let mut running = lock(&self.running);
             let Some(current) = running.as_ref().filter(|r| which(r)) else {
@@ -896,9 +1038,7 @@ impl LocalModels {
                 {
                     let id = current.model.clone();
                     drop(running);
-                    return Err(LocalModelError::Busy(
-                        self.installed_name(&id).unwrap_or(id),
-                    ));
+                    return Err(self.busy(&id));
                 }
             }
             running.take()
@@ -913,16 +1053,58 @@ impl LocalModels {
         Ok(())
     }
 
+    /// [`Self::connect_until`], for a caller that does not stop.
+    pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Connection, LocalModelError> {
+        self.connect_until(id, &CancellationToken::new()).await
+    }
+
     /// A server running `id`: the running one, or a new one once the model has
     /// loaded. Callers at the same time wait for one start. A caller that goes away
-    /// does not stop it.
-    pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Connection, LocalModelError> {
-        let this = self.clone();
-        let id = id.to_string();
-        let stop = lock(&self.start).clone();
-        tokio::spawn(async move { this.connect_in_turn(&id, &stop).await })
-            .await
-            .map_err(|e| LocalModelError::io("Starting the model stopped", e))?
+    /// does not stop it; `stop` does, unless another caller wants the model too.
+    pub async fn connect_until(
+        self: &Arc<Self>,
+        id: &str,
+        stop: &CancellationToken,
+    ) -> Result<Connection, LocalModelError> {
+        let calling = {
+            let mut callers = lock(&self.callers);
+            callers.next += 1;
+            let n = callers.next;
+            callers.waiting.push(Caller {
+                n,
+                model: id.to_string(),
+                stop: stop.clone(),
+            });
+            Calling {
+                models: self.clone(),
+                n,
+            }
+        };
+        let (wanted, until) = (id.to_string(), stop.clone());
+        let mut task = tokio::spawn(async move {
+            let models = &calling.models;
+            let connecting = models.connect_in_turn(&wanted, &until);
+            tokio::pin!(connecting);
+            tokio::select! {
+                biased;
+                connected = &mut connecting => return connected,
+                () = until.cancelled() => lock(&models.callers).stop_unwanted(),
+            }
+            connecting.await
+        });
+        let left_to_others = async {
+            stop.cancelled().await;
+            if !lock(&self.callers).want(id) {
+                // The start ends: its end is the answer.
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            connected = &mut task => connected
+                .map_err(|e| LocalModelError::io("Starting the model stopped", e))?,
+            () = left_to_others => Err(LocalModelError::Cancelled),
+        }
     }
 
     async fn connect_in_turn(
@@ -930,26 +1112,52 @@ impl LocalModels {
         id: &str,
         stop: &CancellationToken,
     ) -> Result<Connection, LocalModelError> {
-        let _slot = self.slot.lock().await;
+        let _slot = tokio::select! {
+            biased;
+            slot = self.slot.lock() => slot,
+            () = stop.cancelled() => return Err(LocalModelError::Cancelled),
+        };
         if let Some(connection) = self.connection().filter(|c| c.model() == id) {
             return Ok(connection);
         }
-        if stop.is_cancelled() {
-            return Err(LocalModelError::Cancelled);
+        let start = CancellationToken::new();
+        {
+            let mut callers = lock(&self.callers);
+            if stop.is_cancelled() && !callers.want(id) {
+                return Err(LocalModelError::Cancelled);
+            }
+            callers.starting = Some((id.to_string(), start.clone()));
         }
+        let started = self.start_server(id, &start).await;
+        lock(&self.callers).starting = None;
+        started
+    }
+
+    async fn start_server(
+        &self,
+        id: &str,
+        stop: &CancellationToken,
+    ) -> Result<Connection, LocalModelError> {
         let model = self.model(id)?;
         let archive = catalog::server_archive().ok_or(LocalModelError::Unsupported)?;
         let engine = install::installed(&self.runtime_dir(), &archive)
             .ok_or(LocalModelError::EngineMissing)?;
+        #[cfg(test)]
+        let engine = self.test_engine.clone().unwrap_or(engine);
         self.note_lost_graphics();
         self.end_if(|_| true).await?;
         self.watched.reset();
+        prefix::remove_parts(&prefix::folder(&self.root));
         self.set_state(RunState::Starting {
             model: id.to_string(),
             step: StartStep::Loading,
         });
         match self.start(&model, engine, stop).await {
             Ok(running) => {
+                // Before anyone gets the server's address: nothing else is in the model.
+                if let Err(e) = self.read_own_text(&running, stop).await {
+                    tracing::warn!(error = %e, "the fixed text of a chat was not read ahead");
+                }
                 let running = Arc::new(running);
                 *lock(&self.running) = Some(running.clone());
                 self.set_state(RunState::Ready {
@@ -973,11 +1181,6 @@ impl LocalModels {
         }
     }
 
-    /// Stop the running start, if there is one, and those waiting for it.
-    pub fn cancel_start(&self) {
-        std::mem::take(&mut *lock(&self.start)).cancel();
-    }
-
     /// A server on the graphics card that ended by itself (one Shodh ends is taken
     /// away first): its driver passed the first word and failed later, and would again.
     fn note_lost_graphics(&self) {
@@ -992,7 +1195,11 @@ impl LocalModels {
     }
 
     /// The graphics this computer has for the engine; `None` when there are none.
-    async fn graphics(&self, engine: &install::Engine) -> Result<Option<Graphics>, StartError> {
+    async fn graphics(
+        &self,
+        engine: &install::Engine,
+        stop: &CancellationToken,
+    ) -> Result<Option<Graphics>, StartError> {
         if self.devices.is_some() {
             return Ok(Some(Graphics {
                 devices: Vec::new(),
@@ -1009,10 +1216,11 @@ impl LocalModels {
         if engine.graphics_library.is_none() {
             return Ok(None);
         }
-        let (engine, guard) = (engine.clone(), self.guard.clone());
-        let lines = tokio::task::spawn_blocking(move || server::list_devices(&engine, &guard))
-            .await
-            .map_err(|e| StartError::Spawn(e.to_string()))??;
+        let (engine, guard, stop) = (engine.clone(), self.guard.clone(), stop.clone());
+        let lines =
+            tokio::task::spawn_blocking(move || server::list_devices(&engine, &guard, &stop))
+                .await
+                .map_err(|e| StartError::Spawn(e.to_string()))??;
         let (devices, others) = speed::graphics_devices(&lines);
         tracing::info!(?devices, "graphics for the built-in model");
         let names: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
@@ -1031,8 +1239,9 @@ impl LocalModels {
         let mut failed = None;
         let mut graphics = None;
         if self.graphics_failure().is_none() {
-            match self.graphics(&engine).await {
+            match self.graphics(&engine, stop).await {
                 Ok(found) => graphics = found,
+                Err(StartError::Stopped) => return Err(LocalModelError::Cancelled),
                 Err(e) => failed = Some(e.to_string()),
             }
         }
@@ -1041,16 +1250,20 @@ impl LocalModels {
         let key = graphics
             .as_ref()
             .filter(|_| !cfg!(target_os = "macos") && !card_holds(size))
-            .map(|g| speed::key(&model.path, size, &g.devices));
+            .map(|g| speed::key(&model.file, &g.devices));
         let choice = key
             .as_deref()
             .and_then(|key| speed::remembered(&self.root, key));
-        if choice.is_some_and(|c| c.processor == Processor::Cpu) {
+        if choice
+            .as_ref()
+            .is_some_and(|c| c.processor == Processor::Cpu)
+        {
             graphics = None;
         }
         if let Some(graphics) = &graphics {
             match self.attempt(model, &engine, Some(graphics), stop).await {
-                Ok(running) => match key.filter(|_| choice.is_none()) {
+                // On battery saver both are slower than they are: measured another time.
+                Ok(running) => match key.filter(|_| choice.is_none() && !(self.saves_battery)()) {
                     Some(key) if running.server.processor == Processor::Graphics => {
                         return self
                             .faster(model, &engine, graphics, running, &key, stop)
@@ -1098,33 +1311,41 @@ impl LocalModels {
             model: model.id.clone(),
             step: StartStep::Comparing,
         });
-        let graphics_speed = measure(&on_graphics.server, stop).await?;
+        let on_graphics_speed = measure(&on_graphics.server, stop).await?;
         // One at a time: two would share the memory, and slow each other down.
         end(on_graphics).await?;
-        let on_cpu = match self.attempt(model, engine, None, stop).await {
-            Ok(running) => Some(running),
+        let (on_cpu, on_cpu_speed) = match self.attempt(model, engine, None, stop).await {
+            Ok(running) => {
+                let speed = measure(&running.server, stop).await?;
+                (Some(running), speed)
+            }
             Err(StartError::Stopped) => return Err(LocalModelError::Cancelled),
             Err(e) => {
                 tracing::warn!(error = %e, "the processor can't run the model");
-                None
+                let speed = match e {
+                    StartError::Memory | StartError::Exited(_) => speed::Measured::CantRun,
+                    StartError::TimedOut => speed::Measured::TooSlow,
+                    _ => speed::Measured::Unknown,
+                };
+                (None, speed)
             }
         };
-        let cpu_speed = match &on_cpu {
-            Some(running) => measure(&running.server, stop).await?,
-            None => None,
-        };
-        let choice = speed::Choice::new(graphics_speed, cpu_speed);
-        tracing::info!(model = %model.id, ?choice, "compared the graphics and the processor");
+        let (choice, certain) = speed::Choice::between(&model.id, on_graphics_speed, on_cpu_speed);
+        tracing::info!(model = %model.id, ?choice, certain, "compared the graphics and the processor");
+        let processor = choice.processor;
+        if certain {
+            speed::remember(&self.root, key, choice);
+        }
         match on_cpu {
-            Some(running) if choice.processor == Processor::Cpu => {
-                speed::remember(&self.root, key, choice);
-                Ok(running)
-            }
+            Some(running) if processor == Processor::Cpu => Ok(running),
             on_cpu => {
                 if let Some(running) = on_cpu {
-                    speed::remember(&self.root, key, choice);
                     end(running).await?;
                 }
+                self.set_state(RunState::Starting {
+                    model: model.id.clone(),
+                    step: StartStep::Loading,
+                });
                 match self.attempt(model, engine, Some(graphics), stop).await {
                     Ok(running) => Ok(running),
                     Err(StartError::Stopped) => Err(LocalModelError::Cancelled),
@@ -1153,95 +1374,144 @@ impl LocalModels {
     }
 
     /// Have the model read the fixed text of a chat, so a question only adds its own.
-    /// Nothing to do when it has since it loaded; loaded when an earlier start read it.
-    /// What fails here only costs time: the question brings the same text. `false` when
-    /// it was stopped.
-    pub async fn prepare(&self, connection: &Connection, prefix: &Prefix) -> bool {
-        let stop = lock(&self.stop_preparing).clone();
-        let _turn = self.preparing.lock().await;
+    /// Nothing to do when it has since it loaded. It stays in memory: only
+    /// [`Self::ask_own_text`]'s is kept on disk. What fails here only costs time: the
+    /// question brings the same text. `false` when `stop` or another model's start
+    /// stopped it.
+    pub async fn prepare(
+        &self,
+        connection: Connection,
+        prefix: &Prefix,
+        stop: &CancellationToken,
+    ) -> bool {
+        let replaced = lock(&self.stop_preparing).clone();
+        let stopped = async {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = replaced.cancelled() => {}
+            }
+        };
+        tokio::pin!(stopped);
+        let turn = tokio::select! {
+            biased;
+            () = &mut stopped => return false,
+            turn = self.preparing.lock() => turn,
+        };
         let prepared = tokio::select! {
             biased;
-            () = stop.cancelled() => None,
+            () = &mut stopped => None,
             prepared = self.read_prefix(&connection.0, prefix) => Some(prepared),
         };
-        self.watched.set_ahead(false);
-        let Some(prepared) = prepared else {
-            return false;
-        };
-        if let Err(e) = prepared {
+        // In this order: who waits for the turn may end the server.
+        drop(connection);
+        drop(turn);
+        if let Some(Err(e)) = &prepared {
             tracing::warn!(error = %e, "the fixed text of a chat was not read ahead");
         }
-        true
-    }
-
-    /// Stop [`LocalModels::prepare`], if it runs.
-    pub fn stop_preparing(&self) {
-        std::mem::take(&mut *lock(&self.stop_preparing)).cancel();
+        prepared.is_some()
     }
 
     async fn read_prefix(&self, running: &Running, prefix: &Prefix) -> Result<(), StartError> {
-        let client = client().map_err(StartError::NoAnswer)?;
-        let server = &running.server;
-        let post = |path: String, body: Value| server_post(&client, server, path, body);
-        let rendered = post("apply-template".to_string(), prefix.template_request()).await?;
-        let text = prefix
-            .cut(&rendered)
-            .ok_or_else(|| StartError::NoAnswer("its format changes the text".into()))?;
-        let size = std::fs::metadata(&running.path).map_or(0, |file| file.len());
-        let name = prefix::file_name(
-            &text,
-            &running.path,
-            size,
-            running.context,
-            server.processor,
-        );
-        if lock(&self.watched.read).contains(&name) {
+        let reader = Reader::new(&running.server)?;
+        let text = reader.text(prefix).await?;
+        let name = running.read_name(&text);
+        let has_read = |name: &String| lock(&self.watched.read).contains(name);
+        if has_read(&name) {
             return Ok(());
         }
-        let folder = prefix::folder(&self.root);
-        let file = folder.join(&name);
-        let restored = file.is_file()
-            && match post(format!("{SLOT}?action=restore"), json!({"filename": name})).await {
-                Ok(_) => {
-                    // Kept longest: used last.
-                    let touched = std::fs::File::options()
-                        .write(true)
-                        .open(&file)
-                        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-                    if let Err(e) = touched {
-                        tracing::debug!(error = %e, "a text's file could not be marked as used");
-                    }
-                    true
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "a text the model had read could not be loaded");
-                    if let Err(e) = std::fs::remove_file(&file) {
-                        tracing::debug!(error = %e, "its file could not be removed");
-                    }
-                    false
-                }
-            };
-        if !restored {
-            self.watched.set_ahead(true);
-            post(
-                "completion".to_string(),
-                json!({"prompt": text, "n_predict": 0, "cache_prompt": true}),
-            )
-            .await?;
-            // Saved under another name first: a file cut short is never loaded.
-            let part = format!("{name}.part");
-            let saved = post(format!("{SLOT}?action=save"), json!({"filename": part}))
-                .await
-                .and_then(|_| {
-                    std::fs::rename(folder.join(&part), &file)
-                        .map_err(|e| StartError::NoAnswer(e.to_string()))
-                });
-            if let Err(e) = saved {
-                tracing::warn!(error = %e, "what the model read could not be kept");
+        // Unloaded since: Shodh's own text is what every chat begins with.
+        let own = lock(&self.watched.own).clone();
+        if let Some(own) = own.filter(|own| !has_read(own)) {
+            if reader.restore(&prefix::folder(&self.root), &own).await {
+                lock(&self.watched.read).insert(own);
             }
-            prefix::tidy(&folder);
         }
-        lock(&self.watched.read).insert(name);
+        if !has_read(&name) {
+            let _ahead = Ahead::new(&self.watched);
+            reader.read(&text).await?;
+            lock(&self.watched.read).insert(name);
+        }
+        Ok(())
+    }
+
+    /// Have the starting server's model read Shodh's own text, from its file or, the
+    /// first time, word by word, and keep that file. Only for a server whose address
+    /// and key nobody has: a file holds all that is in the model. Stopped, the model is
+    /// as ready as without it.
+    async fn read_own_text(
+        &self,
+        running: &Running,
+        stop: &CancellationToken,
+    ) -> Result<(), StartError> {
+        let Some(own_text) = self.own_text.get() else {
+            return Ok(());
+        };
+        let reader = Reader::new(&running.server)?;
+        let folder = prefix::folder(&self.root);
+        let reading = async {
+            let Some(prefix) = own_text().await else {
+                return Ok(None);
+            };
+            let text = reader.text(&prefix).await?;
+            let name = running.read_name(&text);
+            if reader.restore(&folder, &name).await {
+                return Ok(Some((name, None)));
+            }
+            self.set_state(RunState::Starting {
+                model: running.model.clone(),
+                step: StartStep::Reading,
+            });
+            let _ahead = Ahead::new(&self.watched);
+            let tokens = reader.read(&text).await?;
+            Ok::<_, StartError>(Some((name, Some(tokens))))
+        };
+        let read = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Ok(()),
+            read = reading => read?,
+        };
+        let Some((name, new)) = read else {
+            return Ok(());
+        };
+        lock(&self.watched.read).insert(name.clone());
+        if let Some(tokens) = new {
+            let free = (self.free_space)(&folder).unwrap_or(0);
+            if free < SPARE_DISK_BYTES + prefix::MOST_BYTES {
+                tracing::info!(free, "too little disk space to keep what the model read");
+                return Ok(());
+            }
+            let kept = reader.keep(&folder, &name, tokens).await;
+            prefix::tidy(&folder, prefix::MOST_BYTES);
+            if let Err(e) = kept {
+                tracing::warn!(error = %e, "what the model read could not be kept");
+                return Ok(());
+            }
+        }
+        *lock(&self.watched.own) = Some(name);
+        Ok(())
+    }
+
+    // --- Speed --------------------------------------------------------------
+
+    /// The models whose speed was measured, on the graphics and on the processor.
+    pub fn measured(&self) -> BTreeSet<String> {
+        speed::measured(&self.root)
+    }
+
+    /// Compare the graphics and the processor again at the next start of `id`, which
+    /// this ends when it runs.
+    pub async fn measure_again(&self, id: &str) -> Result<(), LocalModelError> {
+        if (self.saves_battery)() {
+            return Err(LocalModelError::SavesBattery);
+        }
+        if lock(&self.callers).want(id) {
+            return Err(self.busy(id));
+        }
+        let _slot = self.slot.lock().await;
+        self.end_if(|running| running.model == id).await?;
+        speed::forget(&self.root, id);
+        *lock(&self.graphics_failure) = None;
+        self.notify();
         Ok(())
     }
 
@@ -1313,7 +1583,7 @@ impl LocalModels {
         }?;
         Ok(Running {
             model: model.id.clone(),
-            path: model.path.clone(),
+            file: model.file.clone(),
             server,
             context,
             start: self.starts.fetch_add(1, Ordering::Relaxed) + 1,
@@ -1345,12 +1615,11 @@ async fn end(running: Running) -> Result<(), LocalModelError> {
         .map_err(|e| LocalModelError::io("The model couldn't be stopped", e))
 }
 
-/// How fast the server's model is; `None` when it did not finish in
-/// [`MEASURE_TIMEOUT`] or failed.
+/// How fast the server's model is.
 async fn measure(
     server: &Server,
     stop: &CancellationToken,
-) -> Result<Option<speed::Speed>, LocalModelError> {
+) -> Result<speed::Measured, LocalModelError> {
     let client = client().map_err(StartError::NoAnswer)?;
     let answer = tokio::select! {
         biased;
@@ -1361,13 +1630,108 @@ async fn measure(
         ) => answer,
     };
     Ok(match answer {
-        Ok(Ok(answer)) => speed::Speed::of(&answer),
+        Ok(Ok(answer)) => {
+            speed::Speed::of(&answer).map_or(speed::Measured::Unknown, speed::Measured::Speed)
+        }
         Ok(Err(e)) => {
             tracing::warn!(error = %e, "a model's speed could not be measured");
-            None
+            speed::Measured::Unknown
         }
-        Err(_) => None,
+        Err(_) => speed::Measured::TooSlow,
     })
+}
+
+/// Reads fixed texts into a server's model, and keeps and loads what it read.
+struct Reader<'a> {
+    client: reqwest::Client,
+    server: &'a Server,
+}
+
+impl<'a> Reader<'a> {
+    fn new(server: &'a Server) -> Result<Self, StartError> {
+        let client = client().map_err(StartError::NoAnswer)?;
+        Ok(Self { client, server })
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Result<Value, StartError> {
+        server_post(&self.client, self.server, path.to_string(), body).await
+    }
+
+    /// The fixed text in the model's own format.
+    async fn text(&self, prefix: &Prefix) -> Result<String, StartError> {
+        let rendered = self
+            .post("apply-template", prefix.template_request())
+            .await?;
+        prefix
+            .cut(&rendered)
+            .ok_or_else(|| StartError::NoAnswer("its format changes the text".into()))
+    }
+
+    /// Load what the model had read. `false` when there is no file, or a damaged one,
+    /// which is deleted.
+    async fn restore(&self, folder: &Path, name: &str) -> bool {
+        let file = folder.join(name);
+        if !file.is_file() {
+            return false;
+        }
+        let restored = self
+            .post(
+                &format!("{SLOT}?action=restore"),
+                json!({ "filename": name }),
+            )
+            .await;
+        if let Err(e) = restored {
+            tracing::warn!(error = %e, "a text the model had read could not be loaded");
+            prefix::remove(&file);
+            return false;
+        }
+        // Kept longest: used last.
+        let touched = std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+        if let Err(e) = touched {
+            tracing::debug!(error = %e, "a text's file could not be marked as used");
+        }
+        true
+    }
+
+    /// Have the model read `text`; how many tokens it is.
+    async fn read(&self, text: &str) -> Result<u64, StartError> {
+        let read = self
+            .post(
+                "completion",
+                json!({"prompt": text, "n_predict": 0, "cache_prompt": true}),
+            )
+            .await?;
+        read["tokens_evaluated"]
+            .as_u64()
+            .ok_or_else(|| StartError::NoAnswer("it gave no size of the text".into()))
+    }
+
+    /// Write what the model has read, `tokens` and no more, to a file. It has another
+    /// name until it is whole and checked.
+    async fn keep(&self, folder: &Path, name: &str, tokens: u64) -> Result<(), StartError> {
+        let part = prefix::part_name(name);
+        let kept = async {
+            let saved = self
+                .post(&format!("{SLOT}?action=save"), json!({"filename": part}))
+                .await?;
+            if saved["n_saved"].as_u64() != Some(tokens) {
+                return Err(StartError::NoAnswer(format!(
+                    "it kept {} tokens instead of {tokens}",
+                    saved["n_saved"]
+                )));
+            }
+            std::fs::rename(folder.join(&part), folder.join(name))
+                .map_err(|e| StartError::NoAnswer(e.to_string()))
+        }
+        .await;
+        if kept.is_err() {
+            prefix::remove(&folder.join(&part));
+        }
+        kept
+    }
 }
 
 /// Send `body` to the server and return its answer.

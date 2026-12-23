@@ -1521,8 +1521,18 @@ impl HostTool for UpdateTaskTool {
     }
     fn short(&self) -> Option<ShortTool> {
         Some(ShortTool {
-            description: "Change a task (task_id from list_tasks). Only the fields you pass change; null clears due or reminder.",
-            arguments: &["task_id", "title", "notes", "due", "priority", "status", "reminder"],
+            description: "Change a task (task_id from list_tasks). Only the fields you pass change; null clears due or reminder. repeat sets how it repeats, \"none\" stops it. When a repeating task's next date came while its latest copy is open: repeat_next make makes the next copy now, skip makes none this time (complete_task marks the open copy done).",
+            arguments: &[
+                "task_id",
+                "title",
+                "notes",
+                "due",
+                "priority",
+                "status",
+                "reminder",
+                "repeat",
+                "repeat_next",
+            ],
         })
     }
     fn schema(&self) -> Value {

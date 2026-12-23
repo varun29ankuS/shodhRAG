@@ -389,6 +389,17 @@ async fn sessions_contact_only_the_configured_provider_and_ignore_the_folders_mo
 /// A scripted Anthropic provider whose first answer calls `tool` and whose
 /// next answers are text. Logs the tools each request offered.
 async fn calling_provider(log: Log, tool: &'static str, arguments: &'static str) -> u16 {
+    calling_provider_while(log, tool, arguments, |number, _| number == 1).await
+}
+
+/// The same, but it calls `tool` whenever `calls` holds for the request's number (from 1)
+/// and the request.
+async fn calling_provider_while(
+    log: Log,
+    tool: &'static str,
+    arguments: &'static str,
+    calls: fn(usize, &Value) -> bool,
+) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let answered = Arc::new(Mutex::new(0usize));
@@ -412,13 +423,14 @@ async fn calling_provider(log: Log, tool: &'static str, arguments: &'static str)
                     .filter_map(|t| t["name"].as_str())
                     .collect();
                 record(&log, format!("tools {}", offered.join(",")));
-                let first = {
+                let number = {
                     let mut answered = answered.lock().unwrap_or_else(|e| e.into_inner());
                     *answered += 1;
-                    *answered == 1
+                    *answered
                 };
                 let model = request["model"].as_str().unwrap_or_default().to_string();
-                let body = if first {
+                let body = if calls(number, &request) {
+                    let call_id = format!("toolu_{number}");
                     let events = [
                         (
                             "message_start",
@@ -426,7 +438,7 @@ async fn calling_provider(log: Log, tool: &'static str, arguments: &'static str)
                         ),
                         (
                             "content_block_start",
-                            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}}}),
+                            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": call_id, "name": tool, "input": {}}}),
                         ),
                         (
                             "content_block_delta",
@@ -697,6 +709,97 @@ async fn a_null_argument_reaches_the_tool_of_a_small_context() {
     session.shutdown().await;
     let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(calls, [json!({"q": "x"})], "{seen:?}");
+}
+
+/// Past its calls a small model is told to answer in the user's turn, and reads that before
+/// it goes on; one that still calls loses its tools for that answer. The next question has
+/// them again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_small_context_past_its_budget_answers_without_tools() {
+    use crate::harness::profile::AgentProfile;
+    use crate::harness::session::{OmpSession, SessionConfig, ANSWER_NOW};
+    use crate::harness::tools::ToolRegistry;
+    use crate::harness::{AgentEvent, AgentHarness, RunStatus};
+
+    /// The last message says it, after the refused call's result.
+    fn told(request: &Value) -> bool {
+        let last = request["messages"].as_array().and_then(|m| m.last());
+        last.is_some_and(|m| m["role"] == "user" && m.to_string().contains(ANSWER_NOW))
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+    // Two calls run and one is refused; then the answer, or one more call that costs the
+    // tools and the answer without them.
+    let answers_when_told: fn(usize, &Value) -> bool = |_, request| !told(request);
+    let answers_without_tools: fn(usize, &Value) -> bool =
+        |_, request| request["tools"].as_array().is_some_and(|t| !t.is_empty());
+    let with = "tools probe__ping";
+    for (name, calls_on, want) in [
+        ("told", answers_when_told, vec![with; 4]),
+        (
+            "withdrawn",
+            answers_without_tools,
+            vec![with, with, with, with, "tools "],
+        ),
+    ] {
+        let log: Log = Arc::default();
+        let port =
+            calling_provider_while(log.clone(), "probe__ping", r#"{"q":"x"}"#, calls_on).await;
+        let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(Arc::new(Ping {
+                calls: calls.clone(),
+                load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+                schema: ping_schema(),
+            }))
+            .unwrap();
+        let profile = AgentProfile {
+            allowed_tools: vec!["probe__ping".into()],
+            max_tool_calls: 2,
+            ..AgentProfile::assistant().for_small_context()
+        };
+        let data = data.path().join(name);
+        std::fs::create_dir_all(&data).unwrap();
+        let (session, mut events) = OmpSession::start(SessionConfig {
+            launch: spec_with(binary.clone(), &data, port, 9, None),
+            profile,
+            registry: Arc::new(registry),
+            audit: None,
+            grounding: None,
+            code: None,
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            session.prompt("Ping the probe.", None).await.unwrap();
+            let finished = tokio::time::timeout(Duration::from_secs(120), async {
+                while let Some(event) = events.recv().await {
+                    if let AgentEvent::RunFinished { status, error, .. } = event {
+                        return Some((status, error));
+                    }
+                }
+                None
+            })
+            .await
+            .unwrap();
+            assert_eq!(finished, Some((RunStatus::Completed, None)), "{name}");
+        }
+        session.shutdown().await;
+        let want: Vec<&str> = want.iter().chain(&want).copied().collect();
+        let offered: Vec<String> = entries(&log)
+            .into_iter()
+            .filter(|e| e.starts_with("tools "))
+            .collect();
+        assert_eq!(offered, want, "{name}");
+        assert_eq!(
+            calls.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            4,
+            "{name}"
+        );
+    }
 }
 
 /// The omp binary of the long-prompt check: `SHODH_OMP_PATH`, else the

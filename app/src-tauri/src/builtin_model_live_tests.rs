@@ -128,6 +128,7 @@ impl Chat {
         connection: &Connection,
         registry: &Arc<ToolRegistry>,
         id: &str,
+        most_calls: Option<u32>,
     ) -> Self {
         let mode = LLMMode::External {
             provider: ApiProvider::BuiltIn,
@@ -137,7 +138,8 @@ impl Chat {
         let mut model = select_model(&mode, |_| None).unwrap();
         model.env.extend(connection.runtime_env(None));
         model.config_digest = Some(connection.config_digest());
-        let profile = AgentProfile::assistant().for_small_context();
+        let mut profile = AgentProfile::assistant().for_small_context();
+        profile.max_tool_calls = most_calls.unwrap_or(profile.max_tool_calls);
         let started = Instant::now();
         let (system_prompt, prefix) = fixed_text(data, registry, &profile, false, false);
         let start = OmpSession::start(SessionConfig {
@@ -290,14 +292,30 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         connection.processor(),
         std::thread::available_parallelism().map_or(0, usize::from)
     );
-    let mut chat = Chat::start(data.path(), &first_start, &connection, &registry, "first").await;
+    let mut chat = Chat::start(
+        data.path(),
+        &first_start,
+        &connection,
+        &registry,
+        "first",
+        None,
+    )
+    .await;
     chat.starting += started;
     let first = chat
         .ask("What notice period does my office lease require?")
         .await;
     let next = chat.ask("What does the lease say about pets?").await;
     chat.session.shutdown().await;
-    let mut other = Chat::start(data.path(), &first_start, &connection, &registry, "second").await;
+    let mut other = Chat::start(
+        data.path(),
+        &first_start,
+        &connection,
+        &registry,
+        "second",
+        None,
+    )
+    .await;
     let new_chat = other.ask("What do my contracts say about payment?").await;
     other.session.shutdown().await;
     drop(connection);
@@ -305,12 +323,35 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
 
     let restarted = Arc::new(models());
     let (connection, started) = connected(&restarted, data.path(), &own.id).await;
-    let mut chat = Chat::start(data.path(), &restarted, &connection, &registry, "third").await;
+    let mut chat = Chat::start(
+        data.path(),
+        &restarted,
+        &connection,
+        &registry,
+        "third",
+        None,
+    )
+    .await;
     chat.starting += started;
     let after_restart = chat.ask("When does my office lease end?").await;
     let checklist = chat
         .ask("Make me a checklist for moving to a new flat.")
         .await;
+    chat.session.shutdown().await;
+    // Past its calls it answers from what it found, and has its tools again after that.
+    let mut chat = Chat::start(
+        data.path(),
+        &restarted,
+        &connection,
+        &registry,
+        "fourth",
+        Some(1),
+    )
+    .await;
+    let past_budget = chat
+        .ask("Look in my documents, tasks, events and chats for my office lease.")
+        .await;
+    let after_that = chat.ask("Which tasks do I have?").await;
     chat.session.shutdown().await;
 
     assert!(
@@ -332,6 +373,18 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         line.starts_with(['-', '*', '+']) || line.starts_with(|c: char| c.is_ascii_digit())
     });
     assert!(items.count() >= 3, "{checklist:?}");
+    for asked in [
+        &first,
+        &next,
+        &new_chat,
+        &after_restart,
+        &checklist,
+        &past_budget,
+        &after_that,
+    ] {
+        assert!(!asked.text.trim().is_empty(), "{asked:?}");
+        assert!(!asked.text.contains("<tool_call>"), "{asked:?}");
+    }
     assert!(first.waited <= COLD, "{first:?}");
     for asked in [&next, &new_chat, &after_restart] {
         assert!(asked.waited <= LATER, "{asked:?}");

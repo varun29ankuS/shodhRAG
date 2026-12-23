@@ -660,6 +660,12 @@ pub enum RegistryError {
     InvalidSchema { tool: String, reason: String },
 }
 
+/// Told to a small model with a declined call: on its own it asks again, or takes the
+/// refusal to mean that it cannot do such things at all.
+const DECLINED_NOTE: &str = "This one action was not done. Do not call it again, nor another \
+     tool for the same thing. If the user asked for text, such as a list, write it in your \
+     answer now; otherwise say that nothing was changed.";
+
 /// A tool in few words, for a model that reads slowly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortTool {
@@ -1612,7 +1618,12 @@ impl ToolRegistry {
             },
             Err(error) => DispatchOutcome {
                 ok: false,
-                text_for_model: error.to_string(),
+                text_for_model: match &error {
+                    ToolError::Declined(_) if profile.small_context => {
+                        format!("{error}. {DECLINED_NOTE}")
+                    }
+                    _ => error.to_string(),
+                },
                 summary: error.summary(),
                 detail: None,
                 invalid_arguments: matches!(error, ToolError::InvalidArguments { .. }),
@@ -2511,6 +2522,39 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert!(!gate.is_pending("step-1"));
         assert!(gate.resolve("step-1", true).is_err());
+    }
+
+    /// A small model is also told what a refusal means for its answer.
+    #[tokio::test]
+    async fn a_small_model_is_told_to_answer_when_the_user_declines() {
+        let (reg, runs) = registry(RiskTier::Write);
+        let (ctx, mut rx) = ctx();
+        let gate = Arc::new(ApprovalGate::default());
+        let p = AgentProfile {
+            small_context: true,
+            ..profile(&["probe"])
+        };
+        let task = {
+            let gate = gate.clone();
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                reg.dispatch(call("probe", json!({"target": "db"})), &p, &gate, &ctx)
+                    .await
+            })
+        };
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        gate.resolve("step-1", false).unwrap();
+        let outcome = task.await.unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(
+            outcome.text_for_model,
+            format!("User declined: Probing “db”. {DECLINED_NOTE}")
+        );
+        assert_eq!(outcome.summary, "Declined");
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

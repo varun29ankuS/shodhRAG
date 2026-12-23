@@ -453,6 +453,10 @@ jobs:
       - name: Null arguments against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_null_argument_reaches_the_tool_of_a_small_context
 
+      # A built-in model that never stops calling tools loses them for that answer.
+      - name: Answering without tools against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_small_context_past_its_budget_answers_without_tools
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

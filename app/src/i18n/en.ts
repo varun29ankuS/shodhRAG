@@ -167,7 +167,7 @@ export const en = {
   "settings.desktopControlSettings.ask": "Ask",
   "settings.desktopControlSettings.askLine": "Asks once per app, and before it sends, buys, deletes or submits.",
   "settings.desktopControlSettings.auto": "Auto",
-  "settings.desktopControlSettings.autoLine": "Asks before most payments. Pages and emails can mislead it.",
+  "settings.desktopControlSettings.autoLine": "Asks before most payments and new web addresses. Pages and emails can mislead it.",
   "settings.desktopControlSettings.desktopControl": "Desktop control",
   "settings.desktopControlSettings.letShodhUseYourApps": "Let Shodh use your apps",
   "settings.desktopControlSettings.mode": "Mode",

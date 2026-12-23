@@ -86,7 +86,9 @@ async fn confirmed(platform: Arc<dyn Platform>, prompt: Prompt) -> Result<bool, 
 fn mode_line(mode: ControlMode) -> &'static str {
     match mode {
         ControlMode::Ask => "Shodh asks once for each app.",
-        ControlMode::Auto => "Asks before most payments. Pages and emails can mislead it.",
+        ControlMode::Auto => {
+            "Asks before most payments and new web addresses. Pages and emails can mislead it."
+        }
     }
 }
 

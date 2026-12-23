@@ -17,8 +17,8 @@ use shodh_rag::harness::tools::desktop::WINDOW_UNTRUSTED_NOTICE;
 
 use super::apps::{self, AppRule};
 use super::classify::{
-    address_bar, classify, command_line, payment_context, runs_paths, searches, secret_field,
-    yes_lasts, Around, Consequence, Verdict,
+    address_bar, classify, command_line, opens, payment_context, runs_paths, searches,
+    secret_field, yes_lasts, Around, Consequence, Verdict,
 };
 use super::platform::{self, Platform};
 use super::{
@@ -153,6 +153,8 @@ struct Work {
     /// field. Never leaves this process.
     typed: HashMap<String, String>,
     query: Option<String>,
+    /// What was typed in an address bar and not opened yet.
+    address: Option<String>,
     /// The element whose whole text the last action selected.
     all_selected: Option<String>,
     /// Actions the code could not classify that the person allowed on that very
@@ -169,6 +171,20 @@ struct Work {
     unchanged: u32,
     started: Instant,
     waited: Duration,
+}
+
+impl Work {
+    /// What is known of `el` besides itself.
+    fn around(&self, el: &Element, payment: bool) -> Around<'_> {
+        Around {
+            payment,
+            typed: self.typed.get(&el.identity).map(String::as_str),
+            query: self.query.as_deref(),
+            address: self.address.as_deref(),
+            words: &self.words,
+            all_selected: self.all_selected.as_ref() == Some(&el.identity),
+        }
+    }
 }
 
 pub struct Session {
@@ -256,7 +272,9 @@ fn never(action: &Action, el: &Element, w: &ControlWindow) -> Option<String> {
 
 /// Whether an action asks in this mode.
 pub fn asks(mode: ControlMode, verdict: Verdict) -> bool {
-    verdict.payment || (mode == ControlMode::Ask && verdict.consequence != Consequence::Harmless)
+    verdict.payment
+        || verdict.address
+        || (mode == ControlMode::Ask && verdict.consequence != Consequence::Harmless)
 }
 
 /// Whether the window's app goes by `name`, or `name` holds the app's.
@@ -338,6 +356,7 @@ impl Session {
                 words: String::new(),
                 typed: HashMap::new(),
                 query: None,
+                address: None,
                 all_selected: None,
                 yes: HashSet::new(),
                 no: HashSet::new(),
@@ -1067,9 +1086,13 @@ impl Session {
             return Err(ControlError::Stale("That element changed.".to_string()));
         }
         guard.check()?;
+        let opened = opens(action, &now, &work.around(&now, false)).is_some();
         let landing = (now.identity != live.identity).then_some(&now);
         let done = self.platform.act(&window, &live, landing, action, guard);
         work.all_selected = None;
+        if opened {
+            work.address = None;
+        }
         let (said, confirmed) = match done {
             Ok(()) => (format!("Done: {}.", lower_first(&step)), true),
             Err(ControlError::Uncertain(why)) => (
@@ -1080,7 +1103,9 @@ impl Session {
         };
         match action {
             Action::SetText(text) => {
-                if searches(&live) {
+                if address_bar(&live) || address_bar(&now) {
+                    work.address = Some(text.clone());
+                } else if searches(&live) {
                     work.query = Some(text.clone());
                 }
                 work.typed.insert(now.identity.clone(), text.clone());
@@ -1116,16 +1141,7 @@ impl Session {
             refuse(at)?;
         }
         let verdict = |payment: bool| {
-            let of = |el: &Element| {
-                let around = Around {
-                    payment,
-                    typed: work.typed.get(&el.identity).map(String::as_str),
-                    query: work.query.as_deref(),
-                    words: &work.words,
-                    all_selected: work.all_selected.as_ref() == Some(&el.identity),
-                };
-                classify(action, el, &around)
-            };
+            let of = |el: &Element| classify(action, el, &work.around(el, payment));
             match &landing {
                 Some(at) => of(live).stricter(of(at)),
                 None => of(live),
@@ -1155,8 +1171,10 @@ impl Session {
         let text = el.value.split_whitespace().collect::<Vec<_>>().join(" ");
         let typed = work.typed.contains_key(&el.identity);
         let mut title = question(action, el, app);
-        let detail = if entered && address_bar(el) && !text.is_empty() {
-            if shown(&text, MAX_ADDRESS) != text {
+        let detail = if verdict.address {
+            let text = opens(action, el, &work.around(el, false)).map_or(text, |(all, _)| all);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if text.is_empty() || shown(&text, MAX_ADDRESS) != text {
                 return Err(ControlError::Refused(
                     "That address cannot be shown whole to the user, so it is not opened."
                         .to_string(),
@@ -1195,20 +1213,24 @@ impl Session {
         guard: &mut Guard,
     ) -> Result<(), ControlError> {
         let prompt = Self::action_prompt(work, app, el, action, verdict)?;
-        let same = format!(
-            "{key}\u{1}{}\u{1}{}\u{1}{}",
-            el.identity, prompt.title, prompt.detail
-        );
+        // An address is the same one wherever it is opened from.
+        let on = if verdict.address {
+            ""
+        } else {
+            el.identity.as_str()
+        };
+        let same = format!("{key}\u{1}{on}\u{1}{}\u{1}{}", prompt.title, prompt.detail);
         let declined =
             || ControlError::Declined(format!("not {}", lower_first(&doing(action, el))));
         if work.no.contains(&same) {
             return Err(declined());
         }
         // A yes to a control nobody could classify holds for that control, unless its
-        // label only agrees to whatever the window asks by then.
+        // label only agrees to whatever the window asks by then. One to an address holds for
+        // that address.
         let lasts = verdict.consequence == Consequence::Unknown
             && !verdict.payment
-            && yes_lasts(action, el);
+            && (verdict.address || yes_lasts(action, el));
         if lasts && work.yes.contains(&same) {
             return Ok(());
         }

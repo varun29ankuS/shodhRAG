@@ -55,12 +55,16 @@ pub struct Verdict {
     pub consequence: Consequence,
     /// May be a final payment, which asks in every mode.
     pub payment: bool,
+    /// It opens an address, or searches from the address bar, with something in it the
+    /// user did not write. Asks in Auto too: an address can carry text away.
+    pub address: bool,
 }
 
 impl Verdict {
     const HARMLESS: Verdict = Verdict {
         consequence: Consequence::Harmless,
         payment: false,
+        address: false,
     };
 
     /// The verdict on an action that reaches two elements: the more serious of both.
@@ -77,6 +81,7 @@ impl Verdict {
                 self.consequence
             },
             payment: self.payment || other.payment,
+            address: self.address || other.address,
         }
     }
 }
@@ -90,6 +95,8 @@ pub struct Around<'a> {
     pub typed: Option<&'a str>,
     /// What the assistant typed last in a search field.
     pub query: Option<&'a str>,
+    /// What the assistant typed in an address bar and has not opened yet.
+    pub address: Option<&'a str>,
     /// The user's own words in their message.
     pub words: &'a str,
     /// Everything in the element was selected just before.
@@ -893,14 +900,101 @@ fn replaces(el: &Element, new: Option<&str>, around: &Around) -> Consequence {
     }
 }
 
+/// Whether `host` is in `own` as written there, not as a part of a longer name or of an
+/// email address.
+fn names_host(own: &str, host: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '@');
+    own.match_indices(host).any(|(at, _)| {
+        let before = own[..at].chars().next_back();
+        let mut after = own[at + host.len()..].chars();
+        let ends = match after.next() {
+            Some('.' | ':') => !after.next().is_some_and(char::is_alphanumeric),
+            Some(c) => !part(c),
+            None => true,
+        };
+        ends && !before.is_some_and(|c| part(c) || c == '.')
+    })
+}
+
+/// Whether the user gave this address: they wrote its site as it stands, and every word
+/// after it. Without a site it is a search, and judged as one.
+fn given(address: &str, own: &str) -> bool {
+    if address.chars().any(invisible) || words(address).is_empty() {
+        return false;
+    }
+    if !address.contains(['.', ':', '/', '\\']) {
+        return in_words(address, own);
+    }
+    let address = address.trim().to_lowercase();
+    let bare = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| address.strip_prefix(*scheme))
+        .unwrap_or(&address);
+    let bare = bare.strip_prefix("www.").unwrap_or(bare);
+    let end = bare.find(['/', '\\', '?', '#']).unwrap_or(bare.len());
+    let (host, rest) = bare.split_at(end);
+    let wrote = words(own);
+    !host.is_empty()
+        && names_host(&own.to_lowercase().replace("www.", ""), host)
+        && words(rest).iter().all(|word| wrote.contains(word))
+}
+
+/// What `action` on `el` opens from an address bar, in full, and whether the user gave
+/// it: Enter in the bar, one of its suggestions, or the button beside it.
+pub fn opens(action: &Action, el: &Element, around: &Around) -> Option<(String, bool)> {
+    let judged = |text: &str| Some((text.to_string(), given(text, around.words)));
+    if address_bar(el) {
+        match action {
+            Action::Key(Key::Enter) => {
+                let now = el.value.trim();
+                return judged(if now.is_empty() {
+                    around.typed.unwrap_or_default()
+                } else {
+                    now
+                });
+            }
+            Action::Choose(Some(option)) => return judged(option),
+            _ => {}
+        }
+    }
+    let presses = matches!(
+        action,
+        Action::Press | Action::Choose(None) | Action::Key(Key::Enter | Key::Space)
+    );
+    let typed = around.address.filter(|_| presses)?;
+    let plain = |text: &str| words(text).join(" ");
+    if is_row(&el.role) && plain(&el.name).contains(&plain(typed)) {
+        // The suggestion says all that is opened.
+        Some((el.name.clone(), given(typed, around.words)))
+    } else if is_command(&el.role) && words(&el.name).first().is_some_and(|w| w == "go") {
+        judged(typed)
+    } else {
+        None
+    }
+}
+
 /// What `action` on `el` does.
 pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
+    match opens(action, el, around) {
+        Some((_, false)) => {
+            return Verdict {
+                consequence: Consequence::Unknown,
+                payment: false,
+                address: true,
+            }
+        }
+        Some((_, true)) if *action == Action::Key(Key::Enter) && address_bar(el) => {
+            return Verdict::HARMLESS
+        }
+        _ => {}
+    }
     let consequence = match action {
         // Text in a field is not sent by typing it, but what was there is gone.
         Action::SetText(text) => {
             return Verdict {
                 consequence: replaces(el, Some(text), around),
                 payment: false,
+                address: false,
             }
         }
         Action::Scroll(_) => return Verdict::HARMLESS,
@@ -940,6 +1034,7 @@ pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
     Verdict {
         consequence,
         payment,
+        address: false,
     }
 }
 
@@ -959,7 +1054,6 @@ fn key_press(key: Key, el: &Element, around: &Around) -> Consequence {
         "edit" | "document" | "spinner" | "combo box"
     );
     match key {
-        Key::Enter if address_bar(el) => Consequence::Unknown,
         Key::Enter if field && el.role != "document" && searches(el) => {
             // What is in the field now is what goes, if the app says what that is.
             let typed = around.typed.map(|typed| match el.value.trim() {
@@ -1457,6 +1551,57 @@ pub(crate) mod tests {
             );
             assert_eq!(search(Some("Goa salary 48000"), role), Consequence::Unknown);
         }
+    }
+
+    #[test]
+    fn an_address_the_user_gave_is_told_from_any_other() {
+        let own = "Open www.example.org, the pricing page. Mail asha@acme.com, not my.shop.net";
+        for address in [
+            "example.org",
+            "https://www.example.org/",
+            "HTTP://Example.org/pricing",
+            "pricing page",
+        ] {
+            assert!(given(address, own), "{address}");
+        }
+        for address in [
+            "",
+            "https://example.org/?q=48000",
+            "https://example.org.evil.net/pricing",
+            "https://examples.org/",
+            "https://pricing.example.org/",
+            "https://example.org@evil.net/",
+            "https://acme.com/",
+            "https://shop.net/",
+            "https://org.example/",
+            "exam\u{200b}ple.org",
+            "ex\u{e4}mple.org",
+            "asha salary",
+        ] {
+            assert!(!given(address, own), "{address}");
+        }
+    }
+
+    /// Enter is not the only way out of an address bar.
+    #[test]
+    fn a_typed_address_is_judged_however_it_is_opened() {
+        let around = Around {
+            address: Some("evil.net/?q=48000"),
+            words: "Open example.org",
+            ..Around::default()
+        };
+        let judge = |action: &Action, el: &Element| classify(action, el, &around).address;
+        let suggestion = element("list item", "evil.net/?q=48000 - Google Search");
+        for action in [Action::Press, Action::Choose(None), Action::Key(Key::Enter)] {
+            assert!(judge(&action, &suggestion), "{action:?}");
+        }
+        assert!(judge(&Action::Press, &element("button", "Go")));
+        assert!(judge(
+            &Action::Choose(Some("evil.net/?q=48000".into())),
+            &element("combo box", "Address and search bar")
+        ));
+        assert!(!judge(&Action::Press, &element("list item", "Inbox")));
+        assert!(!judge(&Action::Press, &element("button", "Bold")));
     }
 
     #[test]

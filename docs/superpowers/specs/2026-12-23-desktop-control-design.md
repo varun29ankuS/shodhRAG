@@ -23,7 +23,7 @@ scheduled or unattended runs, control started from the phone, Slack or Telegram.
 |---|---|
 | **Ask** (default) | Once per app per task. Then it works freely in that app, and asks before sending, buying, deleting or submitting. |
 | **Always allow** (per app, chosen on the prompt) | The app is not asked about again. Sending, buying, deleting and submitting still ask. |
-| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked, with three exceptions: most payments ask (ordering, transferring, subscribing, booking and bidding count), Windows Settings asks once per task, and the first app opened after the chat read text from outside asks once per answer. |
+| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked, with four exceptions: an address with anything in it the person did not write asks, most payments ask (ordering, transferring, subscribing, booking and bidding count), Windows Settings asks once per task, and the first app opened after the chat read text from outside asks once per answer. |
 
 Desktop control is off until the person turns it on. The current mode is shown while it works. "Always allow"
 apps are listed in Settings and removed with one click.
@@ -31,7 +31,7 @@ apps are listed in Settings and removed with one click.
 Which actions are "sending, buying, deleting, submitting" is decided by Shodh's code from the element's role,
 name and the window, never by the model saying so. When the code cannot tell, Ask and Always allow ask.
 This check can miss an unusual button: it reduces harm and is not a guarantee. Settings says so of Auto:
-"Asks before most payments. Pages and emails can mislead it."
+"Asks before most payments and new web addresses. Pages and emails can mislead it."
 
 **Outside text (2026-12-23).** Once a chat has read a file, page, message, attachment or another tool's result,
 that text may be what asks for control. The first app opened after that asks once in that answer, in Auto and
@@ -87,7 +87,9 @@ window's title. A window of another program is judged by its own rules, whoever 
 
 Terminals, shells, script hosts, the Run box, Registry Editor, Task Manager, the Start menu, the taskbar and the
 desktop: by program and by kind of window, and not started either. File Explorer's address bar, and the one in
-file dialogs, take no text. A browser's address bar asks before Enter (not in Auto), with the whole address.
+file dialogs, take no text. A browser's address bar asks in every mode, with the whole
+address, when it holds anything the person did not write in their message. A yes holds for that address until
+the answer ends. An address the person gave opens without a question.
 
 With User Account Control off, Windows runs every app as administrator, so everything is refused, and Shodh says why.
 

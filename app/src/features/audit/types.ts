@@ -23,7 +23,8 @@ export type AuditEventType =
   | 'scope_change'
   | 'phone_link'
   | 'library_request'
-  | 'screen_read';
+  | 'screen_read'
+  | 'screen_control';
 
 export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'question', label: 'Questions' },
@@ -43,6 +44,7 @@ export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'phone_link', label: 'Phone' },
   { id: 'library_request', label: 'Other apps' },
   { id: 'screen_read', label: 'Screen' },
+  { id: 'screen_control', label: 'Desktop control' },
   { id: 'runtime_install', label: 'Runtime' },
   { id: 'retention_checkpoint', label: 'Retention' },
 ];
@@ -87,6 +89,8 @@ export function eventLabel(type: string): string {
       return 'Other app';
     case 'screen_read':
       return 'Screen';
+    case 'screen_control':
+      return 'Desktop control';
     default:
       return type;
   }

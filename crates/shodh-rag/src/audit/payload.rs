@@ -142,10 +142,15 @@ fn stored_args(args: &Value) -> Value {
 /// Tool arguments without a memory's words, for what is logged or audited of a call.
 /// The memory tools (`remember`, `update_memory`, `forget`, `recall`) keep their ids,
 /// class, scope and limit; their text and query become character counts and their
-/// properties the property names only. Every other tool's arguments are returned as
-/// they are.
+/// properties the property names only. A desktop action keeps everything but the text it
+/// types ([`desktop::kept_args`](crate::harness::tools::desktop::kept_args)). Every other
+/// tool's arguments are returned as they are.
 pub fn tool_args(tool: &str, args: &Value) -> Value {
     use crate::harness::profile::app_tools::{FORGET, RECALL, REMEMBER, UPDATE_MEMORY};
+    use crate::harness::tools::desktop::{kept_args, DESKTOP_ACT};
+    if tool == DESKTOP_ACT {
+        return kept_args(args);
+    }
     if ![REMEMBER, UPDATE_MEMORY, FORGET, RECALL].contains(&tool) {
         return args.clone();
     }
@@ -379,6 +384,13 @@ mod tests {
         assert_eq!(
             tool_args("recall", &json!({"query": "my locker", "limit": 3})),
             json!({"query_chars": 9, "limit": 3})
+        );
+        assert_eq!(
+            tool_args(
+                "desktop_act",
+                &json!({"action": "set_text", "id": "e4", "text": "Locker 4411", "extra": "4411"})
+            ),
+            json!({"action": "set_text", "id": "e4", "text_chars": 11, "extra": "[redacted]"})
         );
         // Other tools are stored as given.
         let search = json!({"query": "attention heads"});

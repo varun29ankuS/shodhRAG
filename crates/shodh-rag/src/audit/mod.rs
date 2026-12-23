@@ -134,10 +134,14 @@ pub enum AuditEventType {
     /// (`action: sent`: the app, the words, the model and its provider). Never
     /// the window's title or any of its text.
     ScreenRead,
+    /// Desktop control: an app opened, an action on an element, or a prompt a person
+    /// answered. The app, the element's name and role, the kind and the result; never
+    /// what was typed.
+    ScreenControl,
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 19] = [
+    pub const ALL: [AuditEventType; 20] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -157,6 +161,7 @@ impl AuditEventType {
         AuditEventType::PhoneLink,
         AuditEventType::LibraryRequest,
         AuditEventType::ScreenRead,
+        AuditEventType::ScreenControl,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -180,6 +185,7 @@ impl AuditEventType {
             AuditEventType::PhoneLink => "phone_link",
             AuditEventType::LibraryRequest => "library_request",
             AuditEventType::ScreenRead => "screen_read",
+            AuditEventType::ScreenControl => "screen_control",
         }
     }
 }
@@ -434,6 +440,10 @@ mod tests {
         assert_eq!(
             "screen_read".parse::<AuditEventType>().unwrap(),
             AuditEventType::ScreenRead
+        );
+        assert_eq!(
+            "screen_control".parse::<AuditEventType>().unwrap(),
+            AuditEventType::ScreenControl
         );
     }
 

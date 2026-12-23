@@ -8,6 +8,7 @@ import BackgroundSettings from '../BackgroundSettings';
 import ScreenSettings from '../ScreenSettings';
 import { screenReadable } from '../../features/screen/screenSettingsModel';
 import { THIS_PLATFORM } from '../../lib/startupText';
+import DesktopControlSettings from '../DesktopControlSettings';
 import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
@@ -233,6 +234,7 @@ export default function SettingsView({
                   <SendKeySettings />
                   <BackgroundSettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
+                  <DesktopControlSettings />
                 </div>
               ) : section === 'appearance' ? (
                 <AppearanceSettings />

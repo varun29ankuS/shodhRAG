@@ -27,6 +27,7 @@ const SETTINGS_FILES = [
   'components/ToolsSettings.tsx', 'components/AppearanceSettings.tsx', 'components/SendKeySettings.tsx',
   'features/modelPicker/ModelSettingsSection.tsx', 'features/codeIntel/CodeSkillsSettings.tsx',
   'features/phone/PhoneSettings.tsx', 'features/libraryShare/LibrarySharing.tsx', 'components/ScreenSettings.tsx',
+  'components/DesktopControlSettings.tsx',
 ];
 function migrated(file: string): boolean {
   if (!file.endsWith('.tsx')) return false;

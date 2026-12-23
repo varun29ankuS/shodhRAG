@@ -2972,6 +2972,7 @@ impl AgentHarness for OmpSession {
                 // and the app has not said it is the user's own words.
                 scope.question = None;
                 scope.own_words = None;
+                scope.desktop_control = false;
                 inner.start_run(message, None, scope)
             }
         }

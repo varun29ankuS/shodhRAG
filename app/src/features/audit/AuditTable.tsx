@@ -19,6 +19,7 @@ import {
   Layers,
   MessageCircle,
   MessageSquareText,
+  MousePointerClick,
   Plug,
   Quote,
   Search,
@@ -74,6 +75,7 @@ const ICONS: Record<EventIcon, typeof Archive> = {
   connector: Plug,
   phone: Smartphone,
   screen: Eye,
+  control: MousePointerClick,
   other: CircleDot,
 };
 

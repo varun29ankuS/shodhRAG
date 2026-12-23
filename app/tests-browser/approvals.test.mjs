@@ -80,7 +80,10 @@ async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
   const act = touch
     ? ({ x, y }) => page.touchscreen.tap(x, y)
     : ({ x, y }) => page.mouse.click(x, y);
-  const button = (prompt, names) => page.getByRole('button', { name: new RegExp(`^${names[kindOf(prompt)]}\\b`) });
+  const promptOf = prompt => (kindOf(prompt) === 'email'
+    ? page.getByTestId('email-prompt')
+    : page.getByRole('group', { name: `Approval needed: ${prompt.label}` }));
+  const button = (prompt, names) => promptOf(prompt).getByRole('button', { name: new RegExp(`^${names[kindOf(prompt)]}\\b`) });
   const at = {
     page,
     act,
@@ -90,7 +93,7 @@ async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
     focused: () => page.evaluate(() => document.activeElement?.textContent ?? ''),
     async arrived(prompt) {
       const mark = kindOf(prompt) === 'email' ? `Subject ${prompt.stepId}` : prompt.stepId;
-      await page.getByRole('group').getByText(mark, { exact: true }).waitFor();
+      await promptOf(prompt).getByText(mark, { exact: true }).waitFor();
     },
     /** Waits until `prompt` is on screen with its yes; the middle of it. */
     async shown(prompt) {

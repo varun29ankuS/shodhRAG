@@ -3,6 +3,7 @@ mod api_key_store;
 mod app_settings;
 mod audit_commands;
 mod background;
+mod builtin_model_commands;
 mod connect_commands;
 mod connection_health;
 mod connectors;
@@ -380,8 +381,13 @@ pub fn run() {
                 manager: shared_llm_manager.clone(),
                 config: Arc::new(Mutex::new(LLMConfig::default())),
                 api_keys: Arc::new(Mutex::new(ApiKeys::default())),
-                custom_model_path: Arc::new(Mutex::new(None)),
             });
+
+            // The models Shodh runs itself: set up only, nothing is read or started.
+            app.manage(builtin_model_commands::BuiltInModelState::new(
+                app.handle(),
+                &app_data_dir,
+            )?);
 
             // Load provider API keys saved in the OS credential store, then
             // apply the opt-in SHODH_LLM_PROVIDER / SHODH_LLM_MODEL environment
@@ -802,6 +808,11 @@ pub fn run() {
             search_models_commands::install_search_models,
             answer_check_commands::answer_check_status,
             answer_check_commands::install_answer_check_model,
+            builtin_model_commands::builtin_model_status,
+            builtin_model_commands::builtin_model_use,
+            builtin_model_commands::builtin_model_stop_download,
+            builtin_model_commands::builtin_model_delete,
+            builtin_model_commands::builtin_model_add_file,
             table_model_commands::table_model_status,
             table_model_commands::install_table_model,
             // Enhanced RAG commands

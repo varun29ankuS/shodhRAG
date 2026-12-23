@@ -5,6 +5,8 @@
 
 pub mod audit;
 pub mod chat;
+#[cfg(windows)]
+pub(crate) mod child_job;
 pub mod code_map;
 pub mod code_review;
 pub mod compute;
@@ -18,6 +20,7 @@ pub mod harness;
 pub mod inbox;
 pub mod indexing;
 pub mod lazy_model;
+pub mod local_models;
 pub mod log_safe;
 pub mod path_case;
 pub mod processing;

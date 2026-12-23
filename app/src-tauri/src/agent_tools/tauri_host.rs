@@ -274,13 +274,6 @@ impl HostEffects for TauriEffects {
                     cloud: is_cloud(id),
                 })
             }
-            LLMMode::Local { model_path } => Some(ModelInfo {
-                provider: "local".to_string(),
-                model: model_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned()),
-                cloud: false,
-            }),
             LLMMode::Disabled => None,
         }
     }

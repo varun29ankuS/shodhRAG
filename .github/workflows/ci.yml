@@ -25,13 +25,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-C target-feature=-crt-static"
-  # llama.cpp (llama-cpp-sys-2) builds its HTTP client with HTTPS when CMake
-  # finds OpenSSL. Shodh only loads local GGUF files and never uses llama.cpp's
-  # downloader, so it is built without it: the result no longer depends on
-  # which OpenSSL a runner has (OpenSSL 4 on macos-26 images from 20261012 does
-  # not compile with the vendored cpp-httplib). llama-cpp-sys-2 passes CMAKE_*
-  # variables to CMake, and llama.cpp's find_package(OpenSSL) is optional.
-  CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: "TRUE"
 
 # Every job has a timeout of about 1.5x its slowest successful run in the
 # last 60 runs (noted per job), so a hung step fails in minutes, not after
@@ -438,6 +431,13 @@ jobs:
       - name: OpenAI-compatible endpoint against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
 
+      # Built-in models, the whole path: the pinned llama.cpp server and a small
+      # real model are downloaded as the app downloads them, and the model calls a
+      # tool through the agent runtime. Also: the server's key, its unloading, the
+      # processor when the graphics card fails, and its end when Shodh is killed.
+      - name: Built-in models against the real server and the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests::
+
       # Against the real agent runtime: a Code session's host tool that is
       # discoverable on its own (the code map's, the Artifacts tab's) is offered
       # to the model as a tool and called by name. omp mounts a deferred tool
@@ -553,6 +553,14 @@ jobs:
 
       - name: Command runner tests (shodh-rag)
         run: cargo test --package shodh-rag --lib run_command
+
+      # Built-in models on a Mac: the tar archive, Metal, and the guard process that
+      # ends the server when Shodh is killed; the same test binary as the OCR tests.
+      - name: Built-in model tests (shodh-rag)
+        run: cargo test --package shodh-rag --lib local_models
+
+      - name: Built-in models against the real server and the agent runtime
+        run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests::
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify

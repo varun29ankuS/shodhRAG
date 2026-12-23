@@ -11,5 +11,11 @@ fn main() {
     {
         shodh_rag::processing::ocr::worker::serve_stdio();
     }
+    // Started as the guard of the built-in model's server, which ends with Shodh
+    // (see shodh_rag::local_models::server). Windows needs none: a job does it.
+    #[cfg(unix)]
+    if shodh_rag::local_models::server::is_guard_arg(std::env::args_os().nth(1).as_deref()) {
+        shodh_rag::local_models::server::guard_main();
+    }
     shodh_rag_app_lib::run()
 }

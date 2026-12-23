@@ -1,0 +1,983 @@
+//! Models Shodh runs itself, without Ollama or LM Studio: llama.cpp's official
+//! `llama-server`, downloaded when the person asks for a model, run as a child
+//! process and reached like any other OpenAI-compatible server.
+//!
+//! Design note: `docs/superpowers/specs/2026-12-23-built-in-models-design.md`.
+//!
+//! - [`catalog`]: the pinned server release and the offered models;
+//! - [`install`]: unpacking the server;
+//! - [`gguf`]: checking a model file of the person's own;
+//! - [`server`]: one running server;
+//! - this module: what is installed, downloads, and the one server at a time
+//!   ([`LocalModels`]).
+
+pub mod catalog;
+pub mod computer;
+pub mod gguf;
+pub mod install;
+#[cfg(test)]
+mod live_tests;
+pub mod server;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+
+use crate::embeddings::model_store::{
+    ArtifactState, ByteSource, InstallPhase, InstallProgress, ModelStore, ModelStoreError,
+};
+use crate::harness::model::{EnvValue, Secret};
+use catalog::{CuratedModel, Sampling, MODELS};
+use server::{GuardCommand, Launch, Processor, Server, StartError};
+
+/// The runtime's (omp) provider id of the built-in models.
+pub const OMP_PROVIDER: &str = "shodh-builtin";
+/// The environment variable the server's key reaches the runtime in.
+pub const KEY_VAR: &str = "SHODH_BUILTIN_API_KEY";
+/// The most tokens of one answer.
+pub const MAX_OUTPUT_TOKENS: u32 = 4096;
+/// How long the runtime waits for the first word, and between words. Reading a
+/// long prompt on a processor without graphics takes minutes; the runtime's own
+/// limit is five.
+const RUNTIME_WAIT: Duration = Duration::from_secs(20 * 60);
+/// Kept free on the disk after a download.
+pub const SPARE_DISK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const FOLDER: &str = "local-models";
+const OWN_MODELS: &str = "own.json";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+/// For the one-word answer that proves a graphics card works.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// A failure, in words for the person.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocalModelError {
+    #[error("Shodh has no model engine for this computer")]
+    Unsupported,
+    #[error("This model isn't on this computer. Download it in Settings → Models")]
+    NotInstalled,
+    #[error("The model engine isn't complete. Download it again in Settings → Models")]
+    EngineMissing,
+    #[error("The model's file is gone: {0}")]
+    FileMissing(String),
+    #[error("{0} is answering. Try again when it finishes")]
+    Busy(String),
+    #[error("A model is already downloading")]
+    Downloading,
+    #[error("Stopped")]
+    Cancelled,
+    #[error("Not enough disk space: {needed} needed, {free} free")]
+    DiskSpace { needed: String, free: String },
+    #[error("Couldn't reach the download server. Check the internet connection and try again")]
+    Offline,
+    #[error("{0}")]
+    Download(String),
+    #[error("{0}")]
+    File(#[from] gguf::GgufError),
+    #[error("{0}")]
+    Start(#[from] StartError),
+    #[error("{0}")]
+    Io(String),
+}
+
+impl LocalModelError {
+    fn io(context: &str, error: impl std::fmt::Display) -> Self {
+        Self::Io(format!("{context}: {error}"))
+    }
+}
+
+impl From<ModelStoreError> for LocalModelError {
+    fn from(error: ModelStoreError) -> Self {
+        match error {
+            ModelStoreError::Unreachable { .. } => Self::Offline,
+            ModelStoreError::Io { ref source, .. }
+                if source.kind() == std::io::ErrorKind::StorageFull =>
+            {
+                Self::Download("The disk is full. Free some space and try again".to_string())
+            }
+            other => {
+                let text = other.to_string();
+                let mut chars = text.chars();
+                Self::Download(chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                }))
+            }
+        }
+    }
+}
+
+/// `4.7 GB`, as model pages and stores write sizes.
+pub fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+/// A model file of the person's own. It stays where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnModel {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// How much of an offered model is on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum OnDisk {
+    No,
+    /// An interrupted download, which continues where it stopped.
+    Part {
+        bytes: u64,
+    },
+    Yes,
+}
+
+/// What the server is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum RunState {
+    Stopped,
+    Starting { model: String },
+    Ready { model: String, processor: Processor },
+    Failed { model: String, reason: String },
+}
+
+/// The step a download is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DownloadStep {
+    Checking,
+    Downloading,
+    Unpacking,
+}
+
+/// How far a download is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub step: DownloadStep,
+    pub bytes: u64,
+    pub total: u64,
+}
+
+struct Running {
+    model: String,
+    server: Server,
+    context: u32,
+    /// Which start this is: another start is another server, even on the same port.
+    start: u64,
+}
+
+impl Running {
+    /// The address of its OpenAI-compatible API (`http://127.0.0.1:<port>/v1`).
+    fn base_url(&self) -> String {
+        format!("{}/v1", self.server.address())
+    }
+
+    /// The server's block of the runtime's `models.yml`, in the shape of
+    /// [`crate::harness::endpoint::Endpoint::provider_config`]. It names the key's
+    /// variable, never the key.
+    fn provider_config(&self) -> Value {
+        json!({
+            "baseUrl": self.base_url(),
+            "api": "openai-completions",
+            "apiKey": KEY_VAR,
+            "compat": {
+                "maxTokensField": "max_tokens",
+                "supportsStore": false,
+                "supportsDeveloperRole": false,
+            },
+            "models": [{
+                "id": self.model,
+                "name": self.model,
+                "reasoning": false,
+                "input": ["text"],
+                "contextWindow": self.context,
+                "maxTokens": MAX_OUTPUT_TOKENS.min(self.context / 4),
+            }],
+        })
+    }
+}
+
+/// The running server, as a caller uses it. While one is held, the server is not
+/// replaced by another model's.
+#[derive(Clone)]
+pub struct Connection(Arc<Running>);
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("model", &self.0.model)
+            .field("server", &self.0.server)
+            .field("context", &self.0.context)
+            .finish()
+    }
+}
+
+impl Connection {
+    pub fn model(&self) -> &str {
+        &self.0.model
+    }
+
+    /// The address of its OpenAI-compatible API (`http://127.0.0.1:<port>/v1`).
+    pub fn base_url(&self) -> String {
+        self.0.base_url()
+    }
+
+    pub fn key(&self) -> &Secret {
+        &self.0.server.key
+    }
+
+    /// Tokens the model works with at once.
+    pub fn context(&self) -> u32 {
+        self.0.context
+    }
+
+    pub fn processor(&self) -> Processor {
+        self.0.server.processor
+    }
+
+    /// [`LocalModels::provider_config`] of this server.
+    pub fn provider_config(&self) -> Value {
+        self.0.provider_config()
+    }
+
+    /// Tells one start of the server from any other: a session started with an
+    /// earlier one is not reused (its key no longer works).
+    pub fn config_digest(&self) -> u64 {
+        let digest =
+            Sha256::digest(format!("{} {}", self.0.start, self.provider_config()).as_bytes());
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&digest[..8]);
+        u64::from_le_bytes(bytes)
+    }
+
+    /// What a runtime session needs in its environment to use the server: the key,
+    /// time for a slow computer to read a prompt, and no proxy for this computer's
+    /// own address (`inherited`: the user's `NO_PROXY`, kept).
+    pub fn runtime_env(&self, inherited: Option<&str>) -> Vec<(String, EnvValue)> {
+        let wait = RUNTIME_WAIT.as_millis().to_string();
+        let own = "127.0.0.1,localhost";
+        let no_proxy = match inherited.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => format!("{value},{own}"),
+            None => own.to_string(),
+        };
+        vec![
+            (KEY_VAR.into(), EnvValue::Secret(self.key().clone())),
+            (
+                "PI_OPENAI_STREAM_FIRST_EVENT_TIMEOUT_MS".into(),
+                EnvValue::Plain(wait.clone()),
+            ),
+            (
+                "PI_OPENAI_STREAM_IDLE_TIMEOUT_MS".into(),
+                EnvValue::Plain(wait),
+            ),
+            ("NO_PROXY".into(), EnvValue::Plain(no_proxy.clone())),
+            ("no_proxy".into(), EnvValue::Plain(no_proxy)),
+        ]
+    }
+}
+
+type Changed = Box<dyn Fn() + Send + Sync>;
+type InUse = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The models on this computer and the one server that runs them.
+pub struct LocalModels {
+    root: PathBuf,
+    guard: GuardCommand,
+    /// Held while the server is started, replaced or a model removed.
+    slot: tokio::sync::Mutex<()>,
+    running: Mutex<Option<Arc<Running>>>,
+    state: Mutex<RunState>,
+    starts: AtomicU64,
+    /// Why the graphics card is not used, once an attempt on it failed. Kept for
+    /// this run of Shodh only: a new driver is tried at the next.
+    graphics_failure: Mutex<Option<String>>,
+    /// The running download's model (`None`: the engine alone) and its stop.
+    download: Mutex<Option<(Option<String>, CancellationToken)>>,
+    own_file: Mutex<()>,
+    changed: OnceLock<Changed>,
+    in_use: OnceLock<InUse>,
+    idle_unload: Duration,
+    /// How an own model picks its words; its file's or llama.cpp's way when `None`.
+    own_sampling: Option<Sampling>,
+    /// llama.cpp's names of the graphics devices to use; every one when `None`.
+    devices: Option<String>,
+}
+
+impl std::fmt::Debug for LocalModels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalModels")
+            .field("root", &self.root)
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+static SHARED: OnceLock<Arc<LocalModels>> = OnceLock::new();
+
+/// Make `models` the app's own ([`shared`]). The first one stays.
+pub fn share(models: Arc<LocalModels>) {
+    if SHARED.set(models).is_err() {
+        tracing::warn!("the built-in models were set up twice; the first are kept");
+    }
+}
+
+/// The app's built-in models, once it has set them up.
+pub fn shared() -> Option<&'static Arc<LocalModels>> {
+    SHARED.get()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What is needed to start one model.
+struct Model {
+    id: String,
+    path: PathBuf,
+    sampling: Option<Sampling>,
+}
+
+impl LocalModels {
+    /// The models kept in the app's data folder. Reads nothing yet.
+    pub fn new(data_dir: &Path, guard: GuardCommand) -> Self {
+        Self {
+            root: data_dir.join(FOLDER),
+            guard,
+            slot: tokio::sync::Mutex::new(()),
+            running: Mutex::new(None),
+            state: Mutex::new(RunState::Stopped),
+            starts: AtomicU64::new(0),
+            graphics_failure: Mutex::new(None),
+            download: Mutex::new(None),
+            own_file: Mutex::new(()),
+            changed: OnceLock::new(),
+            in_use: OnceLock::new(),
+            idle_unload: server::IDLE_UNLOAD,
+            own_sampling: None,
+            devices: None,
+        }
+    }
+
+    /// Call `changed` after every change of [`Self::state`] and of what is
+    /// installed.
+    pub fn on_change(&self, changed: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(changed));
+    }
+
+    /// Ask `in_use` whether a model is answering outside this process (an agent
+    /// session's run) before its server is replaced.
+    pub fn ask_in_use(&self, in_use: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.in_use.set(Box::new(in_use));
+    }
+
+    fn notify(&self) {
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+    }
+
+    fn set_state(&self, state: RunState) {
+        *lock(&self.state) = state;
+        self.notify();
+    }
+
+    /// What the server is doing now.
+    pub fn state(&self) -> RunState {
+        let state = lock(&self.state).clone();
+        if matches!(state, RunState::Ready { .. }) && self.with_running(|_| ()).is_none() {
+            return RunState::Stopped;
+        }
+        state
+    }
+
+    /// Why the graphics card is not used, when an attempt on it failed.
+    pub fn graphics_failure(&self) -> Option<String> {
+        lock(&self.graphics_failure).clone()
+    }
+
+    fn runtime_dir(&self) -> PathBuf {
+        self.root.join("runtime")
+    }
+
+    // --- What is installed -------------------------------------------------
+
+    /// Whether the engine is installed.
+    pub fn engine_installed(&self) -> bool {
+        catalog::server_archive()
+            .is_some_and(|archive| install::installed(&self.runtime_dir(), &archive).is_some())
+    }
+
+    /// How much of `model` is on disk, from file sizes and stamps only.
+    pub fn on_disk(&self, model: &CuratedModel) -> OnDisk {
+        let store = ModelStore::with_artifacts(&self.root, vec![model.artifact()]);
+        let artifact = store
+            .status(false)
+            .ok()
+            .and_then(|status| status.artifacts.into_iter().next());
+        match artifact {
+            Some(a) if a.state == ArtifactState::Verified => OnDisk::Yes,
+            Some(a) if a.state == ArtifactState::Partial => OnDisk::Part {
+                bytes: a.present_bytes,
+            },
+            _ => OnDisk::No,
+        }
+    }
+
+    /// The person's own model files.
+    pub fn own_models(&self) -> Vec<OwnModel> {
+        let _file = lock(&self.own_file);
+        self.read_own()
+    }
+
+    fn read_own(&self) -> Vec<OwnModel> {
+        match std::fs::read(self.root.join(OWN_MODELS)) {
+            Ok(json) => serde_json::from_slice(&json).unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the list of own models could not be read");
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn write_own(&self, models: &[OwnModel]) -> Result<(), LocalModelError> {
+        let write = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.root)?;
+            let path = self.root.join(OWN_MODELS);
+            let temporary = path.with_extension("json.tmp");
+            let json = serde_json::to_vec_pretty(models).map_err(std::io::Error::other)?;
+            std::fs::write(&temporary, json)?;
+            std::fs::rename(&temporary, &path)
+        };
+        write().map_err(|e| LocalModelError::io("The model couldn't be saved", e))
+    }
+
+    /// Add a GGUF file of the person's own, after checking that it is a chat model
+    /// that can call tools. Reads the file's header. Blocking.
+    pub fn add_own(&self, path: &Path) -> Result<OwnModel, LocalModelError> {
+        let path =
+            std::path::absolute(path).map_err(|e| gguf::GgufError::Unreadable(e.to_string()))?;
+        let chat = gguf::read_chat_model(&path)?;
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let model = OwnModel {
+            id: own_id(&stem, &path),
+            name: chat.name.unwrap_or(stem),
+            path,
+        };
+        {
+            let _file = lock(&self.own_file);
+            let mut models = self.read_own();
+            models.retain(|m| m.id != model.id);
+            models.push(model.clone());
+            self.write_own(&models)?;
+        }
+        self.notify();
+        Ok(model)
+    }
+
+    /// The name people see for a model that is on this computer; `None` when it is
+    /// not (an own model's file may have been moved).
+    pub fn installed_name(&self, id: &str) -> Option<String> {
+        if let Some(model) = catalog::curated(id) {
+            return (self.on_disk(model) == OnDisk::Yes).then(|| model.name.to_string());
+        }
+        self.own_models()
+            .into_iter()
+            .find(|m| m.id == id && m.path.is_file())
+            .map(|m| m.name)
+    }
+
+    /// Every model that can be used now: `(id, name)`. Empty without the engine.
+    pub fn usable(&self) -> Vec<(String, String)> {
+        // Nothing was ever downloaded: one look at the disk, at app start too.
+        if !self.root.is_dir() || !self.engine_installed() {
+            return Vec::new();
+        }
+        MODELS
+            .iter()
+            .filter(|m| self.on_disk(m) == OnDisk::Yes)
+            .map(|m| (m.id.to_string(), m.name.to_string()))
+            .chain(
+                self.own_models()
+                    .into_iter()
+                    .filter(|m| m.path.is_file())
+                    .map(|m| (m.id, m.name)),
+            )
+            .collect()
+    }
+
+    fn model(&self, id: &str) -> Result<Model, LocalModelError> {
+        if let Some(model) = catalog::curated(id) {
+            if self.on_disk(model) != OnDisk::Yes {
+                return Err(LocalModelError::NotInstalled);
+            }
+            return Ok(Model {
+                id: id.to_string(),
+                path: self.root.join(model.artifact().relative_path),
+                sampling: Some(model.sampling),
+            });
+        }
+        let own = self
+            .own_models()
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or(LocalModelError::NotInstalled)?;
+        if !own.path.is_file() {
+            return Err(LocalModelError::FileMissing(own.path.display().to_string()));
+        }
+        Ok(Model {
+            id: own.id,
+            path: own.path,
+            sampling: self.own_sampling,
+        })
+    }
+
+    // --- Downloads ---------------------------------------------------------
+
+    /// The model being downloaded, if any (`Some(None)`: the engine alone).
+    pub fn downloading(&self) -> Option<Option<String>> {
+        lock(&self.download)
+            .as_ref()
+            .map(|(model, _)| model.clone())
+    }
+
+    /// Stop the running download. What arrived is kept and used by the next one.
+    pub fn cancel_download(&self) {
+        if let Some((_, stop)) = lock(&self.download).as_ref() {
+            stop.cancel();
+        }
+    }
+
+    /// Download and unpack the engine, unless it is installed, and `model`, unless
+    /// `None` or on disk. One at a time. An interrupted download continues.
+    pub async fn download(
+        &self,
+        model: Option<&CuratedModel>,
+        source: &dyn ByteSource,
+        progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+    ) -> Result<(), LocalModelError> {
+        self.download_with(model, source, progress, &|dir| computer::free_space(dir))
+            .await
+    }
+
+    async fn download_with(
+        &self,
+        model: Option<&CuratedModel>,
+        source: &dyn ByteSource,
+        progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+        free_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync),
+    ) -> Result<(), LocalModelError> {
+        let stop = CancellationToken::new();
+        {
+            let mut download = lock(&self.download);
+            if download.is_some() {
+                return Err(LocalModelError::Downloading);
+            }
+            *download = Some((model.map(|m| m.id.to_string()), stop.clone()));
+        }
+        // Whatever ends this, a dropped call included, the next may start.
+        struct Finished<'a>(&'a LocalModels);
+        impl Drop for Finished<'_> {
+            fn drop(&mut self) {
+                *lock(&self.0.download) = None;
+                self.0.notify();
+            }
+        }
+        let _finished = Finished(self);
+        self.notify();
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(LocalModelError::Cancelled),
+            result = self.fetch(model, source, progress, free_space) => result,
+        }
+    }
+
+    async fn fetch(
+        &self,
+        model: Option<&CuratedModel>,
+        source: &dyn ByteSource,
+        progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+        free_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync),
+    ) -> Result<(), LocalModelError> {
+        let archive = catalog::server_archive().ok_or(LocalModelError::Unsupported)?;
+        let runtime = self.runtime_dir();
+        let needs_engine = install::installed(&runtime, &archive).is_none();
+        let mut artifacts = Vec::new();
+        if needs_engine {
+            artifacts.push(archive.artifact());
+        }
+        artifacts.extend(model.map(CuratedModel::artifact));
+        let store = ModelStore::with_artifacts(&self.root, artifacts);
+
+        let status = store.status(false)?;
+        let missing: u64 = status
+            .artifacts
+            .iter()
+            .filter(|a| !matches!(a.state, ArtifactState::Verified | ArtifactState::Unverified))
+            .map(|a| match a.state {
+                ArtifactState::Partial => a.size.saturating_sub(a.present_bytes),
+                _ => a.size,
+            })
+            .sum();
+        if missing > 0 {
+            let needed = missing + SPARE_DISK_BYTES;
+            let free = free_space(&self.root)
+                .map_err(|e| LocalModelError::io("The disk couldn't be checked", e))?;
+            if free < needed {
+                return Err(LocalModelError::DiskSpace {
+                    needed: gigabytes(needed),
+                    free: gigabytes(free),
+                });
+            }
+        }
+
+        let total = status.total_bytes;
+        let report = |p: &InstallProgress| {
+            progress(DownloadProgress {
+                step: match p.phase {
+                    InstallPhase::Checking | InstallPhase::Verifying => DownloadStep::Checking,
+                    InstallPhase::Downloading | InstallPhase::Verified => DownloadStep::Downloading,
+                },
+                bytes: p.overall_bytes,
+                total,
+            });
+        };
+        store.install(source, &report).await?;
+
+        if needs_engine {
+            progress(DownloadProgress {
+                step: DownloadStep::Unpacking,
+                bytes: total,
+                total,
+            });
+            // A running server keeps its files open: end it before they are replaced.
+            let _slot = self.slot.lock().await;
+            self.stop();
+            let path = self.root.join(archive.artifact().relative_path);
+            tokio::task::spawn_blocking(move || {
+                let unpacked = install::unpack(&path, &archive, &runtime);
+                if unpacked.is_ok() {
+                    remove_download(&path);
+                }
+                unpacked
+            })
+            .await
+            .map_err(|e| LocalModelError::io("Unpacking stopped", e))?
+            .map_err(|e| LocalModelError::io("The model engine couldn't be installed", e))?;
+        }
+        Ok(())
+    }
+
+    /// Remove a model: an offered one's files (a part of a download too), or an own
+    /// one from the list (its file is the person's and stays).
+    pub async fn remove(&self, id: &str) -> Result<(), LocalModelError> {
+        if self.downloading().flatten().as_deref() == Some(id) {
+            return Err(LocalModelError::Downloading);
+        }
+        let _slot = self.slot.lock().await;
+        self.end_if(|running| running.model == id).await?;
+        if catalog::curated(id).is_some() {
+            let dir = self.root.join("models").join(id);
+            match tokio::fs::remove_dir_all(&dir).await {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(LocalModelError::io("The model couldn't be deleted", e)),
+            }
+        } else {
+            let _file = lock(&self.own_file);
+            let mut models = self.read_own();
+            models.retain(|m| m.id != id);
+            self.write_own(&models)?;
+        }
+        let failed_here =
+            matches!(&*lock(&self.state), RunState::Failed { model, .. } if model == id);
+        if failed_here {
+            *lock(&self.state) = RunState::Stopped;
+        }
+        self.notify();
+        Ok(())
+    }
+
+    // --- The server --------------------------------------------------------
+
+    /// Something of the running server, if there is one, without holding it.
+    fn with_running<T>(&self, read: impl Fn(&Arc<Running>) -> T) -> Option<T> {
+        lock(&self.running)
+            .as_ref()
+            .filter(|running| running.server.is_running())
+            .map(read)
+    }
+
+    /// The running server, if there is one.
+    pub fn connection(&self) -> Option<Connection> {
+        self.with_running(|running| Connection(running.clone()))
+    }
+
+    /// The running server's block of the runtime's `models.yml`
+    /// ([`Connection::provider_config`]).
+    pub fn provider_config(&self) -> Option<Value> {
+        self.with_running(|running| running.provider_config())
+    }
+
+    /// End the server now, whatever uses it (the app is closing). Blocking.
+    pub fn stop(&self) {
+        let running = lock(&self.running).take();
+        if let Some(running) = running {
+            running.server.stop();
+            self.set_state(RunState::Stopped);
+        }
+    }
+
+    /// End the running server when `which` holds, unless something is using it.
+    async fn end_if(&self, which: impl Fn(&Running) -> bool) -> Result<(), LocalModelError> {
+        let ended = {
+            let mut running = lock(&self.running);
+            let Some(current) = running.as_ref().filter(|r| which(r)) else {
+                return Ok(());
+            };
+            if current.server.is_running() {
+                let asked = self.in_use.get();
+                if Arc::strong_count(current) > 1
+                    || asked.is_some_and(|in_use| in_use(&current.model))
+                {
+                    let id = current.model.clone();
+                    drop(running);
+                    return Err(LocalModelError::Busy(
+                        self.installed_name(&id).unwrap_or(id),
+                    ));
+                }
+            }
+            running.take()
+        };
+        if let Some(ended) = ended {
+            // Ending a process waits for it.
+            tokio::task::spawn_blocking(move || ended.server.stop())
+                .await
+                .map_err(|e| LocalModelError::io("The model couldn't be stopped", e))?;
+            self.set_state(RunState::Stopped);
+        }
+        Ok(())
+    }
+
+    /// A server running `id`: the running one, or a new one once the model has
+    /// loaded. Callers at the same time wait for one start. A caller that goes away
+    /// does not stop it.
+    pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Connection, LocalModelError> {
+        let this = self.clone();
+        let id = id.to_string();
+        tokio::spawn(async move { this.connect_in_turn(&id).await })
+            .await
+            .map_err(|e| LocalModelError::io("Starting the model stopped", e))?
+    }
+
+    async fn connect_in_turn(&self, id: &str) -> Result<Connection, LocalModelError> {
+        let _slot = self.slot.lock().await;
+        if let Some(connection) = self.connection().filter(|c| c.model() == id) {
+            return Ok(connection);
+        }
+        let model = self.model(id)?;
+        let archive = catalog::server_archive().ok_or(LocalModelError::Unsupported)?;
+        let engine = install::installed(&self.runtime_dir(), &archive)
+            .ok_or(LocalModelError::EngineMissing)?;
+        self.end_if(|_| true).await?;
+        self.set_state(RunState::Starting {
+            model: id.to_string(),
+        });
+        match self.start(&model, engine).await {
+            Ok(running) => {
+                let running = Arc::new(running);
+                *lock(&self.running) = Some(running.clone());
+                self.set_state(RunState::Ready {
+                    model: id.to_string(),
+                    processor: running.server.processor,
+                });
+                Ok(Connection(running))
+            }
+            Err(e) => {
+                tracing::warn!(model = id, error = %e, "the built-in model did not start");
+                self.set_state(RunState::Failed {
+                    model: id.to_string(),
+                    reason: e.to_string(),
+                });
+                Err(e)
+            }
+        }
+    }
+
+    /// Start `model` on the graphics card, else on the processor.
+    async fn start(
+        &self,
+        model: &Model,
+        engine: install::Engine,
+    ) -> Result<Running, LocalModelError> {
+        // Only macOS has its graphics support (Metal) in the engine itself.
+        let has_graphics = engine.graphics_library.is_some() || cfg!(target_os = "macos");
+        let mut failed = None;
+        if has_graphics && self.graphics_failure().is_none() {
+            match self.attempt(model, &engine, Processor::Graphics).await {
+                Ok(running) => return Ok(running),
+                Err(
+                    e @ (StartError::MissingRuntime | StartError::TimedOut | StartError::NoTools),
+                ) => return Err(e.into()),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the graphics card can't run the model; the processor will");
+                    failed = Some(e.to_string());
+                }
+            }
+        }
+        let running = self.attempt(model, &engine, Processor::Cpu).await?;
+        // Only now is it the card: a model that starts on neither says nothing of it.
+        if failed.is_some() {
+            *lock(&self.graphics_failure) = failed;
+        }
+        Ok(running)
+    }
+
+    async fn attempt(
+        &self,
+        model: &Model,
+        engine: &install::Engine,
+        processor: Processor,
+    ) -> Result<Running, StartError> {
+        let (engine, path, alias, guard, devices, sampling, idle_unload) = (
+            engine.clone(),
+            model.path.clone(),
+            model.id.clone(),
+            self.guard.clone(),
+            self.devices.clone(),
+            model.sampling,
+            self.idle_unload,
+        );
+        let server = tokio::task::spawn_blocking(move || {
+            Server::start(&Launch {
+                engine: &engine,
+                model: &path,
+                alias: &alias,
+                sampling,
+                memory_bytes: computer::detect().map_or(0, |c| c.memory_bytes),
+                processor,
+                devices: devices.as_deref(),
+                idle_unload,
+                guard: &guard,
+            })
+        })
+        .await
+        .map_err(|e| StartError::Spawn(e.to_string()))??;
+        let client = client().map_err(StartError::NoAnswer)?;
+        let context = check_model(&client, &server).await?;
+        if server.processor == Processor::Graphics {
+            check_answer(&client, &server, &model.id).await?;
+        }
+        Ok(Running {
+            model: model.id.clone(),
+            server,
+            context,
+            start: self.starts.fetch_add(1, Ordering::Relaxed) + 1,
+        })
+    }
+}
+
+/// An own model's id: its file name in the characters an id may have, and a digest
+/// of its path, so two files of one name stay apart.
+fn own_id(stem: &str, path: &Path) -> String {
+    let name: String = stem
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
+    let digest = hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()));
+    format!("own-{}-{}", name.trim_matches('-'), &digest[..8])
+}
+
+/// The unpacked archive is not needed any more.
+fn remove_download(path: &Path) {
+    let mut stamp = path.as_os_str().to_os_string();
+    stamp.push(".verified");
+    for file in [path.to_path_buf(), stamp.into()] {
+        if let Err(e) = std::fs::remove_file(&file) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(error = %e, "the engine's archive could not be removed");
+            }
+        }
+    }
+}
+
+/// A client for the server on this computer: never through a proxy, and as patient
+/// as the runtime.
+pub fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(HTTP_TIMEOUT)
+        .read_timeout(RUNTIME_WAIT)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn no_answer(error: reqwest::Error) -> StartError {
+    StartError::NoAnswer(error.without_url().to_string())
+}
+
+/// The loaded model's context, after checking that it can call tools.
+async fn check_model(client: &reqwest::Client, server: &Server) -> Result<u32, StartError> {
+    let props: Value = client
+        .get(format!("{}/props", server.address()))
+        .bearer_auth(server.key.expose())
+        .timeout(HTTP_TIMEOUT)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(no_answer)?
+        .json()
+        .await
+        .map_err(no_answer)?;
+    if props["chat_template_caps"]["supports_tools"] == json!(false) {
+        return Err(StartError::NoTools);
+    }
+    props["default_generation_settings"]["n_ctx"]
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| StartError::NoAnswer("it gave no context size".to_string()))
+}
+
+/// One word from the model: a graphics driver can load a model and still fail to
+/// run it.
+async fn check_answer(
+    client: &reqwest::Client,
+    server: &Server,
+    model: &str,
+) -> Result<(), StartError> {
+    client
+        .post(format!("{}/v1/chat/completions", server.address()))
+        .bearer_auth(server.key.expose())
+        .timeout(PROBE_TIMEOUT)
+        .json(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "Hi"}],
+            "max_tokens": 1,
+        }))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map(|_| ())
+        .map_err(no_answer)
+}

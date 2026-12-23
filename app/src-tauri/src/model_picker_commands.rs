@@ -200,6 +200,14 @@ fn keyed_providers(llm: &LLMState) -> Vec<ProviderId> {
         .collect()
 }
 
+/// The built-in models on this computer, `(id, name)`: a look at the disk, never a
+/// start.
+pub(crate) fn built_in_models() -> Vec<(String, String)> {
+    shodh_rag::local_models::shared()
+        .map(|models| models.usable())
+        .unwrap_or_default()
+}
+
 /// Providers that can answer now: a key, a signed-in subscription, LM
 /// Studio running (as last detected), a connected endpoint with its key (or one
 /// that needs none).
@@ -212,6 +220,9 @@ pub(crate) fn connected_providers(
     out.extend(connect.signed_in());
     if connect.lmstudio().running {
         out.push(ProviderId::LmStudio);
+    }
+    if !built_in_models().is_empty() {
+        out.push(ProviderId::BuiltIn);
     }
     out.extend(
         prefs
@@ -371,10 +382,6 @@ pub struct PickerView {
     pub catalog_error: Option<String>,
     /// Ollama answered on this computer.
     pub ollama_running: bool,
-    /// File name of the llama.cpp model, when one is configured. The agent
-    /// cannot use it (it needs tool calling through a runtime); shown so the
-    /// person knows why it is not offered.
-    pub llama_cpp_file: Option<String>,
     pub keyed: Vec<ProviderId>,
     /// Providers that can answer now (keys, signed-in subscriptions, LM Studio running).
     pub connected: Vec<ProviderId>,
@@ -530,15 +537,12 @@ async fn build_view(
         openrouter: list.as_ref().map(|c| c.models.as_slice()),
         connected: &connected,
         lmstudio: &lmstudio.models,
+        built_in: &built_in_models(),
         endpoints: &prefs.endpoints,
         local_only,
     });
     let order = provider_order(&prefs.provider_order, &table().order);
     let picks = pick_options(&pick_context(&connected, &order, &models, local_only));
-    let llama_cpp_file = lock(&llm.custom_model_path)
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned());
 
     Ok(PickerView {
         active: picker.active(llm),
@@ -548,7 +552,6 @@ async fn build_view(
         catalog_fetched_at_ms: list.map(|c| c.fetched_at_ms),
         catalog_error,
         ollama_running: ollama.running,
-        llama_cpp_file,
         keyed,
         connected,
         local_only,
@@ -612,6 +615,18 @@ pub async fn model_select(
     )
     .await?;
     build_view(&app, &picker, &llm, &audit, false).await
+}
+
+/// Choose a built-in model that has just started. Over a model the environment
+/// sets, it is this session's choice: the person asked for it by name.
+pub(crate) async fn select_built_in(
+    app: &AppHandle,
+    picker: &ModelPickerState,
+    llm: &LLMState,
+    audit: &AuditState,
+    model: ModelRef,
+) -> PickerResult<ModelRef> {
+    select_model(app, picker, llm, audit, model, None, false, true).await
 }
 
 /// Check, apply and save a selection. `pick`: the pick it came from
@@ -952,6 +967,7 @@ async fn move_off_retired_sign_in(app: &AppHandle, store: &SettingsStore) {
         openrouter: None,
         connected: &connected,
         lmstudio: &lmstudio.models,
+        built_in: &built_in_models(),
         endpoints: &prefs.endpoints,
         local_only,
     });
@@ -1501,7 +1517,6 @@ mod tests {
             manager: Arc::new(AsyncRwLock::new(None)),
             config: Arc::new(Mutex::new(config)),
             api_keys: Arc::new(Mutex::new(crate::llm_commands::ApiKeys::default())),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1541,13 +1556,10 @@ mod tests {
         assert_eq!(picker.active(&saved).unwrap().source, ModelSource::Settings);
 
         assert_eq!(picker.active(&llm_with(LLMMode::Disabled)), None);
-        let local = LLMMode::Local {
-            model_path: PathBuf::from("C:/models/qwen.gguf"),
-        };
+        let built_in = llm_with(external(ApiProvider::BuiltIn, "qwen3.5-4b"));
         assert_eq!(
-            picker.active(&llm_with(local)),
-            None,
-            "llama.cpp is not a picker model"
+            picker.active(&built_in).unwrap().model,
+            ModelRef::new(ProviderId::BuiltIn, "qwen3.5-4b")
         );
     }
 

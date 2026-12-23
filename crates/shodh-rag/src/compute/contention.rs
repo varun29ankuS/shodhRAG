@@ -1,7 +1,7 @@
 //! Work of Shodh's own that competes with the search model for the machine.
 //!
 //! OCR of a scan (in this process or in its child) keeps cores busy for
-//! minutes. A llama.cpp generation in this process runs on the graphics card,
+//! minutes. A built-in model writing for Shodh runs on the graphics card,
 //! where Core ML embedding halves its tokens per second. Batches embedded
 //! meanwhile run slower without the machine being throttled, so they are not
 //! counted towards "slower than usual", and a calibration measured meanwhile
@@ -40,7 +40,7 @@ pub fn ocr_active() -> bool {
     OCR_ACTIVE.load(Ordering::SeqCst) > 0
 }
 
-/// Marks a llama.cpp generation in this process as running while it lives.
+/// Marks a built-in model as writing while it lives.
 #[must_use = "the generation counts as running only while the guard lives"]
 pub struct GenerationActive(());
 
@@ -57,7 +57,7 @@ impl Drop for GenerationActive {
     }
 }
 
-/// Whether a llama.cpp generation in this process runs now.
+/// Whether a built-in model writes now.
 pub fn generation_active() -> bool {
     GENERATION_ACTIVE.load(Ordering::SeqCst) > 0
 }

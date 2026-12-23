@@ -14,7 +14,7 @@ use super::model::{is_stealth, is_valid_model_id};
 use crate::llm::{ApiProvider, SubscriptionService};
 
 /// A provider the agent runtime can use: an API key, a signed-in
-/// subscription or a model server on this computer.
+/// subscription or a model on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ProviderId {
     #[serde(rename = "openrouter")]
@@ -41,6 +41,9 @@ pub enum ProviderId {
     /// LM Studio on this computer.
     #[serde(rename = "lmstudio")]
     LmStudio,
+    /// A model Shodh runs itself (`crate::local_models`).
+    #[serde(rename = "builtin")]
+    BuiltIn,
     /// Sarvam's Token Factory: an OpenAI-compatible endpoint at a fixed address.
     #[serde(rename = "sarvam")]
     Sarvam,
@@ -62,7 +65,7 @@ pub enum ProviderKind {
 }
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 12] = [
+    pub const ALL: [ProviderId; 13] = [
         ProviderId::OpenRouter,
         ProviderId::Anthropic,
         ProviderId::OpenAI,
@@ -73,6 +76,7 @@ impl ProviderId {
         ProviderId::ChatGptSub,
         ProviderId::AntigravitySub,
         ProviderId::LmStudio,
+        ProviderId::BuiltIn,
         ProviderId::Sarvam,
         ProviderId::Custom,
     ];
@@ -103,6 +107,7 @@ impl ProviderId {
             ProviderId::ChatGptSub => "chatgpt-sub",
             ProviderId::AntigravitySub => "antigravity-sub",
             ProviderId::LmStudio => "lmstudio",
+            ProviderId::BuiltIn => "builtin",
             ProviderId::Sarvam => "sarvam",
             ProviderId::Custom => "custom",
         }
@@ -127,6 +132,7 @@ impl ProviderId {
             ProviderId::Grok => "xAI",
             ProviderId::Ollama => "Ollama",
             ProviderId::LmStudio => "LM Studio",
+            ProviderId::BuiltIn => "Built-in",
             ProviderId::ClaudeSub => SubscriptionService::Claude.label(),
             ProviderId::ChatGptSub => SubscriptionService::ChatGpt.label(),
             ProviderId::AntigravitySub => SubscriptionService::Antigravity.label(),
@@ -137,7 +143,7 @@ impl ProviderId {
 
     pub fn kind(self) -> ProviderKind {
         match self {
-            ProviderId::Ollama | ProviderId::LmStudio => ProviderKind::Local,
+            ProviderId::Ollama | ProviderId::LmStudio | ProviderId::BuiltIn => ProviderKind::Local,
             ProviderId::ClaudeSub | ProviderId::ChatGptSub | ProviderId::AntigravitySub => {
                 ProviderKind::Subscription
             }
@@ -163,6 +169,7 @@ impl ProviderId {
             | ProviderId::Grok
             | ProviderId::Ollama
             | ProviderId::LmStudio
+            | ProviderId::BuiltIn
             | ProviderId::Sarvam
             | ProviderId::Custom => None,
         }
@@ -187,6 +194,7 @@ impl ProviderId {
             ProviderId::Grok => ApiProvider::Grok,
             ProviderId::Ollama => ApiProvider::Ollama,
             ProviderId::LmStudio => ApiProvider::LmStudio,
+            ProviderId::BuiltIn => ApiProvider::BuiltIn,
             ProviderId::ClaudeSub => ApiProvider::Subscription(SubscriptionService::Claude),
             ProviderId::ChatGptSub => ApiProvider::Subscription(SubscriptionService::ChatGpt),
             ProviderId::AntigravitySub => {
@@ -205,6 +213,7 @@ impl ProviderId {
             ApiProvider::Grok => Some(ProviderId::Grok),
             ApiProvider::Ollama => Some(ProviderId::Ollama),
             ApiProvider::LmStudio => Some(ProviderId::LmStudio),
+            ApiProvider::BuiltIn => Some(ProviderId::BuiltIn),
             ApiProvider::Subscription(service) => Some(Self::from_subscription(*service)),
             ApiProvider::Sarvam => Some(ProviderId::Sarvam),
             ApiProvider::Custom { .. } => Some(ProviderId::Custom),
@@ -227,6 +236,7 @@ impl ProviderId {
             ProviderId::Grok => "xai",
             ProviderId::Ollama => "ollama",
             ProviderId::LmStudio => "lm-studio",
+            ProviderId::BuiltIn => crate::local_models::OMP_PROVIDER,
             ProviderId::ClaudeSub => SubscriptionService::Claude.omp_provider(),
             ProviderId::ChatGptSub => SubscriptionService::ChatGpt.omp_provider(),
             ProviderId::AntigravitySub => SubscriptionService::Antigravity.omp_provider(),
@@ -554,13 +564,16 @@ pub struct CatalogInputs<'a> {
     pub connected: &'a [ProviderId],
     /// Models loaded in LM Studio, when it answered.
     pub lmstudio: &'a [String],
+    /// Built-in models on this computer: `(id, name)`.
+    pub built_in: &'a [(String, String)],
     /// The connected endpoints (Sarvam, the person's own server), from the settings.
     pub endpoints: &'a [super::endpoint::Endpoint],
     /// Local-only mode: only models on this device.
     pub local_only: bool,
 }
 
-/// Every model the picker offers: the models loaded in LM Studio, the
+/// Every model the picker offers: the built-in models on this computer, the
+/// models loaded in LM Studio, the
 /// curated models of connected key and subscription providers
 /// (`model_picks.json`; key providers priced from the OpenRouter list) and
 /// OpenRouter's list (when keyed). Models without tool calling are left out
@@ -568,6 +581,23 @@ pub struct CatalogInputs<'a> {
 /// Ollama models are never listed: they do not work through the agent yet.
 pub fn build_catalog(inputs: &CatalogInputs<'_>) -> Vec<CatalogModel> {
     let mut out = Vec::new();
+    if inputs.connected.contains(&ProviderId::BuiltIn) {
+        for (id, name) in inputs.built_in {
+            out.push(CatalogModel {
+                provider: ProviderId::BuiltIn,
+                id: id.clone(),
+                name: name.clone(),
+                context_length: Some(crate::local_models::catalog::CONTEXT_TOKENS),
+                prompt_per_million: Some(0.0),
+                completion_per_million: Some(0.0),
+                tools: ToolSupport::Yes,
+                tier: ModelTier::Local,
+                privacy: PrivacyNote::OnDevice,
+                stealth: false,
+                image_input: Some(false),
+            });
+        }
+    }
     if inputs.connected.contains(&ProviderId::LmStudio) {
         for id in inputs.lmstudio {
             if !is_valid_model_id(id) {
@@ -1246,6 +1276,8 @@ two-lines"
         }
         assert_eq!(ProviderId::Sarvam.api_provider_omp_id(), "shodh-sarvam");
         assert_eq!(ProviderId::Custom.api_provider_omp_id(), "shodh-custom");
+        assert_eq!(ProviderId::BuiltIn.api_provider_omp_id(), "shodh-builtin");
+        assert!(ProviderId::BuiltIn.is_local() && !ProviderId::BuiltIn.bills_per_token());
         assert_eq!(ProviderId::parse("sarvam"), Some(ProviderId::Sarvam));
         assert_eq!(ProviderId::parse("custom"), Some(ProviderId::Custom));
     }

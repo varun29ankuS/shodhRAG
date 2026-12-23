@@ -159,11 +159,9 @@ fn chat_pool(llm: &LLMState) -> Option<(String, bool)> {
         .clone();
     match mode {
         shodh_rag::llm::LLMMode::Disabled => None,
-        shodh_rag::llm::LLMMode::Local { .. } => Some(("llama_cpp".to_string(), false)),
-        shodh_rag::llm::LLMMode::External { .. } => configured_model(llm).map(|model| {
-            let cloud = !matches!(model.provider, ProviderId::LmStudio | ProviderId::Ollama);
-            (model.quota_pool(), cloud)
-        }),
+        shodh_rag::llm::LLMMode::External { .. } => {
+            configured_model(llm).map(|model| (model.quota_pool(), !model.provider.is_local()))
+        }
     }
 }
 

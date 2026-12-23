@@ -172,8 +172,7 @@ impl From<HarnessError> for AgentCommandError {
             HarnessError::HashMismatch { .. }
             | HarnessError::NoPinnedHash(_)
             | HarnessError::UnsupportedPlatform(_) => "runtime_invalid",
-            HarnessError::UnsupportedLocalModel
-            | HarnessError::LlmDisabled
+            HarnessError::LlmDisabled
             | HarnessError::UnsupportedProvider(_)
             | HarnessError::MissingApiKey(_)
             | HarnessError::InvalidModel(_)
@@ -665,6 +664,13 @@ impl AgentSessions {
         };
         self.stop_if_idle(&session_id, "agent session closed", |_| true)
             .await
+    }
+
+    /// Whether a session whose model answers through `provider` is answering now.
+    pub(crate) fn provider_is_answering(&self, provider: ProviderId) -> bool {
+        self.sessions
+            .iter()
+            .any(|e| e.provider == Some(provider) && e.session.active_run_id().is_some())
     }
 
     /// Stop every session whose model answers through `provider`, because
@@ -2327,6 +2333,39 @@ async fn start_attempt(
             model.config_digest = Some(endpoint.config_digest());
         }
     }
+    // A built-in model: its server runs before the session starts (the connection is
+    // held until then, so no other model takes its place), and the runtime gets its
+    // address in `models.yml` and its key in this session's environment only.
+    let _built_in = match &mode {
+        LLMMode::External {
+            provider: ApiProvider::BuiltIn,
+            model: model_id,
+            ..
+        } => {
+            let connection = app
+                .state::<crate::builtin_model_commands::BuiltInModelState>()
+                .models()
+                .connect(model_id.trim())
+                .await
+                .map_err(|e| AgentCommandError {
+                    code: "model_config",
+                    message: e.to_string(),
+                    cooling: None,
+                    turn_saved: false,
+                })?;
+            crate::connect_commands::write_models_config(
+                &app_data_dir(&app)?,
+                &settings.models.clone().sanitized(),
+            )
+            .map_err(AgentCommandError::invalid)?;
+            model
+                .env
+                .extend(connection.runtime_env(std::env::var("NO_PROXY").ok().as_deref()));
+            model.config_digest = Some(connection.config_digest());
+            Some(connection)
+        }
+        _ => None,
+    };
     // A local server (LM Studio, Ollama) is on this computer only at a loopback
     // address: an address in Advanced or the environment can name another one.
     if model.is_local && !model.local_server_on_device() {
@@ -5132,7 +5171,6 @@ mod tests {
                 ..shodh_rag::llm::LLMConfig::default()
             })),
             api_keys: Arc::new(Mutex::new(crate::llm_commands::ApiKeys::default())),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 

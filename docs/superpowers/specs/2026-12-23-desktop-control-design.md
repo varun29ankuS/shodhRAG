@@ -23,7 +23,7 @@ scheduled or unattended runs, control started from the phone, Slack or Telegram.
 |---|---|
 | **Ask** (default) | Once per app per task. Then it works freely in that app, and asks before sending, buying, deleting or submitting. |
 | **Always allow** (per app, chosen on the prompt) | The app is not asked about again. Sending, buying, deleting and submitting still ask. |
-| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked, with four exceptions: an address with anything in it the person did not write asks, most payments ask (ordering, transferring, subscribing, booking and bidding count), Windows Settings asks once per task, and the first app opened after the chat read text from outside asks once per answer. |
+| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked, with five exceptions: an address with anything in it the person did not write asks, most payments ask (ordering, transferring, subscribing, booking and bidding count), Windows Settings asks once per task, opening something in File Explorer that can run code (or cannot be told) asks, and the first app opened after the chat read text from outside, or text in another app, asks once per answer. |
 
 Desktop control is off until the person turns it on. The current mode is shown while it works. "Always allow"
 apps are listed in Settings and removed with one click.
@@ -35,12 +35,17 @@ This check can miss an unusual button: it reduces harm and is not a guarantee. S
 
 **Outside text (2026-12-23).** Once a chat has read a file, page, message, attachment or another tool's result,
 that text may be what asks for control. The first app opened after that asks once in that answer, in Auto and
-Always allow too, with only Allow and Don't allow. Text of the windows Shodh works in does not bring this
-prompt (it would ask in every task), but it does mark memories and proposals as not the user's own words.
+Always allow too, with only Allow and Don't allow. Text read in one app counts the same when Shodh enters a
+second one: the first app is free, the second asks. It is one question per answer, whichever comes first,
+never more. Window text also marks memories and proposals as not the user's own words.
 
 **What the prompt says.** The app's program, "Its text goes to <model>", and "Allow lasts until this answer
 ends". Auto chosen there is confirmed as in Settings. A yes to one unclear control holds for the task; a yes
-to Continue, OK, Open, Paste, a key, or anything that sends, buys, deletes or submits is for that one time.
+to Continue, OK, Open, Paste, a key, or anything that sends, buys, deletes or submits is for that one time. A yes
+to Ctrl+S holds for that element. Copying, a browser's own Forward button and opening a folder in File Explorer
+do not ask.
+
+**Built-in models** do not get desktop control yet: none has been scored on the task suite below. Settings says so.
 
 ## Humans, not agents
 
@@ -59,7 +64,7 @@ to Continue, OK, Open, Paste, a key, or anything that sends, buys, deletes or su
   choice back, and a yes needs a second on the chosen button. Screen readers get the prompt's text as the
   window's name; there is no button for a program to press.
 - **Nobody else drives the window.** The tools are not offered while Shodh's own window can be debugged from
-  outside (a remote debugging flag, WebView2's debugger variables or its registry policy).
+  outside (a remote debugging flag, WebView2's debugger variables or its registry policy). Settings says so.
 
 ## How it acts
 
@@ -99,8 +104,8 @@ With User Account Control off, Windows runs every app as administrator, so every
   palette and tasks; a browser's developer tools docked in its window. VS Code's terminal is told by its name.
 - A terminal in a web page, a remote desktop or a virtual machine window.
 - A terminal program nobody listed that does not use the system's console window.
-- A script or program behind a harmless name in the Start menu, or opened from its row in File Explorer. Opening
-  a row asks, but not in Auto.
+- A script or program behind a harmless name in the Start menu. In File Explorer the shell says what a row or
+  the selection is, but in Auto a menu that opens it in another language than English is not noticed.
 - A button whose label lies, or a payment under a label the list does not have in a window that says nothing of
   payment.
 - A program Windows trusts with UI access, or a virtual input driver: its input looks like the person's.

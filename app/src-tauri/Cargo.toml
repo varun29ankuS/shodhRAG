@@ -162,6 +162,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Registry",
     # Desktop control: whether the session is locked.
     "Win32_System_RemoteDesktop",
+    # Desktop control: what an item in File Explorer is, and this session's display.
+    "Win32_System_SystemServices",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -54,8 +54,9 @@ pub struct Chat {
 
 /// Whether a session gets the tools: a chat of this app's window, on a system
 /// that has control, while the person has it on.
-pub fn offered(chat: Chat, supported: bool, enabled: bool) -> bool {
-    supported && enabled && may_control(chat)
+/// No built-in model has been tried on it yet, so a chat with one is not.
+pub fn offered(chat: Chat, supported: bool, enabled: bool, built_in: bool) -> bool {
+    supported && enabled && !built_in && may_control(chat)
 }
 
 /// Whether this kind of chat may ever control the desktop.
@@ -331,11 +332,12 @@ impl HostTool for DesktopTool {
         let scope = ctx.audit_scope().cloned();
         let words = ctx.user_words().unwrap_or_default().to_string();
         let outside = ctx.outside_content();
+        let room = ctx.output_chars();
         // Counted before the window is read: a failure can carry its text too.
         ctx.mark_window();
         let Outcome { text, summary, .. } = tokio::task::spawn_blocking(move || {
             let session = task(&run_id, scope)?;
-            session.told(&words, outside);
+            session.told(&words, outside, room);
             let mut guard = session.guard(cancelled);
             match call {
                 Call::Open(app) => session.open(&app, &mut guard),
@@ -485,9 +487,13 @@ mod tests {
 
     #[test]
     fn only_a_chat_of_this_window_is_offered_control() {
-        assert!(offered(CHAT, true, true));
-        assert!(!offered(CHAT, false, true), "a system without a platform");
-        assert!(!offered(CHAT, true, false), "turned off");
+        assert!(offered(CHAT, true, true, false));
+        assert!(
+            !offered(CHAT, false, true, false),
+            "a system without a platform"
+        );
+        assert!(!offered(CHAT, true, false, false), "turned off");
+        assert!(!offered(CHAT, true, true, true), "a built-in model");
         for other in [
             Chat {
                 origin: Origin::Elsewhere,
@@ -503,7 +509,7 @@ mod tests {
             },
             Chat { code: true, ..CHAT },
         ] {
-            assert!(!offered(other, true, true), "{other:?}");
+            assert!(!offered(other, true, true, false), "{other:?}");
         }
     }
 

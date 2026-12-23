@@ -4051,7 +4051,13 @@ mod tests {
         );
         assert_ne!(
             key,
-            inputs_key(&playbook, 0, "2026-11-25", None, Some(&[a.clone()]))
+            inputs_key(
+                &playbook,
+                0,
+                "2026-11-25",
+                None,
+                Some(std::slice::from_ref(&a))
+            )
         );
         assert_ne!(
             key,

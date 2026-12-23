@@ -229,6 +229,9 @@ impl Platform for Answering {
     ) -> Result<Option<Element>, ControlError> {
         self.real.landing(w, el, action, guard)
     }
+    fn opens(&self, w: &ControlWindow, named: &str) -> Opens {
+        self.real.opens(w, named)
+    }
     fn act(
         &self,
         w: &ControlWindow,

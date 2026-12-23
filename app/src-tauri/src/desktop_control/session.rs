@@ -17,13 +17,13 @@ use shodh_rag::harness::tools::desktop::WINDOW_UNTRUSTED_NOTICE;
 
 use super::apps::{self, AppRule};
 use super::classify::{
-    address_bar, classify, command_line, opens, payment_context, runs_paths, searches,
+    address_bar, classify, command_line, opening, opens, payment_context, runs_paths, searches,
     secret_field, yes_lasts, Around, Consequence, Verdict,
 };
 use super::platform::{self, Platform};
 use super::{
-    shown, Action, Answer, ControlError, ControlWindow, Element, Guard, Key, Prompt, StopFlag,
-    StopReason,
+    shown, Action, Answer, ControlError, ControlWindow, Element, Guard, Key, Opens, Prompt,
+    StopFlag, StopReason,
 };
 use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
 use crate::screen_context::filter::{app_matches, block_reason};
@@ -46,6 +46,9 @@ const MOVED: f64 = 4.0;
 /// What one read gives the model at most.
 const MAX_ELEMENTS: usize = 250;
 const MAX_CHARS: usize = 14_000;
+/// Kept free of what a result may hold for what is said around the elements: the
+/// notice, the fence, the window's title, what was done and the ids that are gone.
+const AROUND_CHARS: usize = 3_000;
 /// The longest address a prompt shows; a longer one is not opened.
 const MAX_ADDRESS: usize = 500;
 /// More changed lines than this, and the whole window is listed again.
@@ -147,6 +150,11 @@ struct Work {
     /// person was asked about an app since.
     outside: bool,
     outside_asked: bool,
+    /// The apps whose windows were read (key and name): what one of them says may be what
+    /// asks for the next.
+    read_in: Vec<(String, String)>,
+    /// The most characters a result may have, or its end is cut off.
+    room: usize,
     /// The user's own words in the message this task began with.
     words: String,
     /// What was typed for the assistant in this task, by element, and last in a search
@@ -183,7 +191,23 @@ impl Work {
             address: self.address.as_deref(),
             words: &self.words,
             all_selected: self.all_selected.as_ref() == Some(&el.identity),
+            toolbar: self.in_toolbar(el),
+            opens: None,
         }
+    }
+
+    /// Whether `el` is a browser's own, outside every page it shows. A browser whose page
+    /// was not read says nothing.
+    fn in_toolbar(&self, el: &Element) -> bool {
+        let browser = |w: &ControlWindow| apps::is_browser(&w.front.process);
+        let mut pages = self
+            .elements
+            .iter()
+            .filter(|(_, el)| el.role == "document")
+            .peekable();
+        self.window.as_ref().is_some_and(browser)
+            && pages.peek().is_some()
+            && pages.all(|(_, page)| !page.bounds.intersects(&el.bounds))
     }
 }
 
@@ -274,6 +298,7 @@ fn never(action: &Action, el: &Element, w: &ControlWindow) -> Option<String> {
 pub fn asks(mode: ControlMode, verdict: Verdict) -> bool {
     verdict.payment
         || verdict.address
+        || verdict.runs
         || (mode == ControlMode::Ask && verdict.consequence != Consequence::Harmless)
 }
 
@@ -353,6 +378,8 @@ impl Session {
                 entered: HashSet::new(),
                 outside: false,
                 outside_asked: false,
+                read_in: Vec::new(),
+                room: usize::MAX,
                 words: String::new(),
                 typed: HashMap::new(),
                 query: None,
@@ -401,10 +428,12 @@ impl Session {
         lock(&self.view).clone()
     }
 
-    /// What the call that follows comes with: the user's own words, and whether the
-    /// model has read text from outside the chat, which may be what asks for it.
-    pub fn told(&self, words: &str, outside: bool) {
+    /// What the call that follows comes with: the user's own words, whether the model
+    /// has read text from outside the chat, which may be what asks for it, and the most
+    /// characters its result may have.
+    pub fn told(&self, words: &str, outside: bool, room: usize) {
         let mut work = lock(&self.work);
+        work.room = room;
         if work.words != words {
             work.words = words.to_string();
         }
@@ -605,6 +634,8 @@ impl Session {
                 1,
                 "This chat has read files, pages or messages.".to_string(),
             );
+        } else if let Some((_, read)) = work.read_in.last() {
+            lines.insert(1, format!("Shodh has read text in {read}."));
         }
         let mut prompt = Prompt {
             title: title.to_string(),
@@ -626,14 +657,19 @@ impl Session {
         };
         self.host
             .record(json!({"action": "permission", "app": app, "answer": answer.as_str()}));
-        work.outside_asked |= work.outside;
+        work.outside_asked |= work.outside || !work.read_in.is_empty();
         Ok(answer)
     }
 
-    /// Whether opening an app now needs a yes the settings cannot give: the model has
-    /// read text from outside the chat, and nobody was asked in this answer since.
-    fn must_ask(work: &Work) -> bool {
-        work.outside && !work.outside_asked
+    /// Whether opening the app `key` (`None`: one not running yet) needs a yes the
+    /// settings cannot give: the model has read text from outside the chat, or in another
+    /// app, and nobody was asked in this answer since. Once per answer, never more.
+    fn must_ask(work: &Work, key: Option<&str>) -> bool {
+        let elsewhere = work
+            .read_in
+            .iter()
+            .any(|(read, _)| Some(read.as_str()) != key);
+        (work.outside || elsewhere) && !work.outside_asked
     }
 
     /// Whether the task may work in `w`'s app: already allowed, or asked now,
@@ -657,7 +693,8 @@ impl Session {
         let known = rules.control.mode == ControlMode::Auto
             || rules.control.allowed_apps.iter().any(|a| a.key == w.key);
         let every_task = apps::rule(&w.front.process, &w.class, "") == AppRule::EachTask;
-        let misled = entering && Self::must_ask(work) && !work.entered.contains(&w.key);
+        let misled =
+            entering && Self::must_ask(work, Some(&w.key)) && !work.entered.contains(&w.key);
         if known && !every_task && !misled {
             work.entered.insert(w.key.clone());
             return Ok(());
@@ -744,7 +781,7 @@ impl Session {
             (None, Some(why)) => return Err(why),
             (None, None) => self.start(work, &rules, name, &windows, guard)?,
         };
-        let title = self.refuse(&rules, &window)?;
+        self.refuse(&rules, &window)?;
         self.admit(work, &rules, &window, true, guard)?;
         // From the yes on, the person's input stops it.
         self.watch()?;
@@ -766,7 +803,6 @@ impl Session {
         }
         // A minimised window has its real place only once it is back.
         work.window = Some(self.platform.describe(&window)?);
-        work.title = title;
         work.unchanged = 0;
         self.read_now(work)?;
         Ok(self.whole(work, ""))
@@ -822,7 +858,8 @@ impl Session {
                 .any(|a| a.name.eq_ignore_ascii_case(&app.name));
         let every_task = rule == AppRule::EachTask;
         let mut answer = None;
-        if !work.allowed.contains(&started) && (!known || every_task || Self::must_ask(work)) {
+        if !work.allowed.contains(&started) && (!known || every_task || Self::must_ask(work, None))
+        {
             if work.refused.contains(&started) {
                 return Err(ControlError::Declined(format!(
                     "{title} is not to be opened"
@@ -920,13 +957,25 @@ impl Session {
     }
 
     /// Reads the window's elements, giving each an id: the same element keeps
-    /// its id, and an id is never given to another element.
+    /// its id, and an id is never given to another element. Every rule on the window is
+    /// checked right before and after: an action can bring a password manager's tab.
     fn read_now(&self, work: &mut Work) -> Result<(), ControlError> {
         let window = work
             .window
             .clone()
             .ok_or_else(|| ControlError::Failed("No window is open.".to_string()))?;
+        // Without a list, nothing of a window that turns out to be refused is used.
+        work.elements.clear();
+        work.left_out = 0;
+        let rules = self.rules()?;
+        self.refuse(&rules, &window)?;
         let mut read = self.platform.read(&window)?;
+        work.title = self.refuse(&rules, &window)?;
+        if !work.read_in.iter().any(|(key, _)| *key == window.key) {
+            let app = shown(&window.front.app, 60);
+            work.read_in.push((window.key.clone(), app));
+        }
+        let most = MAX_CHARS.min(work.room.saturating_sub(AROUND_CHARS));
         for el in &mut read {
             if secret_field(el).is_some() {
                 el.value.clear();
@@ -934,8 +983,6 @@ impl Session {
         }
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut chars = 0;
-        work.elements.clear();
-        work.left_out = 0;
         for el in read {
             let says = !el.name.trim().is_empty() || !el.value.trim().is_empty();
             if el.is_offscreen || el.bounds.is_empty() || !(says || el.can.any()) {
@@ -957,7 +1004,7 @@ impl Session {
                 }
             };
             chars += line(&id, &el).chars().count() + 1;
-            if work.elements.len() >= MAX_ELEMENTS || chars > MAX_CHARS {
+            if work.elements.len() >= MAX_ELEMENTS || chars > most {
                 work.left_out += 1;
                 continue;
             }
@@ -1140,11 +1187,21 @@ impl Session {
         if let Some(at) = &landing {
             refuse(at)?;
         }
+        let opened = self.opened(window, action, live);
+        let opened_there = landing
+            .as_ref()
+            .and_then(|at| self.opened(window, action, at));
         let verdict = |payment: bool| {
-            let of = |el: &Element| classify(action, el, &work.around(el, payment));
+            let of = |el: &Element, opens: Option<Opens>| {
+                let around = Around {
+                    opens,
+                    ..work.around(el, payment)
+                };
+                classify(action, el, &around)
+            };
             match &landing {
-                Some(at) => of(live).stricter(of(at)),
-                None => of(live),
+                Some(at) => of(live, opened).stricter(of(at, opened_there)),
+                None => of(live, opened),
             }
         };
         let mut told = verdict(false);
@@ -1156,6 +1213,19 @@ impl Session {
             }
         }
         Ok((told, landing.unwrap_or_else(|| live.clone())))
+    }
+
+    /// What `action` on `el` opens, in a File Explorer window.
+    fn opened(&self, w: &ControlWindow, action: &Action, el: &Element) -> Option<Opens> {
+        if !apps::is_file_explorer(&w.front.process) || w.class == apps::DIALOG {
+            return None;
+        }
+        let named = opening(action, el)?;
+        // The folders beside the list.
+        if el.role == "tree item" {
+            return Some(Opens::Folder);
+        }
+        Some(self.platform.opens(w, named))
     }
 
     /// The question about one action that may send, buy, delete or submit. What a
@@ -1182,6 +1252,11 @@ impl Session {
             }
             title = format!("Go to this address in {app}?");
             text
+        } else if verdict.runs {
+            if opening(action, el).is_some_and(|named| !named.is_empty()) {
+                title = format!("Open {} in {app}?", label(el));
+            }
+            "This may run a program.".to_string()
         } else {
             match verdict.consequence {
                 _ if verdict.payment => "This may be a final payment.".to_string(),
@@ -1230,6 +1305,7 @@ impl Session {
         // that address.
         let lasts = verdict.consequence == Consequence::Unknown
             && !verdict.payment
+            && !verdict.runs
             && (verdict.address || yes_lasts(action, el));
         if lasts && work.yes.contains(&same) {
             return Ok(());
@@ -1273,7 +1349,7 @@ impl Session {
         if let Some(own) = live.window.as_deref() {
             let rules = self.rules()?;
             self.refuse(&rules, own)?;
-            self.admit(work, &rules, own, false, guard)?;
+            self.admit(work, &rules, own, true, guard)?;
         }
         let el = live.element;
         if el.identity != read.identity || el.role != read.role || el.name != read.name {
@@ -1335,9 +1411,8 @@ impl Session {
             other = None;
             if let Ok(front) = self.platform.front() {
                 if front.id != window.id && front.key == window.key {
-                    if let Ok(title) = self.refuse(&self.rules()?, &front) {
+                    if self.refuse(&self.rules()?, &front).is_ok() {
                         work.window = Some(front);
-                        work.title = title;
                         followed = true;
                     }
                 } else if front.key != window.key && !front.front.is_shodh {

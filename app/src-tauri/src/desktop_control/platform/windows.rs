@@ -10,11 +10,13 @@
 //!   says the task is on.
 //! - [`presence`]: whether the screen is locked or off.
 //! - [`draw`]: what the prompt and the outline draw with.
+//! - [`folder`]: what an item in File Explorer is.
 //!
 //! This file finds windows and apps.
 
 mod draw;
 mod elements;
+mod folder;
 mod input;
 mod presence;
 mod prompt;
@@ -51,7 +53,7 @@ pub use elements::NativeElement;
 use super::Platform;
 use crate::desktop_control::apps;
 use crate::desktop_control::{
-    Action, Answer, ControlError, ControlWindow, Element, Guard, InstalledApp, Live, Prompt,
+    Action, Answer, ControlError, ControlWindow, Element, Guard, InstalledApp, Live, Opens, Prompt,
     StopFlag,
 };
 use crate::screen_context::filter::app_matches;
@@ -514,6 +516,10 @@ impl Platform for WindowsPlatform {
         guard: &Guard,
     ) -> Result<Option<Element>, ControlError> {
         elements::landing(w.id, el, action, guard)
+    }
+
+    fn opens(&self, w: &ControlWindow, named: &str) -> Opens {
+        folder::opens(handle(w.id), named)
     }
 
     fn act(

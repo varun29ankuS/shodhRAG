@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use super::{
-    Action, Answer, ControlError, ControlWindow, Element, Guard, InstalledApp, Live, Prompt,
+    Action, Answer, ControlError, ControlWindow, Element, Guard, InstalledApp, Live, Opens, Prompt,
     StopFlag,
 };
 use crate::screen_context::ScreenRect;
@@ -51,6 +51,9 @@ pub trait Platform: Send + Sync {
         action: &Action,
         guard: &Guard,
     ) -> Result<Option<Element>, ControlError>;
+    /// What opening the item `named` in the File Explorer window `w` does, with what is
+    /// selected there, as that opens too; "" is the selection alone.
+    fn opens(&self, w: &ControlWindow, named: &str) -> Opens;
     /// Does `action`: through the accessibility API when the control offers it,
     /// else with real input after proving `el` is what is under that point.
     /// [`ControlError::Uncertain`] when it began and may not have finished.

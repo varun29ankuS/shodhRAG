@@ -308,8 +308,7 @@ fn lay_out(prompt: &Prompt, guard: Guard, dpi: u32) -> Open {
 fn run(prompt: &Prompt, guard: Guard) -> Option<Answer> {
     let _physical = PhysicalPixels::new();
     draw::register(CLASS, Some(procedure));
-    let said =
-        draw::wide(&Panel::new(Vec::new(), Instant::now()).said(&prompt.title, &prompt.detail));
+    let text = draw::wide(&said(&prompt.title, &prompt.detail, None));
     // SAFETY: window calls on this thread, which owns the window; `open` outlives it.
     unsafe {
         // On the screen the person is at.

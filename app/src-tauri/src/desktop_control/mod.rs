@@ -114,6 +114,18 @@ pub struct Live {
     pub window: Option<Box<ControlWindow>>,
 }
 
+/// What opening something in File Explorer does, the least first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Opens {
+    Folder,
+    /// A file that only another app shows.
+    File,
+    /// It could not be told.
+    Unknown,
+    /// It can run code: a program, a script, a shortcut, a document with macros.
+    Program,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
     Up,

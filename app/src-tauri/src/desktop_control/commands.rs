@@ -29,6 +29,8 @@ pub struct ControlStatus {
     /// Whether this system has it; where it does not, nothing of it is shown.
     pub supported: bool,
     pub enabled: bool,
+    /// On, but not offered: the window can be debugged from outside.
+    pub debugged: bool,
     pub mode: ControlMode,
     pub allowed_apps: Vec<AllowedApp>,
     /// The task working now.
@@ -39,6 +41,7 @@ fn status(prefs: DesktopControlPrefs, control: &DesktopControl) -> ControlStatus
     ControlStatus {
         supported: SUPPORTED,
         enabled: SUPPORTED && prefs.enabled,
+        debugged: SUPPORTED && prefs.enabled && crate::profile::remote_debugging(),
         mode: prefs.mode,
         allowed_apps: prefs.allowed_apps,
         active: control.state(),

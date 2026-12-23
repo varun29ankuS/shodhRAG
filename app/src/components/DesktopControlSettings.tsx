@@ -80,6 +80,9 @@ export default function DesktopControlSettings() {
       {asking && (
         <p role="status" className="m-0 text-small font-medium text-shodh-warning">{tr('settings.desktopControlSettings.answerThePrompt')}</p>
       )}
+      {status.debugged && (
+        <p role="status" className="m-0 text-small font-medium text-shodh-warning">{tr('settings.desktopControlSettings.debugged')}</p>
+      )}
       {status.enabled && (
         <div className="flex flex-col gap-2">
           <p id={modeId} className="m-0 text-small font-medium text-shodh-text">{tr('settings.desktopControlSettings.mode')}</p>
@@ -112,6 +115,7 @@ export default function DesktopControlSettings() {
           <p className="m-0 text-small text-shodh-text-muted">
             {status.mode === 'auto' ? tr('settings.desktopControlSettings.autoLine') : tr('settings.desktopControlSettings.askLine')}
           </p>
+          <p className="m-0 text-small text-shodh-text-muted">{tr('settings.desktopControlSettings.notBuiltIn')}</p>
         </div>
       )}
       {(status.enabled || status.allowedApps.length > 0) && (

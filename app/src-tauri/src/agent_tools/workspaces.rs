@@ -1124,7 +1124,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_slice(),
-            [ws.id.clone()]
+            std::slice::from_ref(&ws.id)
         );
         // The same edit again, from the now stale version 1, is refused.
         assert!(tool.preview(&args).await.is_err());

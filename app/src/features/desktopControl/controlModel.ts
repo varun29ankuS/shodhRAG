@@ -31,6 +31,8 @@ export interface ControlStatus {
   /** False where the system has no desktop control: nothing of it is shown. */
   supported: boolean;
   enabled: boolean;
+  /** On, but not offered: a debugging flag opens this window to other programs. */
+  debugged: boolean;
   mode: ControlMode;
   allowedApps: AllowedApp[];
 }
@@ -63,14 +65,14 @@ export function parseControlState(value: unknown): ControlState | null {
 
 export function parseControlStatus(value: unknown): ControlStatus | null {
   const v = record(value);
-  if (!v || typeof v.supported !== 'boolean' || typeof v.enabled !== 'boolean' || !isMode(v.mode) || !Array.isArray(v.allowedApps)) return null;
+  if (!v || typeof v.supported !== 'boolean' || typeof v.enabled !== 'boolean' || typeof v.debugged !== 'boolean' || !isMode(v.mode) || !Array.isArray(v.allowedApps)) return null;
   const allowedApps: AllowedApp[] = [];
   for (const raw of v.allowedApps) {
     const app = record(raw);
     if (!app || typeof app.key !== 'string' || typeof app.name !== 'string') return null;
     allowedApps.push({ key: app.key, name: app.name });
   }
-  return { supported: v.supported, enabled: v.enabled, mode: v.mode, allowedApps };
+  return { supported: v.supported, enabled: v.enabled, debugged: v.debugged, mode: v.mode, allowedApps };
 }
 
 /** What the bar shows after `value` arrives: nothing once the task ended. */

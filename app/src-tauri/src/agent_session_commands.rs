@@ -2485,7 +2485,10 @@ async fn start_attempt(
         },
         crate::desktop_control::SUPPORTED && !debugged,
         settings.desktop_control.enabled,
+        built_in.is_some(),
     );
+    let no_control_built_in =
+        built_in.is_some() && settings.desktop_control.enabled && crate::desktop_control::SUPPORTED;
     // Turning control on or off starts the next answer's session anew.
     let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls);
 
@@ -2609,6 +2612,11 @@ async fn start_attempt(
             "turn desktop control on or off, change its mode or allow an app: the user answers \
              its prompts themselves",
         ))
+        .chain(
+            no_control_built_in.then_some(
+                "work in other apps: desktop control needs a model that is not built in",
+            ),
+        )
         .chain(web_off.as_deref())
         .collect();
     let system_prompt = match &code_folder {

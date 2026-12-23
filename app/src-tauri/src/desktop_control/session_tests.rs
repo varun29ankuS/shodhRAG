@@ -23,6 +23,8 @@ struct Scene {
     reaches: Option<String>,
     /// The window of its own that elements are in.
     dialog: Option<ControlWindow>,
+    /// What items of File Explorer are.
+    opens: HashMap<String, Opens>,
     /// The app does not say whether an action was done.
     silent: bool,
     away: Option<&'static str>,
@@ -149,6 +151,13 @@ impl Platform for Shared {
             .reaches
             .as_ref()
             .and_then(|at| elements.into_iter().find(|el| el.identity == *at).cloned()))
+    }
+    fn opens(&self, _w: &ControlWindow, named: &str) -> Opens {
+        lock(&self.0.scene)
+            .opens
+            .get(named)
+            .copied()
+            .unwrap_or(Opens::Unknown)
     }
     fn act(
         &self,
@@ -552,7 +561,7 @@ fn in_auto_an_address_asks_unless_the_person_gave_it() {
     rig.add(element("edit", bar));
     rig.task("run")
         .unwrap()
-        .told("Open example.org and tell me the prices", false);
+        .told("Open example.org and tell me the prices", false, usize::MAX);
     rig.open("Mail").unwrap();
     let go = |address: &str| {
         rig.act(bar, Action::SetText(address.into())).unwrap();
@@ -620,7 +629,10 @@ fn replacing_a_document_asks_and_the_assistants_own_text_does_not() {
 /// A chat that read a file or a page may be told by it to open an app.
 #[test]
 fn after_outside_text_opening_an_app_asks_once_in_every_mode() {
-    let told = |rig: &Rig, outside| rig.task("run").unwrap().told("Reply to Asha", outside);
+    let told = |rig: &Rig, outside| {
+        let task = rig.task("run").unwrap();
+        task.told("Reply to Asha", outside, usize::MAX);
+    };
     let rig = Rig::new(ControlMode::Auto);
     told(&rig, false);
     rig.open("Mail").unwrap();
@@ -656,6 +668,205 @@ fn after_outside_text_opening_an_app_asks_once_in_every_mode() {
     assert!(matches!(rig.open("Notes"), Err(ControlError::Declined(_))));
     assert_eq!(rig.asked(), ["Open and control Notes?"]);
     assert!(rig.acted().is_empty(), "it was not started");
+}
+
+/// What Mail says may be what sends it to Chat: one question per answer, never more.
+#[test]
+fn text_read_in_one_app_makes_the_second_ask_once() {
+    let third = |rig: &Rig| lock(&rig.fake.scene).windows.push(window(5, "Notes"));
+    let rig = Rig::new(ControlMode::Auto);
+    third(&rig);
+    rig.open("Mail").unwrap();
+    rig.press("Bold").unwrap();
+    assert!(rig.asked().is_empty(), "the first app is free");
+    rig.answer(&[Answer::Allow]);
+    rig.open("Chat").unwrap();
+    let prompt = rig.last_prompt();
+    assert_eq!(prompt.title, "Let Shodh control Chat?");
+    assert_eq!(prompt.answers, [Answer::Allow, Answer::Deny]);
+    assert!(prompt.detail.contains("Shodh has read text in Mail."));
+    rig.open("Notes").unwrap();
+    rig.open("Mail").unwrap();
+    assert_eq!(rig.asked().len(), 1);
+    // Apps that are always allowed, the same.
+    let rig = Rig::new(ControlMode::Ask);
+    third(&rig);
+    for (id, name) in [(1, "Mail"), (2, "Chat"), (5, "Notes")] {
+        let key = window(id, name).key;
+        let name = name.into();
+        let allowed = &mut lock(&rig.kept.rules).control.allowed_apps;
+        allowed.push(AllowedApp { key, name });
+    }
+    rig.open("Mail").unwrap();
+    assert!(rig.asked().is_empty());
+    assert!(matches!(rig.open("Chat"), Err(ControlError::Declined(_))));
+    rig.open("Notes").unwrap();
+    assert_eq!(rig.asked().len(), 1);
+    // One that is not running yet.
+    let rig = Rig::new(ControlMode::Auto);
+    lock(&rig.fake.scene).installed.push(InstalledApp {
+        name: "Notes".into(),
+        id: "Notes!App".into(),
+    });
+    rig.open("Mail").unwrap();
+    assert!(matches!(rig.open("Notes"), Err(ControlError::Declined(_))));
+    assert_eq!(rig.asked(), ["Open and control Notes?"]);
+}
+
+/// A press can switch to a password manager's tab: nothing of it is read out.
+#[test]
+fn a_window_that_turns_forbidden_by_an_action_is_not_read() {
+    let rig = Rig::new(ControlMode::Auto);
+    lock(&rig.fake.scene).windows[0].front.process = "chrome.exe".into();
+    rig.open("Mail").unwrap();
+    *lock(&rig.fake.effect) = Some(Box::new(|scene: &mut Scene, _: &Element, _: &Action| {
+        scene.titles.insert(1, "Vault | Bitwarden Web Vault".into());
+        let list = scene.elements.get_mut(&1).unwrap();
+        list.push(element("text", "Recovery words: zebra"));
+    }));
+    let done = rig.press("Bold").unwrap();
+    assert!(!done.text.contains("zebra"), "{}", done.text);
+    assert!(done.text.contains("not controlled"), "{}", done.text);
+    let task = rig.task("run").unwrap();
+    assert!(matches!(
+        task.read(&mut task.guard(Arc::default())),
+        Err(ControlError::Refused(_))
+    ));
+    assert!(lock(&task.work).elements.is_empty());
+}
+
+#[test]
+fn in_file_explorer_a_folder_is_free_and_a_program_asks_in_auto() {
+    let explorer = |mode| {
+        let rig = Rig::new(mode);
+        {
+            let mut scene = lock(&rig.fake.scene);
+            scene.windows[0].front.process = "explorer.exe".into();
+            scene.windows[0].class = "CabinetWClass".into();
+            for (name, opens) in [
+                ("Invoices", Opens::Folder),
+                ("notes", Opens::File),
+                ("setup", Opens::Program),
+                ("", Opens::Program),
+            ] {
+                scene.opens.insert(name.into(), opens);
+            }
+        }
+        for name in ["Invoices", "notes", "setup", "strange"] {
+            rig.add(element("list item", name));
+        }
+        rig.add(element("menu item", "Open"));
+        rig
+    };
+    let enter = |rig: &Rig, name: &str| rig.act(name, Action::Key(Key::Enter));
+    let rig = explorer(ControlMode::Auto);
+    rig.open("Mail").unwrap();
+    enter(&rig, "Invoices").unwrap();
+    enter(&rig, "notes").unwrap();
+    assert!(rig.asked().is_empty());
+    for name in ["setup", "strange"] {
+        assert!(matches!(enter(&rig, name), Err(ControlError::Declined(_))));
+    }
+    assert!(matches!(rig.press("Open"), Err(ControlError::Declined(_))));
+    assert_eq!(
+        rig.asked(),
+        [
+            "Open “setup” in Mail?",
+            "Open “strange” in Mail?",
+            "Press “Open” in Mail?"
+        ]
+    );
+    assert_eq!(rig.last_prompt().detail, "This may run a program.");
+    // In Ask a file asks too, a folder does not.
+    let rig = explorer(ControlMode::Ask);
+    rig.answer(&[Answer::Allow]);
+    rig.open("Mail").unwrap();
+    enter(&rig, "Invoices").unwrap();
+    assert_eq!(rig.asked().len(), 1);
+    assert!(matches!(
+        enter(&rig, "notes"),
+        Err(ControlError::Declined(_))
+    ));
+}
+
+#[test]
+fn forward_in_a_browsers_toolbar_is_free_and_in_its_page_asks() {
+    let rig = Rig::new(ControlMode::Ask);
+    {
+        let mut scene = lock(&rig.fake.scene);
+        scene.windows[0].front.process = "chrome.exe".into();
+        let mut page = element("document", "Inbox");
+        page.bounds = ScreenRect::new(0.0, 100.0, 800.0, 500.0);
+        let mut bar = element("button", "Forward");
+        bar.bounds = ScreenRect::new(40.0, 20.0, 30.0, 30.0);
+        scene.elements.insert(1, vec![bar, page]);
+    }
+    rig.answer(&[Answer::Allow]);
+    rig.open("Mail").unwrap();
+    rig.press("Forward").unwrap();
+    assert_eq!(rig.asked().len(), 1);
+    lock(&rig.fake.scene).elements.get_mut(&1).unwrap()[0]
+        .bounds
+        .y = 300.0;
+    let task = rig.task("run").unwrap();
+    task.read(&mut task.guard(Arc::default())).unwrap();
+    assert!(matches!(
+        rig.press("Forward"),
+        Err(ControlError::Declined(_))
+    ));
+}
+
+#[test]
+fn a_yes_to_ctrl_s_holds_for_that_element() {
+    let rig = Rig::new(ControlMode::Ask);
+    rig.answer(&[Answer::Allow, Answer::Allow]);
+    rig.open("Mail").unwrap();
+    for _ in 0..3 {
+        rig.act("Page", Action::Key(Key::Save)).unwrap();
+    }
+    assert_eq!(rig.asked().len(), 2);
+    assert!(matches!(
+        rig.act("Subject", Action::Key(Key::Save)),
+        Err(ControlError::Declined(_))
+    ));
+}
+
+/// A result over the model's room is cut at its end, which would open the fence.
+#[test]
+fn a_result_fits_the_room_the_model_has() {
+    const ROOM: usize = 10_000;
+    let rig = Rig::new(ControlMode::Auto);
+    let fill = |mark: &str| -> Vec<Element> {
+        (0..400)
+            .map(|n| element("text", &format!("{mark} {n} {}", "`".repeat(100))))
+            .collect()
+    };
+    lock(&rig.fake.scene).elements.insert(1, fill("a"));
+    rig.add(element("text", "last"));
+    lock(&rig.fake.scene)
+        .elements
+        .get_mut(&1)
+        .unwrap()
+        .insert(0, element("button", "Bold"));
+    let task = rig.task("run").unwrap();
+    task.told("Tidy up", false, ROOM);
+    let fits = |text: &str| {
+        assert!(text.chars().count() <= ROOM, "{}", text.chars().count());
+        let fence = "`".repeat(101);
+        assert_eq!(text.matches(&format!("\n{fence}")).count(), 2);
+    };
+    let read = rig.open("Mail").unwrap().text;
+    fits(&read);
+    assert!(read.contains("more elements are not listed"));
+    let next = fill("b");
+    *lock(&rig.fake.effect) = Some(Box::new(
+        move |scene: &mut Scene, _: &Element, _: &Action| {
+            let list = scene.elements.get_mut(&1).unwrap();
+            list.truncate(1);
+            list.extend(next.clone());
+        },
+    ));
+    fits(&rig.press("Bold").unwrap().text);
 }
 
 #[test]
@@ -850,9 +1061,9 @@ fn always_allow_skips_the_app_but_not_the_send() {
 }
 
 #[test]
-fn auto_asks_only_for_a_final_payment() {
+fn auto_asks_for_a_second_app_once_and_for_a_final_payment() {
     let rig = Rig::new(ControlMode::Ask);
-    rig.answer(&[Answer::Auto, Answer::Allow]);
+    rig.answer(&[Answer::Auto, Answer::Allow, Answer::Allow]);
     rig.open("Mail").unwrap();
     assert_eq!(rig.asked(), ["Let Shodh control Mail?", "Use Auto?"]);
     assert_eq!(lock(&rig.kept.rules).control.mode, ControlMode::Auto);
@@ -860,7 +1071,7 @@ fn auto_asks_only_for_a_final_payment() {
     rig.press("Delete").unwrap();
     rig.open("Chat").unwrap();
     rig.open("Mail").unwrap();
-    assert_eq!(rig.asked().len(), 2);
+    assert_eq!(rig.asked()[2..], ["Let Shodh control Chat?"]);
     assert!(matches!(
         rig.press("Pay ₹4,200"),
         Err(ControlError::Declined(_))

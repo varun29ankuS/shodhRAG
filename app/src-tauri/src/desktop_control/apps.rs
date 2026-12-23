@@ -15,8 +15,8 @@
 //! - A terminal program that is not listed here and does not use the system's
 //!   console window.
 //! - A shortcut in the Start menu that runs a script under a name that does not
-//!   say so, and a program or script opened from its row in File Explorer: opening
-//!   asks, except in Auto. A console window it shows is refused, but it was started.
+//!   say so. A console window it shows is refused, but it was started. A program or
+//!   script opened in File Explorer asks first, in Auto too.
 
 use crate::screen_context::filter::{app_matches, DEFAULT_BLOCKED_APPS};
 
@@ -220,7 +220,6 @@ pub fn start_rule(name: &str, id: &str) -> AppRule {
     let named = [
         "command prompt",
         "powershell",
-        "terminal",
         "registry editor",
         "git bash",
         "git cmd",
@@ -233,7 +232,7 @@ pub fn start_rule(name: &str, id: &str) -> AppRule {
         .is_some_and(|program| takes_commands(program) || program == "cygwin")
         || package.split('.').any(takes_commands)
         || id.contains("rundialog")
-        || name == "run"
+        || ["run", "terminal", "windows terminal"].contains(&name.as_str())
         || named.iter().any(|words| name.contains(words))
     {
         return RUNS_COMMANDS;
@@ -344,6 +343,8 @@ mod tests {
         for (name, id) in [
             ("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
             ("Google Chrome", "Chrome"),
+            ("Bloomberg Terminal", "C:\\blp\\Wintrv\\wintrv.exe"),
+            ("Terminal Tours", "Example.Tours_1a2b3c!App"),
         ] {
             assert_eq!(start_rule(name, id), AppRule::ByMode, "{name}");
         }

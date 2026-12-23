@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { CONTROL_STATE_EVENT, activeState, modeInForce, parseControlState, parseControlStatus, shownState } from '../src/features/desktopControl/controlModel.ts';
 
 const state = { conversationId: 'c1', app: 'Notepad', step: 'Scrolling', mode: 'ask', always: false, phase: 'working' } as const;
-const status = { supported: true, enabled: true, mode: 'auto', allowedApps: [{ key: 'c:\\n.exe', name: 'Notepad' }] } as const;
+const status = { supported: true, enabled: true, debugged: false, mode: 'auto', allowedApps: [{ key: 'c:\\n.exe', name: 'Notepad' }] } as const;
 
 test('the state and the settings are read strictly', () => {
   assert.deepEqual(parseControlState(state), state);
@@ -18,7 +18,7 @@ test('the state and the settings are read strictly', () => {
     assert.equal(parseControlState(bad), null, JSON.stringify(bad));
   }
   assert.deepEqual(parseControlStatus({ ...status, active: null }), status);
-  for (const bad of [null, {}, { ...status, supported: 1 }, { ...status, mode: 'all' }, { ...status, allowedApps: ['Notepad'] }]) {
+  for (const bad of [null, {}, { ...status, supported: 1 }, { ...status, debugged: undefined }, { ...status, mode: 'all' }, { ...status, allowedApps: ['Notepad'] }]) {
     assert.equal(parseControlStatus(bad), null, JSON.stringify(bad));
   }
 });

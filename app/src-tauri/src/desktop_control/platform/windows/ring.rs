@@ -40,7 +40,10 @@ struct Overlay {
 }
 
 /// The outline around what is about to be touched, with the step beside it.
-pub struct Ring(Overlay);
+pub struct Ring {
+    /// Kept only to be dropped with it.
+    _overlay: Overlay,
+}
 
 /// The line that says the task is on, for as long as it is.
 pub struct Label {
@@ -155,12 +158,12 @@ impl Drop for Overlay {
 impl Ring {
     pub fn show(target: ScreenRect, step: &str) -> Option<Self> {
         let text = step.to_string();
-        Overlay::show(move |shown| outline(target, text, shown)).map(Self)
+        Overlay::show(move |shown| outline(target, text, shown)).map(|_overlay| Self { _overlay })
     }
 
     #[cfg(test)]
     pub fn window(&self) -> HWND {
-        handle(self.0.window)
+        handle(self._overlay.window)
     }
 }
 

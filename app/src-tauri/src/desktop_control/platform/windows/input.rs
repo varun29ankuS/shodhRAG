@@ -15,13 +15,13 @@ use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPAR
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_A, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_S,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_Z,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_A, VK_BACK, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_Z,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetCursorPos, GetMessageW, GetSystemMetrics, PeekMessageW, PostThreadMessageW,
@@ -361,6 +361,13 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
 
+/// Whether a key that stopped control goes no further. The person's Esc was for Shodh:
+/// the app in front would close something with it. With Ctrl it is the system's (Task
+/// Manager, the Start menu).
+fn kept_from_app(esc: bool, injected: bool, ctrl: bool) -> bool {
+    esc && !injected && !ctrl
+}
+
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&(wparam.0 as u32)) {
         // SAFETY: for HC_ACTION the system passes a KBDLLHOOKSTRUCT.
@@ -372,8 +379,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         } else {
             Seen::Used
         };
-        // The person's Esc was for Shodh: the app in front would close something with it.
-        if judged(seen, injected) && esc && !injected {
+        // SAFETY: plain query.
+        let ctrl = unsafe { GetAsyncKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        if judged(seen, injected) && kept_from_app(esc, injected, ctrl) {
             return LRESULT(1);
         }
     }
@@ -595,6 +603,14 @@ pub(super) mod tests {
         assert_eq!(stop.reason(), None);
         assert!(judge.sees(Seen::Used, false, at(250)), "a new click or key");
         assert_eq!(stop.reason(), Some(StopReason::Person));
+    }
+
+    #[test]
+    fn ctrl_shift_esc_reaches_the_system() {
+        assert!(kept_from_app(true, false, false));
+        assert!(!kept_from_app(true, false, true));
+        assert!(!kept_from_app(true, true, false));
+        assert!(!kept_from_app(false, false, false));
     }
 
     #[test]

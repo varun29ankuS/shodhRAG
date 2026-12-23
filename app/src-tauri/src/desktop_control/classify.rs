@@ -17,11 +17,16 @@
 //!   nor a name that says so (six unnamed one-digit boxes).
 //! - In Auto, a final payment under a label that is not listed, in a window that
 //!   says nothing of payment.
+//! - A payment window that says so only in a list or table row ("Order total"), with no
+//!   card field and a button that does not name it.
 //! - Text in a search field made only of words the user wrote, in an order of the
 //!   assistant's.
+//! - In Auto, a program opened in File Explorer by a menu whose words are not English.
+//!   By its row, or by Open or Run, it asks.
 
 use super::apps;
-use super::{Action, Element, Key};
+use super::{Action, Element, Key, Opens};
+use crate::screen_context::ScreenRect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -58,6 +63,9 @@ pub struct Verdict {
     /// It opens an address, or searches from the address bar, with something in it the
     /// user did not write. Asks in Auto too: an address can carry text away.
     pub address: bool,
+    /// It opens something in File Explorer that can run code, or that cannot be told.
+    /// Asks in Auto too.
+    pub runs: bool,
 }
 
 impl Verdict {
@@ -65,6 +73,7 @@ impl Verdict {
         consequence: Consequence::Harmless,
         payment: false,
         address: false,
+        runs: false,
     };
 
     /// The verdict on an action that reaches two elements: the more serious of both.
@@ -82,6 +91,7 @@ impl Verdict {
             },
             payment: self.payment || other.payment,
             address: self.address || other.address,
+            runs: self.runs || other.runs,
         }
     }
 }
@@ -101,6 +111,10 @@ pub struct Around<'a> {
     pub words: &'a str,
     /// Everything in the element was selected just before.
     pub all_selected: bool,
+    /// The element is the browser's own, outside the page it shows.
+    pub toolbar: bool,
+    /// What the action opens in File Explorer ([`opening`]); `None` anywhere else.
+    pub opens: Option<Opens>,
 }
 
 /// Text longer than this is worth asking about before it is replaced.
@@ -383,6 +397,7 @@ const PAYS: &[&str] = &[
 
 /// Labels that are safe on any control when they are the whole label.
 const SAFE: &[&str] = &[
+    "copy",
     "cancel",
     "close",
     "back",
@@ -505,8 +520,7 @@ const AGREES: &[&str] = &[
 ];
 
 /// Whole labels that act on something the label does not name, on any control: what
-/// is opened may be a program, and what is copied or pasted is the person's own
-/// clipboard.
+/// is opened may be a program, and what is pasted is the person's own clipboard.
 const UNNAMED: &[&str] = &[
     "open",
     "open file",
@@ -516,7 +530,6 @@ const UNNAMED: &[&str] = &[
     "keep",
     "keep anyway",
     "run anyway",
-    "copy",
     "cut",
     "paste",
     "paste as plain text",
@@ -543,6 +556,56 @@ const RUNS: &[&str] = &[
     ".reg",
     ".url",
 ];
+/// More of them, which as a link's label can be a site's name ("node.js") or are
+/// documents that may hold a program.
+const RUNS_AS_FILE: &[&str] = &[
+    ".com",
+    ".js",
+    ".vbe",
+    ".wsh",
+    ".wsc",
+    ".psm1",
+    ".pif",
+    ".cpl",
+    ".msc",
+    ".msp",
+    ".appref-ms",
+    ".application",
+    ".settingcontent-ms",
+    ".chm",
+    ".hlp",
+    ".inf",
+    ".iso",
+    ".img",
+    ".vhd",
+    ".vhdx",
+    ".py",
+    ".pyw",
+    ".pyz",
+    ".pl",
+    ".rb",
+    ".sh",
+    ".ahk",
+    ".docm",
+    ".dotm",
+    ".xlsm",
+    ".xltm",
+    ".xlam",
+    ".xll",
+    ".pptm",
+    ".ppsm",
+    ".accdb",
+    ".accde",
+    ".mdb",
+];
+
+/// Whether opening the file of this name can run code, by its ending.
+pub fn runs_code(file: &str) -> bool {
+    let file = file.trim().to_lowercase();
+    RUNS.iter()
+        .chain(RUNS_AS_FILE)
+        .any(|end| file.ends_with(end))
+}
 
 /// Characters that show nothing and could split a word apart.
 pub fn invisible(c: char) -> bool {
@@ -758,9 +821,11 @@ fn names_nothing(words: &[String]) -> bool {
 }
 
 /// Whether one yes to `action` on `el` holds for the rest of the task: only when the
-/// control means the same thing every time. "Continue", "OK", "Paste" and a key do not.
+/// control means the same thing every time. "Continue", "OK", "Paste" and a key do not,
+/// but for Ctrl+S.
 pub fn yes_lasts(action: &Action, el: &Element) -> bool {
     let label = match action {
+        Action::Key(Key::Save) => return true,
         Action::Press | Action::Choose(None) => &el.name,
         Action::Choose(Some(option)) => option,
         Action::Key(_) | Action::SetText(_) | Action::Scroll(_) => return false,
@@ -957,11 +1022,7 @@ pub fn opens(action: &Action, el: &Element, around: &Around) -> Option<(String, 
             _ => {}
         }
     }
-    let presses = matches!(
-        action,
-        Action::Press | Action::Choose(None) | Action::Key(Key::Enter | Key::Space)
-    );
-    let typed = around.address.filter(|_| presses)?;
+    let typed = around.address.filter(|_| presses(action))?;
     let plain = |text: &str| words(text).join(" ");
     if is_row(&el.role) && plain(&el.name).contains(&plain(typed)) {
         // The suggestion says all that is opened.
@@ -973,14 +1034,50 @@ pub fn opens(action: &Action, el: &Element, around: &Around) -> Option<(String, 
     }
 }
 
+/// Whether `action` presses `el`, one way or another.
+fn presses(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Press | Action::Choose(None) | Action::Key(Key::Enter | Key::Space)
+    )
+}
+
+/// What `action` on `el` opens, in a File Explorer window: a row by its name, or
+/// ("") what is selected there. `None`: it opens nothing.
+pub fn opening<'a>(action: &Action, el: &'a Element) -> Option<&'a str> {
+    let enter = *action == Action::Key(Key::Enter);
+    if is_row(&el.role) {
+        return enter.then_some(el.name.as_str());
+    }
+    let says = || {
+        words(&el.name)
+            .first()
+            .is_some_and(|word| word == "open" || word == "run")
+    };
+    let opens = (enter && el.role == "list") || (presses(action) && is_command(&el.role) && says());
+    opens.then_some("")
+}
+
+/// Whether a control that [`opening`] names only opens: "Open in Terminal" does more.
+fn only_goes_there(el: &Element) -> bool {
+    !is_command(&el.role)
+        || ["open", "open in new tab", "open in new window"]
+            .contains(&words(&el.name).join(" ").as_str())
+}
+
+/// Whether it is the browser's own Forward button. In a page, Forward sends a mail on.
+fn goes_forward(action: &Action, el: &Element, around: &Around) -> bool {
+    around.toolbar && presses(action) && is_command(&el.role) && words(&el.name) == ["forward"]
+}
+
 /// What `action` on `el` does.
 pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
     match opens(action, el, around) {
         Some((_, false)) => {
             return Verdict {
                 consequence: Consequence::Unknown,
-                payment: false,
                 address: true,
+                ..Verdict::HARMLESS
             }
         }
         Some((_, true)) if *action == Action::Key(Key::Enter) && address_bar(el) => {
@@ -988,13 +1085,26 @@ pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
         }
         _ => {}
     }
+    match around.opens {
+        Some(Opens::Program | Opens::Unknown) => {
+            return Verdict {
+                consequence: Consequence::Unknown,
+                runs: true,
+                ..Verdict::HARMLESS
+            }
+        }
+        Some(Opens::Folder) if only_goes_there(el) => return Verdict::HARMLESS,
+        _ => {}
+    }
+    if goes_forward(action, el, around) {
+        return Verdict::HARMLESS;
+    }
     let consequence = match action {
         // Text in a field is not sent by typing it, but what was there is gone.
         Action::SetText(text) => {
             return Verdict {
                 consequence: replaces(el, Some(text), around),
-                payment: false,
-                address: false,
+                ..Verdict::HARMLESS
             }
         }
         Action::Scroll(_) => return Verdict::HARMLESS,
@@ -1023,18 +1133,21 @@ pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
         },
         Action::Key(key) => key_press(*key, el, around),
     };
-    let label = match action {
-        Action::Choose(Some(option)) => format!("{} {option}", el.name),
-        _ => el.name.clone(),
+    // The developer's name counts where `press` reads it: on a command. Beside a label
+    // of its own, only what says plainly that it pays.
+    let (label, hint) = match action {
+        Action::Choose(Some(option)) => (words(&format!("{} {option}", el.name)), Vec::new()),
+        _ if is_command(&el.role) => (words(&el.name), hint_words(&el.hint)),
+        _ => (words(&el.name), Vec::new()),
     };
     let clears = matches!(action, Action::Key(Key::Delete | Key::Backspace));
     let payment = consequence != Consequence::Harmless
         && !clears
-        && (around.payment || pays(&words(&label), is_content(&el.role)));
+        && (around.payment || pays(&label, is_content(&el.role)) || pays(&hint, !label.is_empty()));
     Verdict {
         consequence,
         payment,
-        address: false,
+        ..Verdict::HARMLESS
     }
 }
 
@@ -1088,10 +1201,37 @@ fn key_press(key: Key, el: &Element, around: &Around) -> Consequence {
     }
 }
 
+/// The elements that say what the window itself is for: not what is out of view, nor
+/// its rows, tabs and links, which name other things (a mail called "Credit card
+/// statement"), nor the text drawn in those. `elements` are in document order, each
+/// after what it is in.
+fn own_words(elements: &[Element]) -> impl Iterator<Item = &Element> {
+    let holds = |out: &ScreenRect, at: &ScreenRect| {
+        at.x >= out.x - 1.0
+            && at.y >= out.y - 1.0
+            && at.right() <= out.right() + 1.0
+            && at.bottom() <= out.bottom() + 1.0
+    };
+    let mut named: Option<ScreenRect> = None;
+    elements.iter().filter(move |el| {
+        if el.is_offscreen || el.bounds.is_empty() {
+            return false;
+        }
+        if named.is_some_and(|out| !holds(&out, &el.bounds)) {
+            named = None;
+        }
+        if is_content(&el.role) || el.role == "link" {
+            named.get_or_insert(el.bounds);
+            return false;
+        }
+        named.is_none() || is_field(&el.role) || el.role == "combo box"
+    })
+}
+
 /// Whether the window asks for a payment: a card field, or a short line or a
 /// title that says so.
 pub fn payment_context(title: &str, elements: &[Element]) -> bool {
-    let names = elements.iter().map(|el| el.name.as_str());
+    let names = own_words(elements).map(|el| el.name.as_str());
     std::iter::once(title).chain(names).any(|name| {
         let words = words(name);
         !words.is_empty()
@@ -1503,11 +1643,13 @@ pub(crate) mod tests {
             ("link", "setup.exe"),
             ("button", "Invoice.pdf.scr"),
             ("button", "Paste"),
-            ("menu item", "Copy"),
             ("button", "Cut"),
+            ("button", "OK"),
+            ("button", "Next"),
         ] {
             assert_eq!(pressed(role, label), Consequence::Unknown, "{role} {label}");
         }
+        assert_eq!(pressed("menu item", "Copy"), Consequence::Harmless);
         assert_eq!(pressed("list item", "setup.exe"), Consequence::Harmless);
         for (label, lasts) in [
             ("Continue", false),
@@ -1524,6 +1666,103 @@ pub(crate) mod tests {
             );
         }
         assert!(!yes_lasts(&Action::Key(Key::Enter), &element("edit", "x")));
+        assert!(yes_lasts(&Action::Key(Key::Save), &element("edit", "x")));
+    }
+
+    #[test]
+    fn a_folder_opens_freely_and_what_can_run_does_not() {
+        let judge = |action: Action, role: &str, name: &str, opens: Opens| {
+            let el = element(role, name);
+            let around = Around {
+                opens: opening(&action, &el).map(|_| opens),
+                ..Around::default()
+            };
+            classify(&action, &el, &around)
+        };
+        let enter = || Action::Key(Key::Enter);
+        let row = |opens| judge(enter(), "list item", "setup", opens);
+        assert_eq!(row(Opens::Folder), Verdict::HARMLESS);
+        let file = row(Opens::File);
+        assert_eq!(file.consequence, Consequence::Unknown);
+        assert!(!file.runs);
+        assert!(row(Opens::Program).runs && row(Opens::Unknown).runs);
+        for (role, name) in [
+            ("menu item", "Open"),
+            ("button", "Open"),
+            ("menu item", "Run as administrator"),
+        ] {
+            assert!(
+                judge(Action::Press, role, name, Opens::Program).runs,
+                "{name}"
+            );
+        }
+        let folder = |name| judge(Action::Press, "menu item", name, Opens::Folder).consequence;
+        assert_eq!(folder("Open"), Consequence::Harmless);
+        assert_eq!(folder("Open in Terminal"), Consequence::Unknown);
+        // Pressing a row only selects it.
+        let selected = judge(Action::Press, "list item", "setup", Opens::Program);
+        assert_eq!(selected, Verdict::HARMLESS);
+        for name in ["Setup.EXE", "a.pdf.scr", "macro.xlsm", "x.js", "s.ps1"] {
+            assert!(runs_code(name), "{name}");
+        }
+        for name in ["notes.txt", "report.pdf", "photo.jpg", "exe", "setup"] {
+            assert!(!runs_code(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn forward_goes_on_in_a_browser_and_sends_in_a_mail() {
+        let judge = |toolbar| {
+            let around = Around {
+                toolbar,
+                ..Around::default()
+            };
+            classify(&Action::Press, &element("button", "Forward"), &around)
+        };
+        assert_eq!(judge(true), Verdict::HARMLESS);
+        assert_eq!(
+            judge(false).consequence,
+            Consequence::Consequential(Kind::Send)
+        );
+    }
+
+    #[test]
+    fn a_payment_known_only_to_the_developer_is_one() {
+        let judge = |name: &str, hint: &str| {
+            let mut el = element("button", name);
+            el.hint = hint.into();
+            classify(&Action::Press, &el, &Around::default()).payment
+        };
+        assert!(judge("", "btnPay"));
+        assert!(judge("", "btnOrder"));
+        assert!(judge("Go", "btnPlaceOrder"));
+        assert!(!judge("", "btnSend"));
+        assert!(!judge("Sort", "btnOrder"), "its label says what it does");
+    }
+
+    /// An inbox names payments that are not made in it.
+    #[test]
+    fn rows_links_and_tabs_do_not_make_a_window_a_checkout() {
+        let at = |role: &str, name: &str, top: f64| {
+            let mut el = element(role, name);
+            el.bounds = ScreenRect::new(10.0, top, 200.0, 24.0);
+            el
+        };
+        let says = |list: &[Element]| payment_context("Inbox", list);
+        for role in ["list item", "data item", "tree item", "tab item", "link"] {
+            assert!(!says(&[at(role, "Credit card statement", 10.0)]), "{role}");
+        }
+        let row = at("list item", "Bank", 10.0);
+        // The text a row is made of goes with it; text and fields elsewhere do not.
+        let mut inside = at("text", "Credit card statement", 14.0);
+        inside.bounds.height = 12.0;
+        assert!(!says(&[row.clone(), inside.clone()]));
+        assert!(says(&[row.clone(), at("text", "Order total: 40", 60.0)]));
+        inside.role = "edit".into();
+        inside.name = "Card number".into();
+        assert!(says(&[row, inside.clone()]));
+        inside.is_offscreen = true;
+        assert!(!says(&[inside]));
     }
 
     #[test]

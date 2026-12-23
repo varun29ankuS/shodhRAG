@@ -14,10 +14,11 @@ use ::windows::Win32::System::RemoteDesktop::{
     WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
 };
+use ::windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use ::windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 
-/// `GUID_CONSOLE_DISPLAY_STATE`: off (0), on (1) or dimmed (2).
-const DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
+/// This session's own display, a remote one too: off (0), on (1) or dimmed (2).
+const DISPLAY_STATE: GUID = GUID_SESSION_DISPLAY_STATUS;
 const DISPLAY_OFF: u32 = 0;
 /// The system has not said yet: taken as on.
 const DISPLAY_UNKNOWN: u32 = u32::MAX;
@@ -121,6 +122,13 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         watch_display();
+        // The system says how the display is now, on a thread of its own: once it has,
+        // only this test says anything.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while DISPLAY.load(Ordering::SeqCst) == DISPLAY_UNKNOWN {
+            assert!(std::time::Instant::now() < end, "the system said nothing");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let before = DISPLAY.load(Ordering::SeqCst);
         let say = |state: u32| {
             let message = Message {
@@ -131,7 +139,7 @@ mod tests {
             unsafe { display_changed(std::ptr::null(), 0, std::ptr::addr_of!(message).cast()) };
         };
         say(0);
-        assert!(away().is_some());
+        assert!(away().is_some(), "off");
         say(1);
         assert_ne!(away(), Some("The screen is off"));
         DISPLAY.store(before, Ordering::SeqCst);

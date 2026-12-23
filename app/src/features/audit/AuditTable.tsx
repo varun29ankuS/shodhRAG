@@ -9,6 +9,7 @@ import {
   Cpu,
   Download,
   Eraser,
+  Eye,
   FileText,
   FolderOpen,
   GitBranch,
@@ -72,6 +73,7 @@ const ICONS: Record<EventIcon, typeof Archive> = {
   scope: Layers,
   connector: Plug,
   phone: Smartphone,
+  screen: Eye,
   other: CircleDot,
 };
 

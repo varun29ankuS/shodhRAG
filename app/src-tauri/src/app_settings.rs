@@ -552,6 +552,46 @@ where
         .unwrap_or(AgentMode::Ask))
 }
 
+/// The screen context shortcut a new install starts with: Alt or Option and
+/// the key under Esc, two keys on both systems. Ctrl+Alt+Space is AltGr+Space
+/// on many layouts and Claude's quick entry; Alt+Space is the window menu,
+/// ChatGPT and PowerToys Run; Win+Space switches the input language; Cmd+Space
+/// is Spotlight and Ctrl+Space the input source.
+pub const DEFAULT_SCREEN_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Option+`"
+} else {
+    "Alt+`"
+};
+
+/// Screen context (Settings → General → Screen): a shortcut that reads the
+/// window in front so the user can ask about it. User-only: the agent's
+/// settings tools refuse it ([`AGENT_DENIED`]) and no tool can read the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScreenPrefs {
+    /// The shortcut is registered and reads when pressed. Off until the
+    /// panel that answers about the read exists.
+    pub enabled: bool,
+    /// The shortcut, as the global-shortcut plugin parses it ("Ctrl+Alt+Space").
+    pub shortcut: String,
+    /// Apps the user never wants read, on top of the password managers that
+    /// are never read whatever this says (`screen_context::filter`).
+    pub blocked_apps: Vec<String>,
+    /// The one-time "ask about any window" tip was shown.
+    pub tip_shown: bool,
+}
+
+impl Default for ScreenPrefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shortcut: DEFAULT_SCREEN_SHORTCUT.to_string(),
+            blocked_apps: Vec::new(),
+            tip_shown: false,
+        }
+    }
+}
+
 /// Why a Code mode answer was refused while Code mode is off.
 pub const CODE_MODE_OFF: &str =
     "Code mode is off, so answers cannot change files or run commands. \
@@ -586,6 +626,9 @@ pub struct AppSettings {
     pub indexing: IndexingPrefs,
     /// Automations: the model their runs use (see [`AutomationPrefs`]). User-only.
     pub automations: AutomationPrefs,
+    /// Screen context: on or off, its shortcut, apps never read (see
+    /// [`ScreenPrefs`]). User-only.
+    pub screen: ScreenPrefs,
     /// The UI has copied its earlier local-storage preferences here.
     pub seeded: bool,
     /// Learning from conversations was moved, once, from Ask (the earlier default) to
@@ -766,7 +809,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 32] = [
+pub const AGENT_DENIED: [(&str, &str); 33] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -799,6 +842,7 @@ pub const AGENT_DENIED: [(&str, &str); 32] = [
     ("connectors", "Connectors decide which documents people outside this computer (in Slack or Telegram) can get answers from, whose Telegram account is the user's, how many model calls they may spend, and which GitHub repositories Shodh may read, push to or merge in; only the user may change that."),
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
+    ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
 ];
 
 /// Why `key` is withheld from the agent, if it is.
@@ -1941,6 +1985,41 @@ mod tests {
         for key in AGENT_WRITABLE {
             assert!(denied_reason(key.as_str()).is_none());
         }
+    }
+
+    #[test]
+    fn screen_prefs_default_off_with_platform_shortcut() {
+        let prefs = ScreenPrefs::default();
+        assert!(!prefs.enabled, "off until the panel ships");
+        assert!(!prefs.tip_shown);
+        assert!(prefs.blocked_apps.is_empty());
+        let expected = if cfg!(target_os = "macos") {
+            "Option+`"
+        } else {
+            "Alt+`"
+        };
+        assert_eq!(prefs.shortcut, expected);
+        // A file written before screen context existed reads as the default.
+        let old: AppSettings = serde_json::from_str(r#"{"seeded": true}"#).unwrap();
+        assert_eq!(old.screen, ScreenPrefs::default());
+        let text = serde_json::to_string(&AppSettings::default()).unwrap();
+        assert!(text.contains(r#""screen":{"enabled":false,"#), "{text}");
+        assert!(text.contains(r#""blockedApps":[]"#), "{text}");
+    }
+
+    #[test]
+    fn agent_cannot_write_screen_settings() {
+        for key in [
+            "screen",
+            "screen.enabled",
+            "screen.shortcut",
+            "screen.blockedApps",
+            "SCREEN",
+        ] {
+            assert!(denied_reason(key).is_some(), "{key} must be user-only");
+            assert!(SettingKey::parse(key).is_none(), "{key}");
+        }
+        assert!(AGENT_DENIED.iter().any(|(key, _)| *key == "screen"));
     }
 
     fn notice_for(path: &Path, kind: NoticeKind) -> bool {

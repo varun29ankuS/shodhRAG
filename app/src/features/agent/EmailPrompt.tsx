@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Mail, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { formatNumber } from '../../i18n/format';
@@ -7,6 +7,9 @@ import { revealInMail, type EmailPerson, type EmailPreview } from './emailPrevie
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-surface';
+
+/** Longer than the time systems allow between the clicks of a double click by default. */
+const DOUBLE_CLICK_MS = 700;
 
 /** The prompt that shows a whole message (the launch tour looks for it). */
 export const EMAIL_PROMPT = 'email-prompt';
@@ -43,6 +46,18 @@ function People({ label, people }: { label: string; people: EmailPerson[] }) {
   );
 }
 
+/** Scrolls what holds `end` on by a little less than what it shows, so no line is skipped. */
+function showMore(end: HTMLElement | null, covered: number): void {
+  for (let box = end?.parentElement; box; box = box.parentElement) {
+    const { overflowY } = getComputedStyle(box);
+    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) {
+      box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
+      return;
+    }
+  }
+  end?.scrollIntoView({ block: 'end' });
+}
+
 function fileSize(bytes: number): string {
   return bytes >= 1024 * 1024
     ? tr('ask.emailPrompt.mb', { size: formatNumber(Math.round(bytes / 104857.6) / 10) })
@@ -52,7 +67,8 @@ function fileSize(bytes: number): string {
 /**
  * Sending an email, or saving a draft to the mailbox: every recipient, the subject, the
  * files and the whole text, as they leave. "Don't send" has the focus, so nothing is sent
- * by an Enter meant for something else.
+ * by an Enter meant for something else. The buttons stay in view while the message scrolls,
+ * and there is a yes only once its end has been on screen; until then the button goes on.
  */
 export function EmailPrompt({
   mail,
@@ -72,6 +88,29 @@ export function EmailPrompt({
     const typing = active !== null && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || (active as HTMLElement).isContentEditable);
     if (!typing) noRef.current?.focus({ preventScroll: true });
   }, []);
+  const endRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  const movedAt = useRef(-Infinity);
+  useEffect(() => {
+    const end = endRef.current;
+    if (!end) return;
+    const observer = new IntersectionObserver(entries => {
+      // The buttons come before `end`, so it shows only when they cover nothing.
+      if (entries.some(entry => entry.intersectionRatio > 0)) setSeen(true);
+    }, { threshold: [0, 0.25, 0.5, 1] });
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, []);
+  const press = () => {
+    if (!seen) {
+      movedAt.current = performance.now();
+      showMore(endRef.current, footerRef.current?.offsetHeight ?? 0);
+      // The button may just have turned into the yes: a double click is not one.
+    } else if (performance.now() - movedAt.current > DOUBLE_CLICK_MS) {
+      onYes?.();
+    }
+  };
   const sends = mail?.action !== 'saveDraft';
   const recipients = mail ? mail.to.length + mail.cc.length + mail.bcc.length : 0;
   const title = !mail
@@ -103,7 +142,7 @@ export function EmailPrompt({
       )}
       {mail && (
         <>
-          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg bg-shodh-raised px-3 py-2 text-small max-h-64 overflow-y-auto scrollbar-thin">
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg bg-shodh-raised px-3 py-2 text-small">
             <dt className="text-shodh-text-muted whitespace-nowrap">{tr('ask.emailPrompt.from')}</dt>
             <dd className="m-0 min-w-0 text-shodh-text break-all">
               {mail.from.name ? `${revealInMail(mail.from.name)} · ${mail.from.address}` : mail.from.address}
@@ -137,23 +176,28 @@ export function EmailPrompt({
             )}
           </dl>
           <div
-            tabIndex={0}
             role="region"
             aria-label={tr('ask.emailPrompt.text')}
-            className={cn('rounded-lg border border-shodh-border-subtle px-3 py-2 text-small leading-[1.55] text-shodh-text whitespace-pre-wrap break-words overflow-y-auto scrollbar-thin', compact ? 'max-h-48' : 'max-h-80', FOCUS_RING)}
+            className="rounded-lg border border-shodh-border-subtle px-3 py-2 text-small leading-[1.55] text-shodh-text whitespace-pre-wrap break-words"
           >
             {revealInMail(mail.text) || tr('ask.emailPrompt.noText')}
           </div>
         </>
       )}
-      <div className="flex items-center gap-2">
+      <div ref={footerRef} className="sticky bottom-0 -my-1 py-1.5 flex items-center gap-2 bg-shodh-surface">
         {onYes && mail && (
           <button
             type="button"
-            onClick={onYes}
-            className={cn('inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover transition-colors duration-micro', FOCUS_RING)}
+            onClick={press}
+            // Nor is a key held down.
+            onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+            className={cn(
+              'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
+              seen ? 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover' : 'border border-shodh-border text-shodh-text hover:bg-shodh-raised-2',
+              FOCUS_RING,
+            )}
           >
-            {sends ? tr('ask.emailPrompt.yesSend') : tr('ask.emailPrompt.yesDraft')}
+            {!seen ? tr('ask.emailPrompt.more') : sends ? tr('ask.emailPrompt.yesSend') : tr('ask.emailPrompt.yesDraft')}
           </button>
         )}
         <button
@@ -166,6 +210,7 @@ export function EmailPrompt({
           <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>
         </button>
       </div>
+      <div ref={endRef} aria-hidden="true" className="h-px -mt-2 shrink-0" />
     </div>
   );
 }

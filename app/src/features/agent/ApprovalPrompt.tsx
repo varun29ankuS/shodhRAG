@@ -165,6 +165,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
     const token = reviewTokenFor(approval.preview, mail !== null);
     return (
       <EmailPrompt
+        key={token ?? 'none'}
         mail={mail}
         onYes={mail && token ? () => onDecide(true, false, token) : null}
         onNo={() => onDecide(false)}

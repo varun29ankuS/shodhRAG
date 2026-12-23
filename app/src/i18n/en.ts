@@ -596,6 +596,7 @@ export const en = {
   "ask.emailPrompt.maybeSent": "This may have been sent already. Check Sent first.",
   "ask.emailPrompt.mb": "{size} MB",
   "ask.emailPrompt.misleading": "Name shows another address",
+  "ask.emailPrompt.more": "Show more",
   "ask.emailPrompt.new": "New",
   "ask.emailPrompt.noDraft": "Don’t save",
   "ask.emailPrompt.noSend": "Don’t send",

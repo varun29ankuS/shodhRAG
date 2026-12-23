@@ -30,7 +30,8 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 rcgen = "0.14"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+# tls12: the newest that the TLS of macOS speaks.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [lints.rust]
 missing_docs = "deny"

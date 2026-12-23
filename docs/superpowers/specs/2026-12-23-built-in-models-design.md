@@ -21,15 +21,23 @@ One click in **Settings → Models** (or the first run) gets a local model that 
 
 All from Hugging Face at a pinned revision, with size and SHA-256 in `catalog.rs`. All Apache-2.0, which allows commercial use; all call tools under `llama-server --jinja`.
 
-| Model | File | Download | Computer |
+| Model | File | Download | Memory needed |
 |---|---|---|---|
-| Qwen3.5 4B | `ggml-org/Qwen3.5-4B-GGUF` Q4_K_M | 3.0 GB | 8 GB |
-| Qwen3.5 9B | `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | 5.7 GB | 16 GB |
-| Qwen3.6 35B (A3B) | `ggml-org/Qwen3.6-35B-A3B-GGUF` Q4_K_M | 20.5 GB | 32 GB |
+| Qwen3.5 4B | `ggml-org/Qwen3.5-4B-GGUF` Q4_K_M | 3.0 GB | 7 GB (an 8 GB computer) |
+| Qwen3.5 9B | `unsloth/Qwen3.5-9B-GGUF` Q4_K_M | 5.7 GB | 10 GB (16 GB) |
+| Qwen3.6 35B (A3B) | `ggml-org/Qwen3.6-35B-A3B-GGUF` Q4_K_M | 20.5 GB | 26 GB (32 GB) |
+
+Memory needed is `catalog::memory_needed(size, context)`: the weights, an eighth more, 32 KiB a token, and 2.5 GiB for the system and Shodh. It is an estimate.
 
 The largest that fits is recommended, except that the 9B is only recommended with a graphics processor that holds it: on a processor alone the 4B answers at a usable speed. The 35B reads about 3B parameters per word, so it stays quick for its size.
 
 Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 GB), Qwen4 35B A3B (about 33 GB), Inkling 2 Mini (its card warns about tool use).
+
+## Parts later work reuses
+
+- `process.rs`: a server program as a child process: started without Shodh's settings and secrets, a key per launch, ended with Shodh. It knows nothing of llama.cpp. `server.rs` is the `llama-server` adapter: arguments, log, port, readiness, idle unloading.
+- `catalog::ModelFile` (repository, revision, file, SHA-256, size) is what the store downloads and keeps, in `models/<owner>--<repo>/<sha256>/`. The suggested list is one source of `ModelEntry` values; `LocalModels::download` takes any.
+- `catalog::fits(size, context, computer)` answers for any model.
 
 ## Security
 

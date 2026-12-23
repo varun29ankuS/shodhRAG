@@ -23,7 +23,7 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use serde_json::{json, Value};
 use shodh_rag::engine::clock::{next_utc_midnight, utc_day};
 use shodh_rag::engine::ledger::Spender;
-use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
+use shodh_rag::harness::model_catalog::ModelRef;
 use shodh_rag::harness::tools::deferred::{DeferredCall, DeferredCalls};
 use shodh_rag::harness::tools::ToolContext;
 use shodh_rag::harness::{AgentEvent, ProviderErrorKind, RunStatus};
@@ -701,6 +701,7 @@ impl AutomationEnv for TauriEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shodh_rag::harness::model_catalog::ProviderId;
 
     fn at(h: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 25, h, 0, 0).unwrap()

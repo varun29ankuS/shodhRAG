@@ -16,16 +16,17 @@ const DIR_VAR: &str = "SHODH_LOCAL_MODELS_TEST_DIR";
 const PARENT_VAR: &str = "SHODH_LOCAL_MODELS_TEST_PARENT";
 
 /// Too small to be offered, large enough to call a tool.
-const SMALL: CuratedModel = CuratedModel {
+const SMALL: ModelEntry<'static> = ModelEntry {
     id: "test-qwen3.5-0.8b",
     name: "Qwen3.5 0.8B",
     license: "Apache-2.0",
-    repo: "ggml-org/Qwen3.5-0.8B-GGUF",
-    revision: "1c0b5292de5ccd62235595d1557c0d70d46c3d9d",
-    file: "Qwen3.5-0.8B-Q4_0.gguf",
-    sha256: "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
-    size: 563_036_064,
-    memory_gb: 4,
+    source: ModelFile {
+        repo: "ggml-org/Qwen3.5-0.8B-GGUF",
+        revision: "1c0b5292de5ccd62235595d1557c0d70d46c3d9d",
+        file: "Qwen3.5-0.8B-Q4_0.gguf",
+        sha256: "57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf",
+        size: 563_036_064,
+    },
     sampling: ALWAYS_THE_SAME,
 };
 
@@ -109,8 +110,8 @@ fn ask(model: &str, content: &str) -> Value {
 #[ignore = "started by the tests in this file"]
 fn guard_entry() {
     #[cfg(unix)]
-    if std::env::var_os(server::GUARD_COMMAND_VAR).is_some() {
-        server::guard_main();
+    if std::env::var_os(process::GUARD_COMMAND_VAR).is_some() {
+        process::guard_main();
     }
 }
 

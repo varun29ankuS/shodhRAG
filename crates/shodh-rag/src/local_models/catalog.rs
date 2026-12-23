@@ -113,23 +113,60 @@ pub struct Sampling {
     pub presence_penalty: f32,
 }
 
-/// A model Shodh offers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CuratedModel {
-    /// The id chats use (`qwen3.5-4b`), also its folder.
-    pub id: &'static str,
-    /// The name people see.
-    pub name: &'static str,
-    /// Its licence (SPDX), shown with it. Every one allows commercial use.
-    pub license: &'static str,
-    /// The Hugging Face repository and the pinned revision of it.
-    pub repo: &'static str,
-    pub revision: &'static str,
-    pub file: &'static str,
-    pub sha256: &'static str,
+/// One GGUF file on Hugging Face, pinned: where it is fetched from, and its size and
+/// SHA-256.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelFile<'a> {
+    pub repo: &'a str,
+    /// The commit, never a branch.
+    pub revision: &'a str,
+    pub file: &'a str,
+    pub sha256: &'a str,
     pub size: u64,
-    /// The computer memory it is meant for, as sold (8, 16, 32 GB).
-    pub memory_gb: u32,
+}
+
+impl ModelFile<'_> {
+    /// Its folder under the store: by repository and content, so another file of the
+    /// repository is kept beside it, and a newer revision with the same file does not
+    /// fetch it again.
+    pub fn folder(&self) -> String {
+        let content = self.sha256.get(..16).unwrap_or(self.sha256);
+        format!("models/{}/{content}", self.repo.replace('/', "--"))
+    }
+
+    /// The file as a pinned download, called `name` in messages.
+    pub fn artifact(&self, name: &str) -> ModelArtifact {
+        ModelArtifact {
+            name: name.to_string(),
+            url: format!(
+                "https://huggingface.co/{}/resolve/{}/{}",
+                self.repo, self.revision, self.file
+            ),
+            sha256: self.sha256.to_string(),
+            size: self.size,
+            relative_path: format!("{}/{}", self.folder(), self.file),
+        }
+    }
+
+    /// The page of its exact revision.
+    pub fn page(&self) -> String {
+        format!(
+            "https://huggingface.co/{}/tree/{}",
+            self.repo, self.revision
+        )
+    }
+}
+
+/// A model Shodh can download and run. [`MODELS`] are the ones it suggests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelEntry<'a> {
+    /// The id chats use (`qwen3.5-4b`).
+    pub id: &'a str,
+    /// The name people see.
+    pub name: &'a str,
+    /// Its licence (SPDX), shown with it.
+    pub license: &'a str,
+    pub source: ModelFile<'a>,
     pub sampling: Sampling,
 }
 
@@ -143,81 +180,84 @@ const QWEN_SAMPLING: Sampling = Sampling {
     presence_penalty: 1.5,
 };
 
-/// The models Shodh offers, smallest first.
-pub const MODELS: [CuratedModel; 3] = [
-    CuratedModel {
+/// The models Shodh suggests, smallest first. Every licence allows commercial use.
+pub const MODELS: [ModelEntry<'static>; 3] = [
+    ModelEntry {
         id: "qwen3.5-4b",
         name: "Qwen3.5 4B",
         license: "Apache-2.0",
-        repo: "ggml-org/Qwen3.5-4B-GGUF",
-        revision: "8d43d974efc48399cb58957ad49c8b26bf5a109c",
-        file: "Qwen3.5-4B-Q4_K_M.gguf",
-        sha256: "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
-        size: 3_032_091_584,
-        memory_gb: 8,
+        source: ModelFile {
+            repo: "ggml-org/Qwen3.5-4B-GGUF",
+            revision: "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+            file: "Qwen3.5-4B-Q4_K_M.gguf",
+            sha256: "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+            size: 3_032_091_584,
+        },
         sampling: QWEN_SAMPLING,
     },
-    CuratedModel {
+    ModelEntry {
         id: "qwen3.5-9b",
         name: "Qwen3.5 9B",
         license: "Apache-2.0",
-        repo: "unsloth/Qwen3.5-9B-GGUF",
-        revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
-        file: "Qwen3.5-9B-Q4_K_M.gguf",
-        sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
-        size: 5_680_522_464,
-        memory_gb: 16,
+        source: ModelFile {
+            repo: "unsloth/Qwen3.5-9B-GGUF",
+            revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+            file: "Qwen3.5-9B-Q4_K_M.gguf",
+            sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+            size: 5_680_522_464,
+        },
         sampling: QWEN_SAMPLING,
     },
-    CuratedModel {
+    ModelEntry {
         id: "qwen3.6-35b-a3b",
         name: "Qwen3.6 35B",
         license: "Apache-2.0",
-        repo: "ggml-org/Qwen3.6-35B-A3B-GGUF",
-        revision: "52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a",
-        file: "Qwen3.6-35B-A3B-Q4_K_M.gguf",
-        sha256: "f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8",
-        size: 20_542_732_576,
-        memory_gb: 32,
+        source: ModelFile {
+            repo: "ggml-org/Qwen3.6-35B-A3B-GGUF",
+            revision: "52f9f9b8052fb9c8b69bba4a95eda0f319ac3d2a",
+            file: "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+            sha256: "f4ffe03c9139e6a905a5d346f77d9fabdd179367c3280dfd005d1e75ca5ed8c8",
+            size: 20_542_732_576,
+        },
         sampling: QWEN_SAMPLING,
     },
 ];
 
 /// The offered model called `id`.
-pub fn curated(id: &str) -> Option<&'static CuratedModel> {
+pub fn curated(id: &str) -> Option<&'static ModelEntry<'static>> {
     MODELS.iter().find(|m| m.id == id)
 }
 
-impl CuratedModel {
-    /// The model's file as a pinned download.
+impl ModelEntry<'_> {
+    /// Its file as a pinned download.
     pub fn artifact(&self) -> ModelArtifact {
-        ModelArtifact {
-            name: self.name.to_string(),
-            url: format!(
-                "https://huggingface.co/{}/resolve/{}/{}",
-                self.repo, self.revision, self.file
-            ),
-            sha256: self.sha256.to_string(),
-            size: self.size,
-            relative_path: format!("models/{}/{}", self.id, self.file),
-        }
+        self.source.artifact(self.name)
     }
+}
 
-    /// Whether a computer has the memory for it: its own, or a graphics card
-    /// that holds the whole model. A computer reports a little less than it is
-    /// sold with (firmware and graphics keep some), hence the eighth.
-    pub fn fits(&self, computer: &Computer) -> bool {
-        let sold = u64::from(self.memory_gb) * GIB;
-        computer.memory_bytes >= sold - sold / 8 || self.fits_on_card(computer)
-    }
+/// The memory a model of `size` bytes works in with `context` tokens: its weights,
+/// an eighth more for the engine's buffers, and 32 KiB a token. An estimate: what a
+/// token takes differs by model.
+fn working_memory(size: u64, context: u32) -> u64 {
+    size + size / 8 + u64::from(context) * 32 * 1024
+}
 
-    /// Whether a graphics card with its own memory holds the model and its
-    /// working memory.
-    fn fits_on_card(&self, computer: &Computer) -> bool {
-        computer
-            .graphics_memory_bytes
-            .is_some_and(|card| card >= self.size + self.size / 8 + GIB)
-    }
+/// The memory a computer needs for a model of `size` bytes with `context` tokens:
+/// what it works in, and 2.5 GiB for the system and Shodh.
+pub fn memory_needed(size: u64, context: u32) -> u64 {
+    working_memory(size, context) + 5 * GIB / 2
+}
+
+/// Whether `computer` can run a model of `size` bytes with `context` tokens: in its
+/// own memory, or on a graphics card that holds all of it.
+pub fn fits(size: u64, context: u32, computer: &Computer) -> bool {
+    computer.memory_bytes >= memory_needed(size, context) || fits_on_card(size, context, computer)
+}
+
+fn fits_on_card(size: u64, context: u32, computer: &Computer) -> bool {
+    computer
+        .graphics_memory_bytes
+        .is_some_and(|card| card >= working_memory(size, context))
 }
 
 /// What this computer has, for choosing a model.
@@ -237,10 +277,13 @@ pub struct Computer {
 /// answer at a comfortable speed: every word reads all of it, while the 35B one
 /// reads about a tenth of its weights (a mixture of experts). Without one, a
 /// 16 GB computer is offered the 4B model.
-pub fn recommended(computer: &Computer) -> Option<&'static CuratedModel> {
+pub fn recommended(computer: &Computer) -> Option<&'static ModelEntry<'static>> {
     MODELS.iter().rev().find(|model| {
-        model.fits(computer)
-            && (model.id != "qwen3.5-9b" || computer.unified_memory || model.fits_on_card(computer))
+        let size = model.source.size;
+        fits(size, CONTEXT_TOKENS, computer)
+            && (model.id != "qwen3.5-9b"
+                || computer.unified_memory
+                || fits_on_card(size, CONTEXT_TOKENS, computer))
     })
 }
 
@@ -279,10 +322,48 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_context_or_a_larger_model_needs_more_memory() {
+        let sixteen = computer(16, None, false);
+        assert!(fits(8 * GIB, CONTEXT_TOKENS, &sixteen));
+        assert!(!fits(12 * GIB, CONTEXT_TOKENS, &sixteen));
+        assert!(!fits(8 * GIB, 8 * CONTEXT_TOKENS, &sixteen));
+        // On a card the system's share does not count.
+        assert!(fits(
+            12 * GIB,
+            CONTEXT_TOKENS,
+            &computer(8, Some(15), false)
+        ));
+        for (model, gib) in MODELS.iter().zip([7, 10, 26]) {
+            let needed = memory_needed(model.source.size, CONTEXT_TOKENS);
+            assert_eq!(needed.div_ceil(GIB), gib, "{}", model.id);
+        }
+    }
+
+    #[test]
+    fn a_file_is_kept_by_its_repository_and_content() {
+        let file = MODELS[0].source;
+        let newer = ModelFile {
+            revision: "0000000000000000000000000000000000000000",
+            ..file
+        };
+        let other = ModelFile {
+            sha256: MODELS[1].source.sha256,
+            ..file
+        };
+        assert_eq!(
+            file.folder(),
+            "models/ggml-org--Qwen3.5-4B-GGUF/217002fa8008ef4f"
+        );
+        assert_eq!(newer.folder(), file.folder());
+        assert_ne!(other.folder(), file.folder());
+        assert_ne!(newer.artifact("m").url, file.artifact("m").url);
+    }
+
+    #[test]
     fn every_download_is_pinned() {
         let artifacts: Vec<ModelArtifact> = MODELS
             .iter()
-            .map(CuratedModel::artifact)
+            .map(ModelEntry::artifact)
             .chain(SERVER_ARCHIVES.iter().map(|(_, _, a)| a.artifact()))
             .collect();
         let mut paths = std::collections::BTreeSet::new();
@@ -305,11 +386,13 @@ mod tests {
             assert!(archive.file.contains(SERVER_BUILD), "{}", archive.file);
         }
         for model in &MODELS {
-            assert_eq!(model.revision.len(), 40, "{}", model.id);
+            assert_eq!(model.source.revision.len(), 40, "{}", model.id);
             assert_eq!(model.license, "Apache-2.0");
             assert!(crate::harness::model::is_valid_model_id(model.id));
         }
-        assert!(MODELS.windows(2).all(|m| m[0].size < m[1].size));
+        assert!(MODELS
+            .windows(2)
+            .all(|m| m[0].source.size < m[1].source.size));
         assert!(
             server_archive().is_some(),
             "this platform has a server build"

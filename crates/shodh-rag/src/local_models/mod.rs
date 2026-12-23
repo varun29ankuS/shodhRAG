@@ -7,7 +7,8 @@
 //! - [`catalog`]: the pinned server release and the offered models;
 //! - [`install`]: unpacking the server;
 //! - [`gguf`]: checking a model file of the person's own;
-//! - [`server`]: one running server;
+//! - [`process`]: a server program run as a child process that ends with Shodh;
+//! - [`server`]: `llama-server`, one running model;
 //! - this module: what is installed, downloads, and the one server at a time
 //!   ([`LocalModels`]).
 
@@ -17,6 +18,7 @@ pub mod gguf;
 pub mod install;
 #[cfg(test)]
 mod live_tests;
+pub mod process;
 pub mod server;
 #[cfg(test)]
 mod tests;
@@ -35,8 +37,9 @@ use crate::embeddings::model_store::{
     ArtifactState, ByteSource, InstallPhase, InstallProgress, ModelStore, ModelStoreError,
 };
 use crate::harness::model::{EnvValue, Secret};
-use catalog::{CuratedModel, Sampling, MODELS};
-use server::{GuardCommand, Launch, Processor, Server, StartError};
+use catalog::{ModelEntry, ModelFile, Sampling, MODELS};
+use process::GuardCommand;
+use server::{Launch, Processor, Server, StartError};
 
 /// The runtime's (omp) provider id of the built-in models.
 pub const OMP_PROVIDER: &str = "shodh-builtin";
@@ -417,9 +420,9 @@ impl LocalModels {
             .is_some_and(|archive| install::installed(&self.runtime_dir(), &archive).is_some())
     }
 
-    /// How much of `model` is on disk, from file sizes and stamps only.
-    pub fn on_disk(&self, model: &CuratedModel) -> OnDisk {
-        let store = ModelStore::with_artifacts(&self.root, vec![model.artifact()]);
+    /// How much of `file` is on disk, from file sizes and stamps only.
+    pub fn on_disk(&self, file: &ModelFile<'_>) -> OnDisk {
+        let store = ModelStore::with_artifacts(&self.root, vec![file.artifact(file.file)]);
         let artifact = store
             .status(false)
             .ok()
@@ -491,7 +494,7 @@ impl LocalModels {
     /// not (an own model's file may have been moved).
     pub fn installed_name(&self, id: &str) -> Option<String> {
         if let Some(model) = catalog::curated(id) {
-            return (self.on_disk(model) == OnDisk::Yes).then(|| model.name.to_string());
+            return (self.on_disk(&model.source) == OnDisk::Yes).then(|| model.name.to_string());
         }
         self.own_models()
             .into_iter()
@@ -507,7 +510,7 @@ impl LocalModels {
         }
         MODELS
             .iter()
-            .filter(|m| self.on_disk(m) == OnDisk::Yes)
+            .filter(|m| self.on_disk(&m.source) == OnDisk::Yes)
             .map(|m| (m.id.to_string(), m.name.to_string()))
             .chain(
                 self.own_models()
@@ -520,7 +523,7 @@ impl LocalModels {
 
     fn model(&self, id: &str) -> Result<Model, LocalModelError> {
         if let Some(model) = catalog::curated(id) {
-            if self.on_disk(model) != OnDisk::Yes {
+            if self.on_disk(&model.source) != OnDisk::Yes {
                 return Err(LocalModelError::NotInstalled);
             }
             return Ok(Model {
@@ -564,7 +567,7 @@ impl LocalModels {
     /// `None` or on disk. One at a time. An interrupted download continues.
     pub async fn download(
         &self,
-        model: Option<&CuratedModel>,
+        model: Option<&ModelEntry<'_>>,
         source: &dyn ByteSource,
         progress: &(dyn Fn(DownloadProgress) + Send + Sync),
     ) -> Result<(), LocalModelError> {
@@ -574,7 +577,7 @@ impl LocalModels {
 
     async fn download_with(
         &self,
-        model: Option<&CuratedModel>,
+        model: Option<&ModelEntry<'_>>,
         source: &dyn ByteSource,
         progress: &(dyn Fn(DownloadProgress) + Send + Sync),
         free_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync),
@@ -606,7 +609,7 @@ impl LocalModels {
 
     async fn fetch(
         &self,
-        model: Option<&CuratedModel>,
+        model: Option<&ModelEntry<'_>>,
         source: &dyn ByteSource,
         progress: &(dyn Fn(DownloadProgress) + Send + Sync),
         free_space: &(dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync),
@@ -618,7 +621,7 @@ impl LocalModels {
         if needs_engine {
             artifacts.push(archive.artifact());
         }
-        artifacts.extend(model.map(CuratedModel::artifact));
+        artifacts.extend(model.map(ModelEntry::artifact));
         let store = ModelStore::with_artifacts(&self.root, artifacts);
 
         let status = store.status(false)?;
@@ -688,8 +691,8 @@ impl LocalModels {
         }
         let _slot = self.slot.lock().await;
         self.end_if(|running| running.model == id).await?;
-        if catalog::curated(id).is_some() {
-            let dir = self.root.join("models").join(id);
+        if let Some(model) = catalog::curated(id) {
+            let dir = self.root.join(model.source.folder());
             match tokio::fs::remove_dir_all(&dir).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

@@ -14,8 +14,8 @@ use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord};
 use shodh_rag::embeddings::model_store::HttpByteSource;
 use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
-use shodh_rag::local_models::catalog::{self, CuratedModel};
-use shodh_rag::local_models::server::GuardCommand;
+use shodh_rag::local_models::catalog::{self, ModelEntry};
+use shodh_rag::local_models::process::GuardCommand;
 use shodh_rag::local_models::{
     self, computer, DownloadProgress, LocalModelError, LocalModels, OnDisk, RunState,
 };
@@ -83,7 +83,8 @@ pub struct OfferedModel {
     /// The page of the exact revision that is downloaded.
     pub page: String,
     pub size_bytes: u64,
-    pub memory_gb: u32,
+    /// What a computer needs to run it, in GiB, rounded up.
+    pub memory_gb: u64,
     /// This computer has the memory for it.
     pub fits: bool,
     pub on_disk: OnDisk,
@@ -128,21 +129,19 @@ pub struct BuiltInStatus {
 }
 
 fn offered(
-    model: &CuratedModel,
+    model: &ModelEntry<'static>,
     computer: Option<&catalog::Computer>,
     on_disk: OnDisk,
 ) -> OfferedModel {
+    let size = model.source.size;
     OfferedModel {
         id: model.id,
         name: model.name,
         license: model.license,
-        page: format!(
-            "https://huggingface.co/{}/tree/{}",
-            model.repo, model.revision
-        ),
-        size_bytes: model.size,
-        memory_gb: model.memory_gb,
-        fits: computer.is_none_or(|c| model.fits(c)),
+        page: model.source.page(),
+        size_bytes: size,
+        memory_gb: catalog::memory_needed(size, catalog::CONTEXT_TOKENS).div_ceil(GIB),
+        fits: computer.is_none_or(|c| catalog::fits(size, catalog::CONTEXT_TOKENS, c)),
         on_disk,
     }
 }
@@ -162,7 +161,7 @@ fn read_status(
             .map(|m| m.id),
         models: catalog::MODELS
             .iter()
-            .map(|m| offered(m, computer.as_ref(), models.on_disk(m)))
+            .map(|m| offered(m, computer.as_ref(), models.on_disk(&m.source)))
             .collect(),
         own: models
             .own_models()
@@ -208,10 +207,10 @@ pub async fn builtin_model_status(
 async fn fetch(
     app: &AppHandle,
     state: &BuiltInModelState,
-    model: Option<&'static CuratedModel>,
+    model: Option<&'static ModelEntry<'static>>,
 ) -> Result<(), LocalModelError> {
     let models = &state.models;
-    let present = model.is_none_or(|m| models.on_disk(m) == OnDisk::Yes);
+    let present = model.is_none_or(|m| models.on_disk(&m.source) == OnDisk::Yes);
     if present && models.engine_installed() {
         return Ok(());
     }
@@ -254,8 +253,9 @@ async fn fetch(
                 "engine": catalog::SERVER_BUILD,
                 "model": model.map(|m| json!({
                     "id": m.id,
-                    "revision": m.revision,
-                    "sha256": m.sha256,
+                    "repo": m.source.repo,
+                    "revision": m.source.revision,
+                    "sha256": m.source.sha256,
                 })),
                 "error": result.as_ref().err().map(ToString::to_string),
             }),
@@ -351,8 +351,8 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
                 model: Some(id),
                 progress: Some(DownloadProgress {
                     step: local_models::DownloadStep::Downloading,
-                    bytes: model.size / 5 * 2,
-                    total: model.size,
+                    bytes: model.source.size / 5 * 2,
+                    total: model.source.size,
                 }),
             });
         }
@@ -368,7 +368,9 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
             run = RunState::Failed {
                 model: id,
                 reason: LocalModelError::DiskSpace {
-                    needed: local_models::gigabytes(model.size + local_models::SPARE_DISK_BYTES),
+                    needed: local_models::gigabytes(
+                        model.source.size + local_models::SPARE_DISK_BYTES,
+                    ),
                     free: local_models::gigabytes(3 * GIB),
                 }
                 .to_string(),

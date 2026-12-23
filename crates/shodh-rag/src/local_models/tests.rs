@@ -34,12 +34,15 @@ fn models_with_engine(dir: &Path) -> Arc<LocalModels> {
 }
 
 /// An offered model whose file is [`BODY`].
-fn small_model() -> CuratedModel {
+fn small_model() -> ModelEntry<'static> {
     static SHA: OnceLock<String> = OnceLock::new();
-    CuratedModel {
-        file: "small.gguf",
-        sha256: SHA.get_or_init(|| hex::encode(Sha256::digest(BODY))),
-        size: BODY.len() as u64,
+    ModelEntry {
+        source: ModelFile {
+            file: "small.gguf",
+            sha256: SHA.get_or_init(|| hex::encode(Sha256::digest(BODY))),
+            size: BODY.len() as u64,
+            ..MODELS[0].source
+        },
         ..MODELS[0]
     }
 }
@@ -131,7 +134,7 @@ async fn a_model_with_a_wrong_checksum_is_refused() {
         .await
         .unwrap_err();
     assert!(matches!(error, LocalModelError::Download(_)), "{error}");
-    assert_eq!(models.on_disk(&model), OnDisk::No);
+    assert_eq!(models.on_disk(&model.source), OnDisk::No);
 }
 
 #[tokio::test]
@@ -148,7 +151,7 @@ async fn an_interrupted_download_continues_where_it_stopped() {
         .await
         .unwrap_err();
     assert!(matches!(error, LocalModelError::Download(_)), "{error}");
-    assert_eq!(models.on_disk(&model), OnDisk::Part { bytes: 20 });
+    assert_eq!(models.on_disk(&model.source), OnDisk::Part { bytes: 20 });
 
     // Shodh was closed in between: another instance finds the part.
     let models = self::models(dir.path());
@@ -159,7 +162,7 @@ async fn an_interrupted_download_continues_where_it_stopped() {
         .await
         .unwrap();
     assert_eq!(whole.asked(), [(model.artifact().url, 20)]);
-    assert_eq!(models.on_disk(&model), OnDisk::Yes);
+    assert_eq!(models.on_disk(&model.source), OnDisk::Yes);
     let last = lock(&last).unwrap();
     assert_eq!(
         (last.bytes, last.total),
@@ -205,7 +208,7 @@ async fn a_stopped_download_ends_at_once_and_keeps_its_part() {
         .download_with(Some(&model), &whole, &quiet, &plenty)
         .await
         .unwrap();
-    assert_eq!(models.on_disk(&model), OnDisk::Yes);
+    assert_eq!(models.on_disk(&model.source), OnDisk::Yes);
     assert!(whole.asked()[0].1 > 0, "it continued: {:?}", whole.asked());
 }
 
@@ -276,9 +279,12 @@ async fn one_download_at_a_time() {
 async fn a_deleted_model_frees_its_space() {
     let dir = tempfile::tempdir().unwrap();
     let models = models_with_engine(dir.path());
-    let folder = dir.path().join("local-models/models").join(MODELS[0].id);
+    let folder = dir
+        .path()
+        .join("local-models")
+        .join(MODELS[0].source.folder());
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(MODELS[0].file), b"x").unwrap();
+    std::fs::write(folder.join(MODELS[0].source.file), b"x").unwrap();
     models.remove(MODELS[0].id).await.unwrap();
     assert!(!folder.exists());
     // Twice is fine: it is gone.

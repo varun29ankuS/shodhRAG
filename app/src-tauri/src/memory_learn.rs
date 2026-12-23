@@ -476,7 +476,7 @@ where
     // With a model set, the only refusal left is Local-only mode against a cloud model.
     let choice = choose_model(mode, None, local_only).map_err(|_| TableModelError::LocalOnly)?;
     let reasoning = match &choice {
-        ModelChoice::External {
+        ModelChoice {
             provider: ApiProvider::OpenRouter,
             model,
             ..
@@ -1544,7 +1544,7 @@ mod tests {
             manager: Arc::new(AsyncRwLock::new(None)),
             config: Arc::new(std::sync::Mutex::new(LLMConfig::default())),
             api_keys: Arc::new(std::sync::Mutex::new(ApiKeys::default())),
-            choice: ModelChoice::External {
+            choice: ModelChoice {
                 provider: ApiProvider::OpenRouter,
                 model: "m".to_string(),
                 local: false,

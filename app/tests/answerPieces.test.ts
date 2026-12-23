@@ -109,10 +109,10 @@ test('the pieces are the text, and the same however it arrived', () => {
   for (const [name, text] of Object.entries(RECORDED)) check(name, text, 17);
 });
 
-test('only the last two pieces change as text is added', () => {
+test('only the last piece changes as text is added, and the one before until its first line is there', () => {
   for (const [name, text] of [...Object.entries(CONSTRUCTS), ...mixed().slice(0, 10).map((t, i) => [`mixed ${i}`, t])]) {
     arrive(text, 1, (now, before) => {
-      const done = before.pieces.slice(0, -2);
+      const done = before.pieces.slice(0, before.pieces.at(-1)!.includes('\n') ? -1 : -2);
       assert.deepEqual(now.pieces.slice(0, done.length), done, name);
     });
   }

@@ -129,6 +129,7 @@ test('an answer drawn as it arrives shows what it shows drawn whole', async t =>
     const has = selector => drawn.element.querySelectorAll(selector).length;
     return {
       found: found.slice(0, 2),
+      pills: has('[data-cite="1"]'),
       pressed: has('[data-cite="1"][aria-pressed="true"]'),
       marks: has('button[aria-label*="Go deeper:"]'),
       symbols: has('button[aria-label="Symbol n"]'),
@@ -136,7 +137,8 @@ test('an answer drawn as it arrives shows what it shows drawn whole', async t =>
     };
   }, [ANSWER, CLAIM]);
   assert.deepEqual(result.found, []);
-  assert.ok(result.pressed >= 4, 'every pill of the open source is pressed');
+  assert.ok(result.pills > 0);
+  assert.equal(result.pressed, result.pills, 'every pill of the open source is pressed');
   assert.equal(result.marks, 2);
   assert.ok(result.symbols >= 3, 'symbols named at the end explain the math before them');
   assert.ok(result.math >= 3);

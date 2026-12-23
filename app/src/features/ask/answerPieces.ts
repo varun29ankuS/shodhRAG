@@ -6,9 +6,10 @@
  * So do indented code and the blocks around it, and a list that ends in code and the next.
  *
  * The blocks come from the parser that draws them, so a piece reads the same alone as in
- * its place. A block closes at the first line of the next one and never opens again; only
- * the last two can still change ("1. a", then "2", is a list and a paragraph until the
- * "." arrives), so only those are read again as text is added.
+ * its place. A block closes at the first line of the next one and never opens again, so
+ * only the last piece is read again as text is added, and the one before it while that
+ * first line is still being written ("1. a", then "2", is a list and a paragraph until the
+ * "." arrives).
  *
  * Definitions (`[name]: address`, `[^1]: note`) are used from any block: an answer with
  * one stays whole.
@@ -59,6 +60,8 @@ function mayEndOpen(node: MarkdownNode): boolean {
 /** A block of code with fences; one only indented is still open at the next line, too. */
 const FENCE = /^ {0,3}(?:```|~~~)/;
 
+const BLANK_LINE_INSIDE = /\n[ \t\r]*\n[ \t\r\n]*[^ \t\r\n]/;
+
 /** Whether `text` has something and then an empty line at its end. */
 function endsInBlankLine(text: string): boolean {
   const written = text.trimEnd().length;
@@ -76,11 +79,14 @@ function blocksOf(text: string, before: readonly Block[]): Block[] {
     at += before[same].text.length;
   }
   // The block after a kept one is unchanged too: it is what closed it.
-  const kept = Math.max(0, Math.min(same - 1, before.length - 2));
+  const settled = before.length > 0 && before[before.length - 1].text.includes('\n') ? 1 : 2;
+  const kept = Math.max(0, Math.min(same - 1, before.length - settled));
   const from = kept < starts.length ? starts[kept] : 0;
   const rest = text.slice(from);
 
   const blocks = before.slice(0, kept);
+  // One block that defines nothing: there is nothing to find.
+  if (!BLANK_LINE_INSIDE.test(rest) && !rest.includes(']:')) return [...blocks, { text: rest, defines: false }];
   let begin = 0;
   let defining = false;
   let openInside = false;

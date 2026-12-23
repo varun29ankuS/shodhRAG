@@ -16,6 +16,7 @@ import { backend } from './backend.mjs';
 const WAIT = 700;
 /** Over the wait by this much, a click is a separate one. */
 const LATER = WAIT + 150;
+const FIELD = '#ask-composer-input';
 const YES = { ordinary: 'Approve', email: 'Send' };
 const NO = { ordinary: 'Deny', email: 'Don’t send' };
 
@@ -71,7 +72,8 @@ async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
   });
   await page.addInitScript(backend);
   await page.goto(url);
-  const composer = page.locator('#ask-composer');
+  await page.getByText('Test chat', { exact: true }).first().waitFor();
+  const composer = page.locator(FIELD);
   await composer.fill('Go on');
   await page.evaluate(list => { window.shodh.prompts = list; }, prompts);
   await composer.press('Enter');
@@ -207,7 +209,8 @@ test('two changes: Enter answers one, in the prompt and in the message field', a
   const prompts = [write('one'), write('two'), write('three')];
   const at = await waitingAt(t, prompts);
   // The field had the focus when the prompt came, and keeps it.
-  assert.equal(await at.page.evaluate(() => document.activeElement?.id), 'ask-composer');
+  const inField = () => at.page.locator(FIELD).evaluate(field => field === document.activeElement);
+  assert.ok(await inField());
   const hold = async () => {
     for (let ms = 0; ms < 2 * WAIT; ms += 50) {
       await at.page.keyboard.down('Enter');
@@ -217,7 +220,7 @@ test('two changes: Enter answers one, in the prompt and in the message field', a
   };
   await hold();
   assert.deepEqual(await at.answers(), [['one', true]]);
-  assert.equal(await at.page.evaluate(() => document.activeElement?.id), 'ask-composer');
+  assert.ok(await inField());
   // From the prompt's own button, the next one's yes gets the focus.
   await at.yes(prompts[1]).focus();
   await hold();

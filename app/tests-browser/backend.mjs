@@ -29,7 +29,7 @@ export function backend() {
   };
   window.shodh = shodh;
 
-  const conversation = { id: 'chat-1', title: 'Chat', messages: [], createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', pinned: false, agentMode: 'ask' };
+  const conversation = { id: 'chat-1', title: 'Test chat', messages: [], createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', pinned: false, agentMode: 'ask' };
   const commands = {
     initialize_rag: () => null,
     ui_state_get: () => null,

@@ -23,7 +23,7 @@ use super::{
 };
 use crate::harness::events::RiskTier;
 use crate::processing::parser::ParsedDocument;
-use crate::rag_engine::{normalize_source_path, on_disk_spelling};
+use crate::rag_engine::{normalize_source_path, on_disk_spelling, redact_document_text};
 use crate::types::{DocumentFormat, DocumentSection};
 use crate::RAGEngine;
 
@@ -521,6 +521,49 @@ fn range_segments(slice: &str, pages: &[(usize, String)]) -> Vec<Segment> {
 /// words, and the character to continue from.
 type Part = (Vec<Segment>, String, Option<String>, Option<usize>);
 
+/// The units of `page`, redacted before any cut: a secret cut in two is no
+/// longer recognised, and its pieces would be read. One that lies across
+/// layout blocks is found only in the page as a whole, so that page is then
+/// read as paragraphs.
+fn redacted_units(parsed: &ParsedDocument, page: usize, text: &str, sep: &str) -> Vec<Unit> {
+    let whole = redact_document_text(text);
+    if let Some(mut units) = block_units(parsed, page, text) {
+        for unit in &mut units {
+            unit.text = redact_document_text(&unit.text);
+        }
+        let joined: Vec<&str> = units.iter().map(|u| u.text.as_str()).collect();
+        if joined.join(sep) == whole {
+            return units;
+        }
+    }
+    paragraph_units(&whole)
+}
+
+/// `start`..`end` of the document's text, redacted before the cut (see
+/// [`redacted_units`]), so characters are counted in the redacted text: its
+/// passages, the character it ends at, and how many there are.
+fn range_part(
+    parsed: &ParsedDocument,
+    pages: &[(usize, String)],
+    start: usize,
+    end: usize,
+) -> (Vec<Segment>, usize, usize) {
+    let text = redact_document_text(&parsed.content);
+    let (slice, total) = slice_chars(&text, start, end);
+    let shown_end = start + slice.chars().count();
+    let segments = if text == parsed.content {
+        range_segments(&slice, pages)
+    } else {
+        // Passages are looked up in the page texts, so those must match.
+        let pages: Vec<(usize, String)> = pages
+            .iter()
+            .map(|(page, text)| (*page, redact_document_text(text)))
+            .collect();
+        range_segments(&slice, &pages)
+    };
+    (segments, shown_end, total)
+}
+
 /// Page `page` from its `start`th character on, up to [`MAX_RANGE_CHARS`].
 fn page_part(
     parsed: &ParsedDocument,
@@ -529,8 +572,7 @@ fn page_part(
     start: usize,
 ) -> Result<Part, ReadError> {
     const SEP: &str = "\n\n";
-    let text = page_text(pages, page)?;
-    let units = block_units(parsed, page, &text).unwrap_or_else(|| paragraph_units(&text));
+    let units = redacted_units(parsed, page, &page_text(pages, page)?, SEP);
     let total = units_chars(&units, SEP);
     let units = skip_units(units, start, SEP);
     let left = units_chars(&units, SEP);
@@ -577,8 +619,7 @@ fn render(
         Selection::Page(page) => page_part(parsed, pages, page, 0)?,
         Selection::PageFrom { page, start } => page_part(parsed, pages, page, start)?,
         Selection::Range { start, end } => {
-            let (slice, total) = slice_chars(&parsed.content, start, end);
-            let shown_end = start + slice.chars().count();
+            let (segments, shown_end, total) = range_part(parsed, pages, start, end);
             let hint = (shown_end < total).then(|| {
                 format!(
                     "[{} more characters; continue with range start={shown_end}]",
@@ -586,15 +627,14 @@ fn render(
                 )
             });
             (
-                range_segments(&slice, pages),
+                segments,
                 format!("characters {start}–{shown_end} of {total}"),
                 hint,
                 (shown_end < total).then_some(shown_end),
             )
         }
         Selection::Beginning => {
-            let (slice, total) = slice_chars(&parsed.content, 0, MAX_RANGE_CHARS);
-            let shown = slice.chars().count();
+            let (segments, shown, total) = range_part(parsed, pages, 0, MAX_RANGE_CHARS);
             let hint = (shown < total).then(|| {
                 format!(
                     "[{} more characters; continue with range start={shown}]",
@@ -602,7 +642,7 @@ fn render(
                 )
             });
             (
-                range_segments(&slice, pages),
+                segments,
                 format!("characters 0–{shown} of {total}"),
                 hint,
                 (shown < total).then_some(shown),
@@ -621,7 +661,7 @@ fn render(
     if segments.is_empty() {
         return Err(ReadError::NoText {
             location,
-            title: parsed.title.clone(),
+            title: redact_document_text(&parsed.title),
         });
     }
     Ok(Read {
@@ -853,23 +893,26 @@ impl OpenDocumentTool {
         let wants_page = selection.wants_page();
         // The indexer's parser: a scan is read with the OCR it was indexed with.
         let parser = self.rag.read().await.parser();
-        let (parsed, pages, display) = tokio::task::spawn_blocking(move || {
+        let (read, display) = tokio::task::spawn_blocking(move || {
             let file = Path::new(&path);
             let parsed = parser.parse_file(file)?;
             let mut pages = parsed_pages(&parsed);
             if wants_page && pages.is_empty() && parsed.format == DocumentFormat::PDF {
                 pages = pdf_pages_from_file(file).unwrap_or_default();
             }
-            Ok::<_, anyhow::Error>((parsed, pages, on_disk_spelling(file)))
+            let read = render(&parsed, &pages, selection);
+            Ok::<_, anyhow::Error>((read, on_disk_spelling(file)))
         })
         .await
         .map_err(|e| ToolError::Failed(format!("Reading the document was interrupted: {e}")))?
         .map_err(|_| ReadError::Unreadable {
             file: file_name(&source),
         })?;
-        let mut read = render(&parsed, &pages, selection)?;
+        let mut read = read?;
         // The file is read again from disk: what the model reads is redacted as
         // its indexed chunks are (keys, tokens and passwords never reach it).
+        // `render` redacted the text before cutting it; this adds the title and
+        // the headings.
         redact_read(&mut read);
         // Claims citing any passage of this file (a search hit too) are
         // also checked against what the model read here.
@@ -883,7 +926,7 @@ impl OpenDocumentTool {
 /// `read` with its title, headings and text redacted by the documents' redactor
 /// ([`crate::rag_engine::redact_document_text`]).
 fn redact_read(read: &mut Read) {
-    use crate::rag_engine::redact_document_text as redact;
+    use redact_document_text as redact;
     read.title = redact(&read.title);
     for segment in &mut read.segments {
         segment.text = redact(&segment.text);
@@ -1153,6 +1196,76 @@ mod tests {
             out.text_for_model
         );
         assert!(out.text_for_model.contains(crate::recall::redact::REDACTED));
+    }
+
+    /// A key that a read ends in, or that a read is asked to start in, is
+    /// hidden whole: in halves it would no longer look like a key.
+    #[test]
+    fn a_secret_at_a_cut_is_never_read_in_pieces() {
+        let key = anthropic_key();
+        // The first read ends ten characters into the key.
+        let mut text = "word ".repeat(MAX_RANGE_CHARS / 5);
+        text.truncate(MAX_RANGE_CHARS - 10);
+        text.push_str(&format!("{key} and the rest of the page."));
+        let parsed = doc(&text, &[(1, text.as_str())]);
+        let pages = parsed_pages(&parsed);
+        let range = |start| Selection::Range {
+            start,
+            end: usize::MAX,
+        };
+        let page = |start| Selection::PageFrom { page: 1, start };
+        let from = |selection: &dyn Fn(usize) -> Selection, start: usize| {
+            let mut read = render(&parsed, &pages, selection(start)).unwrap();
+            redact_read(&mut read);
+            let text: String = read.segments.iter().map(|s| s.text.as_str()).collect();
+            (text, read.next_start)
+        };
+        let letters: Vec<char> = key.chars().collect();
+        let pieces: Vec<String> = letters.windows(8).map(|w| w.iter().collect()).collect();
+        let selections: [&dyn Fn(usize) -> Selection; 2] = [&range, &page];
+        for selection in selections {
+            let (first, next) = from(selection, 0);
+            let (rest, end) = from(selection, next.unwrap());
+            assert_eq!(end, None);
+            let all = format!("{first}{rest}");
+            assert!(all.contains(crate::recall::redact::REDACTED), "{rest}");
+            assert!(all.ends_with("the rest of the page."), "{rest}");
+            for start in MAX_RANGE_CHARS - 12..MAX_RANGE_CHARS + 10 {
+                let (inside, _) = from(selection, start);
+                for piece in &pieces {
+                    assert!(!all.contains(piece.as_str()), "{piece} in {all}");
+                    assert!(!inside.contains(piece.as_str()), "{piece} from {start}");
+                }
+            }
+        }
+    }
+
+    /// A private key whose lines the layout parser read as separate blocks is
+    /// found in the page as a whole.
+    #[test]
+    fn a_secret_across_layout_blocks_is_redacted() {
+        use crate::processing::document_model::{Block, BlockKind, PageInfo, StructuredDocument};
+        let begin = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
+        let end = ["-----END", "PRIVATE", "KEY-----"].join(" ");
+        let blocks = ["Before.", &begin, "short line", &end, "After."]
+            .map(|text| Block::new(BlockKind::Paragraph, text).on_page(1, None));
+        let mut parsed = doc("", &[]);
+        parsed.document = Some(StructuredDocument {
+            pages: vec![PageInfo {
+                number: 1,
+                width: 612.0,
+                height: 792.0,
+            }],
+            blocks: blocks.to_vec(),
+        });
+        let read = render(&parsed, &parsed_pages(&parsed), Selection::Page(1)).unwrap();
+        let text: String = read.segments.iter().map(|s| s.text.as_str()).collect();
+        assert!(!text.contains("short line"), "{text}");
+        assert!(
+            text.contains("Before.") && text.contains("After."),
+            "{text}"
+        );
+        assert!(text.contains(crate::recall::redact::REDACTED), "{text}");
     }
 
     #[test]

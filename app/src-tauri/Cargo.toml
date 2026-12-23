@@ -132,13 +132,15 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# A creation file opened without following a final link, and its real path read
-# from the open descriptor (creations/handle.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 # Whether the desktop shows tray icons at all (background/tray_host.rs): asked
 # over D-Bus, with the client the single-instance plugin already builds.
 zbus = "5"
+# A folder's identity that is not reused after it is deleted (creations/handle.rs).
+libc = "0.2"
 
+# A creation file opened without following a final link, and its real path read
+# from the open descriptor (creations/handle.rs).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 

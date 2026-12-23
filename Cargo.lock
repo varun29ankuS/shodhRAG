@@ -10264,6 +10264,7 @@ dependencies = [
  "hex",
  "image",
  "keyring",
+ "libc",
  "notify",
  "pulldown-cmark",
  "qrcode",

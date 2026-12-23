@@ -189,10 +189,10 @@ pub fn open_inside(root: &Path, path: &Path) -> io::Result<(File, u64)> {
     Ok((file, meta.len()))
 }
 
-/// The identity of the folder at `path` on its disk (device and inode, or
-/// volume and file index): a folder made later under the same name has
-/// another. The folder itself is not followed if it is a link.
-#[cfg(unix)]
+/// The identity of the folder at `path` on its disk (device and inode, volume
+/// and file index, or on Linux [`file_handle`]): a folder made later under the
+/// same name has another. The folder itself is not followed if it is a link.
+#[cfg(all(unix, not(target_os = "linux")))]
 pub fn identity(path: &Path) -> io::Result<String> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::symlink_metadata(path)?;
@@ -200,6 +200,75 @@ pub fn identity(path: &Path) -> io::Result<String> {
         return Err(refused("it is not a folder"));
     }
     Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+/// Linux gives a deleted folder's inode number to the next one made, so device
+/// and inode do not tell the two apart. Where the file system has no handles,
+/// the time the folder was made is added; with neither, it has no identity.
+#[cfg(target_os = "linux")]
+pub fn identity(path: &Path) -> io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Err(refused("it is not a folder"));
+    }
+    if let Some(handle) = file_handle(path)? {
+        return Ok(handle);
+    }
+    let made = meta
+        .created()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(format!("{}:{}:{}", meta.dev(), meta.ino(), made.as_nanos()))
+}
+
+/// The kernel's handle of the file at `path` (a link is not followed): its
+/// inode with the generation number that changes when the inode is reused. It
+/// stays the same across restarts, which a device number may not. `None` where
+/// the file system has no handles.
+#[cfg(target_os = "linux")]
+fn file_handle(path: &Path) -> io::Result<Option<String>> {
+    use std::os::unix::ffi::OsStrExt;
+    const ROOM: usize = libc::MAX_HANDLE_SZ as usize;
+    /// `struct file_handle` with room for the longest handle.
+    #[repr(C)]
+    struct Handle {
+        bytes: libc::c_uint,
+        kind: libc::c_int,
+        data: [u8; ROOM],
+    }
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut handle = Handle {
+        bytes: ROOM as libc::c_uint,
+        kind: 0,
+        data: [0; ROOM],
+    };
+    let mut mount: libc::c_int = 0;
+    // SAFETY: `name` is a C string; `handle` is laid out as the kernel's
+    // struct and `bytes` says how much room follows it; `mount` is a valid out
+    // pointer. All three outlive the call.
+    let done = unsafe {
+        libc::name_to_handle_at(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            std::ptr::from_mut(&mut handle).cast(),
+            &mut mount,
+            0,
+        )
+    };
+    if done != 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EPERM) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    let used = (handle.bytes as usize).min(ROOM);
+    Ok(Some(format!(
+        "handle:{}:{}",
+        handle.kind,
+        hex::encode(&handle.data[..used])
+    )))
 }
 
 #[cfg(windows)]

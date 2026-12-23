@@ -144,6 +144,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - **Built-in tools:** library search and documents, web search and pages, paper search, tasks and calendar, memory, workspaces, conversations, settings and exports.
 - **Web lookups after private content:** once a conversation has read your documents, memories or other private content, a web search, paper search or page fetch that could carry that content out asks first. You can allow web search, or one site, for the rest of that conversation.
 - **More tools:** add MCP servers and skills in **Settings → Tools & connections**.
+- **Library sharing:** other AI apps on this computer (Claude Code, Claude Desktop, Cursor, Codex and other MCP clients) can search your library and get passages with document and page. Off until you turn it on in **Settings → Tools & connections**, where you pick the workspaces they may read and copy what connects each app. Read-only, over a channel only your account can open, and every request is in **Activity**. See the [design](superpowers/specs/2026-12-23-library-mcp-design.md).
 - **Code mode:** the **Research | Code** switch in Ask lets a conversation read, change and run commands in a workspace's code folder.
   - File tools are confined to that folder: Shodh checks the path the tool will actually open and refuses ambiguous ones. Files that can run programs (`.git`, editor tasks, hooks, CI workflows, `package.json` and similar) are never changed without asking, and `.git` cannot be edited. Shell commands cannot be confined by path, so each one needs approval unless you allow it exactly.
   - Each workspace has a mode: **Ask** (asks before every change), **Accept edits**, **Plan** or **Auto**.
@@ -175,7 +176,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 ## Privacy controls and app
 
-- **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models and the update check: the assistant may only use a local model.
+- **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models, library sharing with other apps and the update check: the assistant may only use a local model.
 - **Web access:** the assistant's web access can be turned off on its own.
 - **API keys** are kept in the OS credential store. A removed key is never sent again: answers running on it stop and say so.
 - **Crash-safe data:** conversations, settings, the calendar and app state are written through a temporary file, keeping the previous version as a backup. A damaged file falls back to its backup and is set aside, never overwritten.
@@ -198,6 +199,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 | Slack (when connected) | Over Slack's Socket Mode from this computer. The questions people ask the bot, and the channels you choose to index, come from Slack; answers, with citations from the one workspace you selected, go back to Slack, with paths, user names and ids removed. |
 | Telegram (when connected) | Over the Telegram Bot API, polled from this computer. Your messages to the bot, and those of people and groups you allow, come from Telegram; answers go back to the same chat. |
 | GitHub (when connected) | Calls to GitHub's API with the Shodh GitHub App's user token, for the repositories you allowed and only what you let it do there (read or change code, pull requests, issues). |
+| Library sharing (when on) | Other AI apps on this computer receive passages, page text and document titles from the workspaces you picked, never file paths. Shodh sends nothing over the network for this, but the other app may send what it reads to its own cloud model. Off in Local-only mode. |
 | API keys | Stored in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux). They are never kept in the app's web storage or shown back in the UI. A key set through an environment variable applies to that session only. Subscription sign-ins are held by the agent runtime's own account store, in Shodh's app data folder. |
 | Audit log | Kept in `shodh.db` on this computer. |
 | Graphics card search (Windows) | Windows GPU search uses Microsoft's DirectML (`DirectML.dll`, installed with Shodh). Its licence says it "may collect information about you and your use of the software, and send that to Microsoft", and that you can opt out of many of these scenarios but not all. Turn off "Use the graphics card for search" (System status panel) and Shodh does not use DirectML: search runs on the CPU and stays fully local. The DLL is still loaded with the app, as it has been since ONNX Runtime was added; it is not called. On macOS, graphics card search uses Apple's Core ML, part of macOS. |
@@ -213,7 +215,7 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 - **Provider keys in Code mode:** Shodh does not pass API keys or tokens to commands. On Windows a command runs as you, so it could still reach a key through your account (for example the credential store); on macOS the sandbox closes the keychain and Shodh's data.
 - **Chunking:** Word, PowerPoint, HTML and plain text are chunked with sliding windows, not by their structure.
 - **Answer quality:** no answer-quality baseline is published; only retrieval is measured in CI (below).
-- **No local bot servers or Google Drive sync:** the old WhatsApp, Telegram and Discord bot backends and the Google Drive connector have been removed; they ran unauthenticated local HTTP servers. Today's Slack and Telegram connectors open no port: each connects out from this computer.
+- **No local bot servers or Google Drive sync:** the old WhatsApp, Telegram and Discord bot backends and the Google Drive connector have been removed; they ran unauthenticated local HTTP servers. Today's Slack and Telegram connectors open no port: each connects out from this computer. Library sharing opens none either: it uses a named pipe (Windows) or a Unix socket (macOS) that only your account can open.
 
 ## Retrieval quality
 
@@ -347,6 +349,7 @@ shodhRAG/
 │   │       ├── embeddings/     # E5 via ONNX Runtime, pinned model downloads
 │   │       ├── reranking/      # Cross-encoder reranker
 │   │       ├── harness/        # omp sidecar, host tools, citation check, provider errors, web, MCP, Code mode
+│   │       ├── library_mcp/    # The library shared with other AI apps: MCP bridge and local channel
 │   │       ├── folder_sync.rs  # Folder manifests and sync
 │   │       ├── research/       # Paper graph, paper results
 │   │       ├── workspaces/     # Workspaces and templates

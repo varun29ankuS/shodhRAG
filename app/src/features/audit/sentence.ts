@@ -266,6 +266,14 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
       return sentence('settings', 'Notifications changed', changesSegments(p.old, p.new));
     case 'tables_preferences_change':
       return sentence('settings', 'Table settings changed', changesSegments(p.old, p.new));
+    case 'library_sharing_change': {
+      const names = (Array.isArray(p.workspaces) ? p.workspaces : []).filter((name): name is string => typeof name === 'string');
+      return sentence('connector', 'Settings changed', join([
+        // Picking a workspace leaves the switch as it was: only what is shared changed.
+        p.old === p.new ? [text('Library sharing')] : change('Library sharing', onOff(p.old), onOff(p.new)),
+        p.new === true ? [text(names.length ? 'Shared: ' : ''), strong(names.length ? clip(names.join(', ')) : 'No workspace shared')] : [],
+      ]));
+    }
     case 'code_mode_change':
       return sentence('code', 'Settings changed', change('Code mode', onOff(p.old), onOff(p.new)));
     case 'default_mode_change': {
@@ -641,6 +649,32 @@ function phoneLink(p: Record<string, unknown>): EventSentence {
   return sentence('phone', `From ${device}`, join(details));
 }
 
+/** What another app did with the shared library (`library_mcp::library::TOOLS`), in words. */
+const LIBRARY_TOOLS: Record<string, string> = {
+  connect: 'Connected',
+  search_library: 'Searched the library',
+  read_document: 'Read a document',
+  list_documents: 'Listed documents',
+};
+
+/** Another AI app on this computer asked for the shared library. Its name is its own claim. */
+function libraryRequest(p: Record<string, unknown>): EventSentence {
+  const client = str(p.client) ?? 'Unknown app';
+  const tool = str(p.tool);
+  const known = tool !== null && Object.prototype.hasOwnProperty.call(LIBRARY_TOOLS, tool);
+  const outcome = str(p.outcome);
+  const reason = str(p.reason);
+  const documents = num(p.documents);
+  const details: Segment[][] = [[strong(known ? LIBRARY_TOOLS[tool] : 'Asked for something Shodh does not share')]];
+  if (outcome === 'done' && tool === 'search_library' && documents !== null) {
+    details.push([text(documents === 0 ? 'Nothing found' : `Passages from ${plural(documents, 'document', 'documents')}`)]);
+  }
+  if (outcome === 'refused') details.push([text(reason ? `Refused: ${clip(reason)}` : 'Refused')]);
+  if (outcome === 'failed') details.push([text('Did not work')]);
+  if (outcome === 'stopped') details.push([text('Stopped before an answer')]);
+  return sentence('connector', `Another app (${client})`, join(details));
+}
+
 function modelChange(p: Record<string, unknown>): EventSentence {
   const from = modelLabel(p.from_model, p.from);
   const to = modelLabel(p.to_model, p.to) ?? 'a new model';
@@ -849,6 +883,8 @@ export function describeEvent(row: DescribedEvent): EventSentence {
     }
     case 'phone_link':
       return phoneLink(p);
+    case 'library_request':
+      return libraryRequest(p);
     case 'screen_read':
       return screenRead(p);
     default:

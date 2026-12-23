@@ -90,6 +90,16 @@ impl Profile {
         self.data_dir.as_deref().map(|dir| dir.join("webview"))
     }
 
+    /// The part of the library-sharing channel's name that is this profile's, so a
+    /// bridge reaches the Shodh of its own profile (`library_share.rs`).
+    pub fn endpoint_id(&self) -> String {
+        if self.is_separate() {
+            hex::encode(self.folder_id())
+        } else {
+            "main".to_string()
+        }
+    }
+
     /// A stable 16-byte id of the profile folder.
     fn folder_id(&self) -> [u8; 16] {
         let mut id = [0u8; 16];

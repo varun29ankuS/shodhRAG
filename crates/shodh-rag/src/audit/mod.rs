@@ -126,6 +126,9 @@ pub enum AuditEventType {
     /// A paired phone called the desktop (or paired, or was removed): the
     /// phone's name, the command and how it ended, never its arguments.
     PhoneLink,
+    /// Another AI app on this computer asked for the shared library: its name for
+    /// itself, the tool and how it ended, never the question or a path.
+    LibraryRequest,
     /// The user's screen shortcut read a window (`action: read`: the app, how it
     /// was read and how many words), or screen text was sent to a model
     /// (`action: sent`: the app, the words, the model and its provider). Never
@@ -134,7 +137,7 @@ pub enum AuditEventType {
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 18] = [
+    pub const ALL: [AuditEventType; 19] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -152,6 +155,7 @@ impl AuditEventType {
         AuditEventType::CitationCorrected,
         AuditEventType::ScopeChange,
         AuditEventType::PhoneLink,
+        AuditEventType::LibraryRequest,
         AuditEventType::ScreenRead,
     ];
 
@@ -174,6 +178,7 @@ impl AuditEventType {
             AuditEventType::CitationCorrected => "citation_corrected",
             AuditEventType::ScopeChange => "scope_change",
             AuditEventType::PhoneLink => "phone_link",
+            AuditEventType::LibraryRequest => "library_request",
             AuditEventType::ScreenRead => "screen_read",
         }
     }
@@ -421,6 +426,10 @@ mod tests {
         assert_eq!(
             "phone_link".parse::<AuditEventType>().unwrap(),
             AuditEventType::PhoneLink
+        );
+        assert_eq!(
+            "library_request".parse::<AuditEventType>().unwrap(),
+            AuditEventType::LibraryRequest
         );
         assert_eq!(
             "screen_read".parse::<AuditEventType>().unwrap(),

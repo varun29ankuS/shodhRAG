@@ -53,6 +53,7 @@ import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
 import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
 import { OPEN_INBOX_EVENT } from '../inbox/InboxButton';
+import { CONNECT_BUTTON, LIBRARY_SHARING_CARD } from '../libraryShare/shareModel';
 import { announceModelChange } from '../modelPicker/modelApi';
 import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
@@ -119,6 +120,9 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
 
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
+
+/** Settings' Library sharing scenes (`launch_probe::LIBRARY_SHARING_SCENES`): the card, then how to connect an app. */
+const LIBRARY_SHARING_SCENES = new Set(['library-sharing', 'library-sharing-connect']);
 
 /** The scene of the Inbox notice for the removed sign-ins (`launch_probe::TOUR_SCENES`). */
 const INBOX_SCENE = 'inbox-sign-in-removed';
@@ -433,6 +437,26 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && LIBRARY_SHARING_SCENES.has(payload.view)) {
+        // Settings → Tools & connections at Library sharing, with Claude Code's Connect clicked or not.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('tools');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        const wanted = payload.view === 'library-sharing-connect' ? 'false' : 'true';
+        void whenShownRef.current(`[data-testid="${LIBRARY_SHARING_CARD}"] [${CONNECT_BUTTON}="claude-code"]`, button => {
+          // Opened for its own scene, closed again for the card's.
+          if (button.getAttribute('aria-expanded') === wanted) button.click();
+          button.closest(`[data-testid="${LIBRARY_SHARING_CARD}"]`)?.scrollIntoView({ block: 'start' });
+        });
       } else if (payload.kind === 'show' && payload.view === 'settings-screen') {
         // Settings at its Screen part (the screen shortcut), as the section's menu opens it.
         reviewRef.current?.close();

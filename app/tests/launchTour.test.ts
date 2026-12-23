@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'settings-screen', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'settings-background', 'settings-screen', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -79,7 +79,7 @@ test('the Background part of Settings and the code map details have their scenes
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"task-sheet",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -109,6 +109,20 @@ test("the Antigravity sign-in, its warning and the removed sign-ins' notice have
   assert.match(host, /const INBOX_SCENE = 'inbox-sign-in-removed';/);
   assert.match(host, /window\.dispatchEvent\(new Event\(OPEN_INBOX_EVENT\)\)/);
   assert.match(host, /if \(payload\.kind === 'show' && payload\.view !== INBOX_SCENE\) \{\s*document\.querySelector<HTMLButtonElement>\(OPEN_INBOX_BELL\)\?\.click\(\);/);
+});
+
+test('the Library sharing card has its scenes, sharing on only while they show', () => {
+  const scenes = ['library-sharing', 'library-sharing-connect'];
+  assert.deepEqual(list('LIBRARY_SHARING_SCENES'), scenes);
+  for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
+  assert.match(host, /const LIBRARY_SHARING_SCENES = new Set\(\['library-sharing', 'library-sharing-connect'\]\);/);
+  assert.match(host, /requestSettingsSection\('tools'\);/);
+  // On before the scene is asked for and off after its picture.
+  const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// Puts the sample own server'));
+  assert.match(tour, /if sharing \{\s*set_sample_sharing\(app, data_dir, true\)\?;/);
+  // The app it lists is the one the probe itself connected, through the installed program.
+  assert.match(probe, /library_bridge\(app, &data_dir\)\.await\?;\s*creator_finish\(/);
+  assert.match(tour, /if sharing \{\s*set_sample_sharing\(app, data_dir, false\)\?;/);
 });
 
 test("a task's sheet has its scene, with its id and History", () => {

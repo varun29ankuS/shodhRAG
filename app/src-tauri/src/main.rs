@@ -11,5 +11,13 @@ fn main() {
     {
         shodh_rag::processing::ocr::worker::serve_stdio();
     }
+    // Started by another AI app to search the shared library (see library_share.rs): MCP
+    // over stdin/stdout, passed on to the running app. Before the single-instance check,
+    // so it neither starts Shodh nor wakes the running one.
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(shodh_rag::library_mcp::BRIDGE_ARG))
+    {
+        shodh_rag_app_lib::run_library_bridge();
+    }
     shodh_rag_app_lib::run()
 }

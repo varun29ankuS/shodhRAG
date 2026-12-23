@@ -1246,8 +1246,9 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
 }
 
 /// Shows (`on`) what the two desktop control scenes are of, or takes it away again; no
-/// other scene has any. Nothing is controlled: the settings are changed as a person's
-/// answer changes them, and the chat is told of a step as a task tells it.
+/// other scene has any, nor has a system without desktop control. Nothing is controlled:
+/// the settings are changed as a person's answer changes them, and the chat is told of a
+/// step as a task tells it.
 fn set_sample_control(
     app: &AppHandle,
     data_dir: &Path,
@@ -1256,6 +1257,10 @@ fn set_sample_control(
 ) -> Result<(), String> {
     use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
     use crate::desktop_control::session::{ControlState, Phase};
+
+    if !crate::desktop_control::SUPPORTED {
+        return Ok(());
+    }
 
     match view {
         "settings-control" => {

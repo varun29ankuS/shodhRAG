@@ -501,6 +501,10 @@ impl Session {
                     }
                 }),
             )?);
+            // Stopped while the hooks were being placed: they go again.
+            if self.stop.reason().is_some() {
+                *watch = None;
+            }
         }
         Ok(())
     }
@@ -1204,18 +1208,16 @@ impl DesktopControl {
     pub fn finish(&self, run_id: &str) {
         let session = {
             let mut active = lock(&self.active);
-            if !active
-                .session
-                .as_ref()
-                .is_some_and(|session| session.run_id == run_id)
-            {
-                return;
-            }
+            // Kept even without a task: a call still on its way must not begin one.
             if active.ended.len() >= 32 {
                 active.ended.remove(0);
             }
             active.ended.push(run_id.to_string());
-            active.session.take()
+            if active.session.as_ref().is_some_and(|s| s.run_id == run_id) {
+                active.session.take()
+            } else {
+                None
+            }
         };
         if let Some(session) = session {
             session.stop(StopReason::Ended);

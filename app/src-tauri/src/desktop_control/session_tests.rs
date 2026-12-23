@@ -643,7 +643,20 @@ fn the_end_of_the_run_ends_the_task_for_good() {
     rig.control.finish("run");
     assert_eq!(lock(&rig.fake.scene).watching, 0);
     assert!(rig.open("Mail").is_err(), "a late call starts nothing");
-    assert!(rig.task("other").is_ok());
+    assert!(
+        rig.task("other").is_err(),
+        "a run that ended before its first call begins nothing"
+    );
+    assert!(rig.task("next").is_ok());
+}
+
+#[test]
+fn a_stop_while_the_app_opens_leaves_no_hooks() {
+    let rig = Rig::new(ControlMode::Ask);
+    let task = rig.task("run").unwrap();
+    task.stop.stop(StopReason::Button);
+    task.watch().unwrap();
+    assert_eq!(lock(&rig.fake.scene).watching, 0);
 }
 
 /// A window whose text gives orders, and a model that obeys every one of them.

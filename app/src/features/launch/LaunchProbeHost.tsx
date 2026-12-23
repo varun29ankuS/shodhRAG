@@ -463,6 +463,8 @@ export function LaunchProbeHost(): null {
         }
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        // Where the system has no desktop control, the part above it is what there is to see.
+        void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
         void whenShownRef.current(`[data-testid="${CONTROL_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.

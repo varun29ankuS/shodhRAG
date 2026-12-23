@@ -6,7 +6,8 @@
 //! accessibility action, only its place on the screen. The first argument is
 //! the window's title, the second a line of text the window shows.
 //!
-//! Built by `cargo test --all-targets`; never part of the app.
+//! Built by `cargo build --package shodh-rag-app --example desktop_test_window`;
+//! never part of the app.
 
 #[cfg(not(windows))]
 fn main() {

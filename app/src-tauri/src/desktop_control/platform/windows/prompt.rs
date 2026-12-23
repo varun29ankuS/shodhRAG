@@ -5,8 +5,8 @@
 //! mouse, touch or key message that could answer is asked where it came from
 //! (`GetCurrentInputMessageSource`), and only the system's word that it came from
 //! hardware counts. Input made with `SendInput` is marked injected, by this app
-//! or any other; a message posted to the window has no source at all. Both are
-//! ignored. So are the first moments after it shows, a key that was already
+//! or any other; a message posted or sent to the window has no source at all. All
+//! are ignored. So are the first moments after it shows, a key that was already
 //! down, and Enter before a button was chosen with Tab, so that typing in
 //! another app never answers it.
 //!
@@ -32,10 +32,10 @@ use ::windows::Win32::UI::Input::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    GWLP_USERDATA, HMENU, HWND_TOPMOST, MSG, SWP_SHOWWINDOW, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_TIMER, WS_EX_TOPMOST,
-    WS_POPUP,
+    GetWindowLongPtrW, InSendMessage, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, GWLP_USERDATA, HMENU, HWND_TOPMOST, MSG, SWP_SHOWWINDOW, WM_CLOSE, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_TIMER,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::draw::{self, Font};
@@ -60,6 +60,11 @@ pub fn from_person(origin: INPUT_MESSAGE_ORIGIN_ID) -> bool {
 
 fn message_origin() -> INPUT_MESSAGE_ORIGIN_ID {
     let mut source = INPUT_MESSAGE_SOURCE::default();
+    // Real input comes through the queue; only a program sends a message to a window.
+    // SAFETY: plain query.
+    if unsafe { InSendMessage() }.as_bool() {
+        return source.originId;
+    }
     // SAFETY: a valid out pointer. Without an answer the origin stays "unavailable".
     match unsafe { GetCurrentInputMessageSource(&mut source) } {
         Ok(()) => source.originId,
@@ -357,7 +362,12 @@ unsafe extern "system" fn procedure(
                 _ => None,
             };
             if let Some(pressed) = pressed.filter(|_| !held) {
-                open.panel.key(pressed, message_origin(), now);
+                let origin = message_origin();
+                #[cfg(test)]
+                if !from_person(origin) {
+                    tests::NOT_A_PERSON.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                open.panel.key(pressed, origin, now);
                 let _ = InvalidateRect(window, None, false);
             }
         }
@@ -426,7 +436,7 @@ pub(super) mod tests {
     use ::windows::Win32::UI::Input::{IMO_INJECTED, IMO_SYSTEM, IMO_UNAVAILABLE};
     use std::sync::atomic::AtomicUsize;
 
-    /// Input on a button that was refused because no person made it.
+    /// Clicks on a button, and keys, that were refused because no person made them.
     pub static NOT_A_PERSON: AtomicUsize = AtomicUsize::new(0);
 
     fn panel() -> (Panel, Instant) {

@@ -241,6 +241,15 @@ impl Judge {
         }
     }
 
+    /// A watch that begins at `now`, right after the app's prompt was answered: the
+    /// hand on that button is still moving.
+    fn beginning(stop: Arc<StopFlag>, paused: Arc<AtomicBool>, now: Instant) -> Self {
+        Self {
+            paused_at: Some(now),
+            ..Self::new(stop, paused)
+        }
+    }
+
     /// Whether the person took over with this; `injected` input is a program's.
     fn sees(&mut self, seen: Seen, injected: bool, now: Instant) -> bool {
         if injected {
@@ -379,7 +388,8 @@ impl Watch {
                 let mut msg = MSG::default();
                 // SAFETY: makes this thread's message queue before anyone posts to it.
                 let _ = unsafe { PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE) };
-                JUDGE.with(|judge| *judge.borrow_mut() = Some(Judge::new(stop.clone(), paused)));
+                let watching = Judge::beginning(stop.clone(), paused, Instant::now());
+                JUDGE.with(|judge| *judge.borrow_mut() = Some(watching));
                 let hooks = match install() {
                     Ok(hooks) => hooks,
                     Err(e) => {
@@ -444,6 +454,10 @@ pub(super) mod tests {
     /// real mouse: everything it sends is marked injected.
     #[test]
     fn the_hooks_stop_on_hardware_input_only() {
+        // Another test counts what the hooks see.
+        let _one = crate::screen_context::platform::windows::tests::ONE_WINDOW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (watching, stop, _) = judge();
         JUDGE.with(|judge| *judge.borrow_mut() = Some(watching));
         let key = |flags: u32, message: u32| {
@@ -522,6 +536,18 @@ pub(super) mod tests {
             !judge.sees(Seen::Used, false, at(100)),
             "the button coming up"
         );
+        assert_eq!(stop.reason(), None);
+        assert!(judge.sees(Seen::Used, false, at(900)));
+    }
+
+    #[test]
+    fn the_hand_that_allowed_the_app_does_not_stop_it() {
+        let (_, stop, paused) = judge();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut judge = Judge::beginning(stop.clone(), paused, start);
+        assert!(!judge.sees(Seen::Moved(100, 100), false, at(100)));
+        assert!(!judge.sees(Seen::Moved(400, 300), false, at(300)));
         assert_eq!(stop.reason(), None);
         assert!(judge.sees(Seen::Used, false, at(900)));
     }

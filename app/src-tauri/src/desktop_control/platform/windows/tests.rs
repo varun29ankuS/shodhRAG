@@ -1,6 +1,8 @@
 //! Desktop control on real windows: the test window (`examples/
-//! desktop_test_window.rs`, built by `cargo test --all-targets`) runs as a
-//! program of its own, and the session works in it as it would in any app.
+//! desktop_test_window.rs`) runs as a program of its own, and the session works
+//! in it as it would in any app. `cargo test --all-targets` builds an example
+//! only as a test, so it is built first:
+//! `cargo build --package shodh-rag-app --example desktop_test_window`.
 //!
 //! One thing cannot be done here: input a person makes. Everything a test
 //! sends is marked injected, which is what several of these tests rely on.
@@ -11,7 +13,6 @@ use crate::desktop_control::session::{ControlState, Host, Outcome, Pace, Rules, 
 use crate::desktop_control::{Direction, Key};
 use crate::screen_context::platform::windows::tests::ONE_WINDOW;
 use ::windows::Win32::Foundation::{RECT, WPARAM};
-use ::windows::Win32::UI::Controls::EM_GETFIRSTVISIBLELINE;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowW, GetDlgItem, GetMessageW,
     GetWindowRect, MoveWindow, PostMessageW, PostThreadMessageW, SendMessageW, BM_GETCHECK,
@@ -30,6 +31,8 @@ const REMEMBER: i32 = 104;
 const COLOUR: i32 = 105;
 const NOTES: i32 = 106;
 const COUNT: i32 = 107;
+/// The message that asks an edit control for its first line in view.
+const EM_GETFIRSTVISIBLELINE: u32 = 0xCE;
 /// `SS_NOTIFY`: a static control that is hit by the mouse.
 const HIT: WINDOW_STYLE = WINDOW_STYLE(0x100);
 
@@ -66,7 +69,7 @@ impl TestApp {
         let program = Command::new(&built)
             .args([title, line])
             .spawn()
-            .unwrap_or_else(|e| panic!("{}: {e} (cargo test --all-targets)", built.display()));
+            .unwrap_or_else(|e| panic!("{}: {e} (build the example first)", built.display()));
         let mut app = Self { program, window: 0 };
         let wide = draw::wide(title);
         until("the test window opens", || {
@@ -486,7 +489,7 @@ fn a_moved_replaced_or_covered_element_is_refused() {
 }
 
 /// Nothing a program sends answers the prompt: clicks and keys through
-/// `SendInput`, or messages posted straight to its window.
+/// `SendInput`, or messages posted or sent straight to its window.
 #[test]
 fn injected_input_cannot_answer_a_prompt() {
     let _one = one_window();
@@ -510,27 +513,44 @@ fn injected_input_cannot_answer_a_prompt() {
     });
     // Past the moment in which nobody's input counts.
     std::thread::sleep(Duration::from_millis(700));
-    let before = prompt::tests::NOT_A_PERSON.load(Ordering::SeqCst);
+    let refused = || prompt::tests::NOT_A_PERSON.load(Ordering::SeqCst);
     let area = bounds(found);
     let row = area.bottom() - 35.0;
-    for step in 1..12 {
-        let x = area.x + area.width * f64::from(step) / 12.0;
+    let across: Vec<f64> = (1..12).map(|n| area.width * f64::from(n) / 12.0).collect();
+    // One way at a time, each seen to reach the prompt and to be refused.
+    let before = refused();
+    for x in &across {
         let at = ::windows::Win32::Foundation::POINT {
-            x: x as i32,
+            x: (area.x + x) as i32,
             y: row as i32,
         };
         input::click(at).expect("the click is sent");
-        let inside = LPARAM((((row - area.y) as isize) << 16) | (x - area.x) as isize);
-        for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
-            unsafe { PostMessageW(found, message, WPARAM(0), inside) }.expect("posted");
-        }
     }
+    until("clicks through SendInput were refused", || {
+        refused() > before
+    });
+    let before = refused();
     for key in [Key::Tab, Key::Enter, Key::Space, Key::Escape] {
         input::press_key(key).expect("the key is sent");
     }
-    until("the clicks reached the buttons", || {
-        prompt::tests::NOT_A_PERSON.load(Ordering::SeqCst) > before
+    until("keys through SendInput were refused", || {
+        refused() >= before + 4
     });
+    let inside = |x: &f64| LPARAM((((row - area.y) as isize) << 16) | *x as isize);
+    let before = refused();
+    for x in &across {
+        for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            unsafe { PostMessageW(found, message, WPARAM(0), inside(x)) }.expect("posted");
+        }
+    }
+    until("posted clicks were refused", || refused() > before);
+    let before = refused();
+    for x in &across {
+        for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            unsafe { SendMessageW(found, message, WPARAM(0), inside(x)) };
+        }
+    }
+    assert!(refused() > before, "sent clicks were refused");
     assert!(
         unsafe { IsWindow(found) }.as_bool(),
         "the prompt still waits"

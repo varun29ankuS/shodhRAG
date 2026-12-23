@@ -465,7 +465,9 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// last answer's cards: a task saved, a decision, and a fact from a document;
 /// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
-/// and names the passage it cited ([`write_sample_suggestions`]).
+/// and names the passage it cited ([`write_sample_suggestions`]). The email scenes
+/// ([`EMAIL_SCENES`] and [`EMAIL_SEND_SCENE`]) are the Gmail page and the prompt before a
+/// message is sent, from samples ([`sample_email`]).
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -504,6 +506,11 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "email-setup",
+    "email-refused",
+    "email-connected",
+    "email-tiles",
+    "email-send",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -574,10 +581,97 @@ pub const BUILT_IN_SCENES: &[&str] = &[
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
 pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
 
+/// The email scenes in Connectors, from a sample mailbox ([`sample_email`]): the Gmail page
+/// at its app password step, at a refused sign-in and connected, then the tiles.
+pub const EMAIL_SCENES: &[&str] = &[
+    "email-setup",
+    "email-refused",
+    "email-connected",
+    "email-tiles",
+];
+/// Ask on the sample conversation with the prompt that shows a message before it is sent.
+pub const EMAIL_SEND_SCENE: &str = "email-send";
+
+/// What an email scene shows, as the page and the prompt get it. Nothing signs in anywhere.
+fn sample_email(view: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let server = |host: &str, port: u16| json!({ "host": host, "port": port, "security": "tls" });
+    let (imap, smtp) = (server("imap.gmail.com", 993), server("smtp.gmail.com", 465));
+    let person = |name: &str, address: &str, new: bool| json!({ "name": name, "address": address, "isNew": new, "misleading": false });
+    if view == EMAIL_SEND_SCENE {
+        return Some(json!({ "approval": {
+            "label": "Send an email",
+            "tier": "destructive",
+            "decision": "pending",
+            "preview": {
+                "review_token": "launch-probe",
+                "email": {
+                    "action": "send",
+                    "from": { "name": "Asha Rao", "address": "asha@example.com" },
+                    "to": [person("Ravi Kumar", "ravi@example.com", false)],
+                    "cc": [person("", "accounts@example.org", true)],
+                    "bcc": [person("Meera", "meera@example.com", true)],
+                    "subject": "Re: Recall numbers for the review",
+                    "text": "Hi Ravi,\n\nThe table is attached. Recall stays above 0.97 up to a million vectors.\n\nThanks,\nAsha",
+                    "files": [{ "name": "recall-table.pdf", "size": 184_320 }],
+                    "answers": "Ravi Kumar <ravi@example.com>",
+                    "maybeSent": false,
+                }
+            }
+        }}));
+    }
+    if !EMAIL_SCENES.contains(&view) {
+        return None;
+    }
+    let connected = matches!(view, "email-connected" | "email-tiles");
+    let shown = |value: serde_json::Value| connected.then_some(value);
+    let status = json!({
+        "state": if connected { "connected" } else { "not_connected" },
+        "address": shown(json!("asha@example.com")),
+        "name": shown(json!("Asha Rao")),
+        "provider": shown(json!("Gmail")),
+        "gmail": connected,
+        "imap": shown(imap.clone()),
+        "smtp": shown(smtp.clone()),
+        "user": shown(json!("asha@example.com")),
+        "connectedAt": shown(json!("2026-12-01T09:00:00Z")),
+        "problem": null,
+        "appPasswordPage": shown(json!("https://myaccount.google.com/apppasswords")),
+        "twoStepPage": shown(json!("https://myaccount.google.com/signinoptions/twosv")),
+        "drafts": 0,
+    });
+    let typed = |host: &str, port: &str| json!({ "host": host, "port": port, "security": "tls" });
+    let wizard = (!connected).then(|| {
+        let refused = view == "email-refused";
+        json!({
+            "step": if refused { 3 } else { 2 },
+            "address": "asha@example.com",
+            "name": "Asha Rao",
+            "found": {
+                "kind": "found",
+                "provider": "google",
+                "providerName": "Gmail",
+                "imap": imap,
+                "smtp": smtp,
+                "user": "asha@example.com",
+                "appPasswordPage": "https://myaccount.google.com/apppasswords",
+                "twoStepPage": "https://myaccount.google.com/signinoptions/twosv",
+            },
+            "user": "asha@example.com",
+            "imap": typed("imap.gmail.com", "993"),
+            "smtp": typed("smtp.gmail.com", "465"),
+            "error": refused.then(|| json!({ "code": "wrong_password", "message": "" })),
+        })
+    });
+    Some(json!({ "status": status, "wizard": wizard }))
+}
+
 /// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
 /// the chat check holds there too.
 fn without_conversation(view: &str) -> bool {
-    SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
+    SCENES_WITHOUT_CONVERSATION.contains(&view)
+        || ISSUE_SCENES.contains(&view)
+        || EMAIL_SCENES.contains(&view)
 }
 /// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
 /// History (`features/launch/LaunchProbeHost.tsx` opens it).
@@ -1213,7 +1307,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in, "email": sample_email(view) }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1963,7 +2057,13 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 92, "9 views and 37 scenes, in 2 themes");
+        assert_eq!(count, 102, "9 views and 42 scenes, in 2 themes");
+        // Each email scene has its sample, and no other view has one.
+        for scene in EMAIL_SCENES.iter().chain([&EMAIL_SEND_SCENE]) {
+            assert!(sample_email(scene).is_some() && TOUR_SCENES.contains(scene));
+            assert_eq!(without_conversation(scene), *scene != EMAIL_SEND_SCENE);
+        }
+        assert!(sample_email("connectors").is_none());
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));

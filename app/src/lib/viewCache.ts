@@ -21,6 +21,7 @@ export const VIEW_CACHE_KEYS = {
   slackStatus: 'connectors.slack.status',
   telegramStatus: 'connectors.telegram.status',
   githubStatus: 'connectors.github.status',
+  emailStatus: 'connectors.email.status',
   tasksSnapshot: 'tasks.snapshot',
   auditStats: 'activity.audit.stats',
   auditFirstPage: 'activity.audit.firstPage',

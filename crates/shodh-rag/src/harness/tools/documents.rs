@@ -230,6 +230,8 @@ struct Read {
     segments: Vec<Segment>,
     /// How to continue when the selection was cut.
     hint: Option<String>,
+    /// The character a range read continues from when it was cut.
+    next_start: Option<usize>,
 }
 
 /// A unit the packer never splits unless it alone exceeds the budget: a
@@ -458,7 +460,7 @@ fn render(
         }
         other => (other, None),
     };
-    let (segments, location, hint) = match selection {
+    let (segments, location, hint, next_start) = match selection {
         Selection::Page(page) => {
             let text = page_text(pages, page)?;
             let total = text.chars().count();
@@ -477,7 +479,7 @@ fn render(
             for segment in &mut segments {
                 segment.page = Some(page.to_string());
             }
-            (segments, format!("page {page}"), hint)
+            (segments, format!("page {page}"), hint, None)
         }
         Selection::Range { start, end } => {
             let (slice, total) = slice_chars(&parsed.content, start, end);
@@ -492,6 +494,7 @@ fn render(
                 range_segments(&slice, pages),
                 format!("characters {start}–{shown_end} of {total}"),
                 hint,
+                (shown_end < total).then_some(shown_end),
             )
         }
         Selection::Beginning => {
@@ -507,6 +510,7 @@ fn render(
                 range_segments(&slice, pages),
                 format!("characters 0–{shown} of {total}"),
                 hint,
+                (shown < total).then_some(shown),
             )
         }
         Selection::PageOrRange { .. } => {
@@ -530,6 +534,7 @@ fn render(
         location,
         segments,
         hint,
+        next_start,
     })
 }
 
@@ -609,6 +614,7 @@ fn cite_read(read: &Read, source: &str, display: Option<&str>, ctx: &ToolContext
         detail: Some(json!({
             "path": source,
             "location": read.location,
+            "next_start": read.next_start,
             "passages": passages,
         })),
     }
@@ -1057,6 +1063,7 @@ mod tests {
                 text: format!("export OPENAI_API_KEY={}", openai_key()).to_string(),
             }],
             hint: None,
+            next_start: None,
         };
         redact_read(&mut read);
         let all = format!("{} {:?}", read.title, read.segments);

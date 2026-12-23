@@ -53,8 +53,11 @@ mod mac;
 use mac as platform;
 #[cfg(windows)]
 mod win;
+// The library server's pipe is this user's alone too (library_mcp/endpoint).
 #[cfg(windows)]
 use win as platform;
+#[cfg(windows)]
+pub(crate) use win::current_user;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod other;
 #[cfg(not(any(windows, target_os = "macos")))]

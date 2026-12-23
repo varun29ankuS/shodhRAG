@@ -30,7 +30,7 @@ use crate::RAGEngine;
 pub const SEARCH_DOCUMENTS: &str = "search_documents";
 
 const DEFAULT_K: usize = 8;
-const MAX_K: usize = 20;
+pub(crate) const MAX_K: usize = 20;
 const MAX_SOURCES: usize = 20;
 const MAX_PASSAGE_CHARS: usize = 1_500;
 /// Shortest passage text kept when many passages share the output budget.

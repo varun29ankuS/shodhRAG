@@ -95,7 +95,9 @@ async fn a_closed_port_says_so() {
 #[tokio::test]
 async fn a_company_that_was_closed_is_missed() {
     let (server, tally) = tally(Manners::default()).await;
-    server.change(|m| m.open.remove(0));
+    server.change(|m| {
+        m.open.remove(0);
+    });
     assert_eq!(
         ledgers(&tally, period(day(7, 31))).await,
         Err(TallyError::CompanyClosed)

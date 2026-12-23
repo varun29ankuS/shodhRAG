@@ -484,6 +484,11 @@ jobs:
 
       - uses: ./.github/actions/onnxruntime
 
+      # Desktop control's tests work in this window, a program of its own;
+      # `--all-targets` builds an example only as a test.
+      - name: Build the desktop control test window
+        run: cargo build --package shodh-rag-app --example desktop_test_window
+
       - name: App tests (all targets)
         run: cargo test --package shodh-rag-app --all-targets
 

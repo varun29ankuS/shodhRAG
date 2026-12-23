@@ -49,6 +49,7 @@ import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
+import { CONTROL_SETTINGS } from '../../components/DesktopControlSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
 import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
@@ -67,7 +68,7 @@ import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
@@ -448,6 +449,23 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-control') {
+        // Settings at its Desktop control part, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        // Where the system has no desktop control, the part above it is what there is to see.
+        void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+        void whenShownRef.current(`[data-testid="${CONTROL_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
         reviewRef.current?.close();

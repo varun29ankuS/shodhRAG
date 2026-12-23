@@ -37,6 +37,7 @@ use super::protocol::{
     ResponseFrame, ToolResultPayload,
 };
 use super::provider_error::{classify, safe_detail, MAX_DETAIL_CHARS};
+use super::tools::desktop::{self, DESKTOP_ACT};
 use super::truncate_chars;
 
 /// Display metadata for a registered host tool.
@@ -446,10 +447,18 @@ impl NormaliserState {
         args: &Value,
         intent: Option<&str>,
     ) -> String {
+        // The model's own line for a desktop action could repeat what it types.
+        let own_line = tool != DESKTOP_ACT;
         if let Some(intent) = intent
+            .filter(|_| own_line)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| self.intents.get(tool_call_id).map(String::as_str))
+            .or_else(|| {
+                self.intents
+                    .get(tool_call_id)
+                    .filter(|_| own_line)
+                    .map(String::as_str)
+            })
         {
             return intent.to_string();
         }
@@ -484,7 +493,7 @@ impl NormaliserState {
             parent_step_id: None,
             tool: tool.to_string(),
             label,
-            args: strip_intent(args),
+            args: shown_args(tool, args),
             tier,
             at_ms: now_ms,
         }
@@ -784,6 +793,17 @@ fn worse(a: RunStatus, b: RunStatus) -> RunStatus {
         b
     } else {
         a
+    }
+}
+
+/// The arguments a step shows and the conversation saves: a desktop action's without the
+/// text it types.
+fn shown_args(tool: &str, args: &Value) -> Value {
+    let args = strip_intent(args);
+    if tool == DESKTOP_ACT {
+        desktop::kept_args(&args)
+    } else {
+        args
     }
 }
 
@@ -1326,6 +1346,32 @@ mod tests {
         )
         .unwrap();
         assert!(normalise(&user_end, &mut state, 1).is_empty());
+    }
+
+    /// Neither the arguments nor the model's own line for a desktop action hold what it
+    /// types: both are shown and saved with the conversation.
+    #[test]
+    fn a_desktop_actions_step_never_holds_the_typed_text() {
+        let mut state = NormaliserState::new(catalog());
+        state.begin_run("r", "s", "m", "p", 0);
+        let call = parse_frame(
+            r#"{"type":"host_tool_call","id":"h1","toolCallId":"t1","toolName":"desktop_act","arguments":{"i":"Typing zanzibar","action":"set_text","id":"e4","text":"zanzibar"}}"#,
+        )
+        .unwrap();
+        let started = normalise(&call, &mut state, 10);
+        assert!(
+            !serde_json::to_string(&started)
+                .unwrap()
+                .contains("zanzibar"),
+            "{started:?}"
+        );
+        match &started[0] {
+            AgentEvent::StepStarted { args, .. } => assert_eq!(
+                args,
+                &serde_json::json!({"action": "set_text", "id": "e4", "text_chars": 8})
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

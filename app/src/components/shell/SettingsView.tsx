@@ -6,6 +6,7 @@ import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
 import ScreenSettings from '../ScreenSettings';
+import DesktopControlSettings from '../DesktopControlSettings';
 import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
@@ -227,6 +228,7 @@ export default function SettingsView({
                   <SendKeySettings />
                   <BackgroundSettings />
                   <ScreenSettings />
+                  <DesktopControlSettings />
                 </div>
               ) : section === 'appearance' ? (
                 <AppearanceSettings />

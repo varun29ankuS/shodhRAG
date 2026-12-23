@@ -272,6 +272,25 @@ pub(crate) fn summarize(row: &AuditRow) -> String {
                 s(p, "method")
             ),
         },
+        // Never typed text: the record holds none.
+        "screen_control" => match p.get("action").and_then(Value::as_str) {
+            Some("open") => format!("Opened {}: {}", s(p, "app"), s(p, "result")),
+            Some("permission") => format!("Control of {}: {}", s(p, "app"), s(p, "answer")),
+            Some("ask") => format!(
+                "Asked to {} {} in {}: {}",
+                s(p, "kind"),
+                s(p, "element"),
+                s(p, "app"),
+                s(p, "answer")
+            ),
+            _ => format!(
+                "Controlled {}: {} {} ({})",
+                s(p, "app"),
+                s(p, "kind"),
+                s(p, "element"),
+                s(p, "result")
+            ),
+        },
         other => other.to_string(),
     };
     truncate(text.trim(), MAX_SUMMARY_CHARS)

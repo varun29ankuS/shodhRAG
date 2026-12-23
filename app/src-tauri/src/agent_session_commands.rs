@@ -55,6 +55,7 @@ use crate::app_settings::SettingsStore;
 use crate::audit_commands::AuditState;
 use crate::conversation_commands::ConversationMode;
 use crate::conversation_turns::{SendTurn, SteerTurn, StoreSink, TurnRecorder, TurnSink};
+use crate::desktop_control::tools::{may_control, offered, Chat, Origin};
 use crate::inbox_commands;
 use crate::llm_commands::LLMState;
 use crate::memory_commands::{recall_for_run, with_memories, MemoryState, RunMemories};
@@ -1484,6 +1485,7 @@ pub(crate) async fn start_automation(
     session: &AutomationSession,
 ) -> CommandResult<String> {
     let attempt = start_attempt(
+        Origin::Elsewhere,
         app.clone(),
         conversation_id.to_string(),
         None,
@@ -1524,7 +1526,8 @@ pub(crate) async fn send_automation(
     workspace_id: Option<String>,
     turn: SendTurn,
 ) -> CommandResult<String> {
-    agent_send(
+    send_message(
+        Origin::Elsewhere,
         app.clone(),
         session_id.to_string(),
         text.to_string(),
@@ -1595,9 +1598,54 @@ pub async fn agent_start(
     learn: State<'_, LearnState>,
     answer_check: State<'_, AnswerCheckState>,
 ) -> CommandResult<String> {
+    start_session(
+        Origin::Desktop,
+        app,
+        conversation_id,
+        profile_id,
+        instructions,
+        parent_conversation_id,
+        model_override,
+        mode,
+        workspace_id,
+        agent_mode,
+        sessions,
+        workspaces,
+        rag,
+        llm,
+        audit,
+        learn,
+        answer_check,
+    )
+    .await
+}
+
+/// [`agent_start`] for whoever starts it: only the window's own start is
+/// [`Origin::Desktop`], which decides whether desktop control is offered.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_session(
+    origin: Origin,
+    app: AppHandle,
+    conversation_id: String,
+    profile_id: Option<String>,
+    instructions: Option<String>,
+    parent_conversation_id: Option<String>,
+    model_override: Option<ModelOverride>,
+    mode: Option<ConversationMode>,
+    workspace_id: Option<String>,
+    agent_mode: Option<AgentMode>,
+    sessions: State<'_, AgentSessions>,
+    workspaces: State<'_, WorkspaceState>,
+    rag: State<'_, RagState>,
+    llm: State<'_, LLMState>,
+    audit: State<'_, AuditState>,
+    learn: State<'_, LearnState>,
+    answer_check: State<'_, AnswerCheckState>,
+) -> CommandResult<String> {
     let mut changed = None;
     for _ in 0..=MAX_KEY_CHANGE_RESTARTS {
         let attempt = start_attempt(
+            origin,
             app.clone(),
             conversation_id.clone(),
             profile_id.clone(),
@@ -2069,6 +2117,7 @@ fn code_session_prompt(
 /// One start of [`agent_start`].
 #[allow(clippy::too_many_arguments)]
 async fn start_attempt(
+    origin: Origin,
     app: AppHandle,
     conversation_id: String,
     profile_id: Option<String>,
@@ -2365,7 +2414,18 @@ async fn start_attempt(
         ),
         _ => None,
     };
-    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint);
+    let controls = offered(
+        Chat {
+            origin,
+            side_thread: parent_conversation_id.is_some(),
+            automation: automation.is_some(),
+            code: code_folder.is_some(),
+        },
+        crate::desktop_control::SUPPORTED,
+        settings.desktop_control.enabled,
+    );
+    // Turning control on or off starts the next answer's session anew.
+    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls);
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2453,6 +2513,14 @@ async fn start_attempt(
         );
         extra_tools.splice(0..0, own);
     }
+    if controls {
+        // First, so the cap on connected tools never leaves them out.
+        let own = crate::desktop_control::tools::desktop_tools(&app, &conversation_id);
+        extra_tools.splice(0..0, own);
+        // Working in an app takes more calls than answering a question: its own limit
+        // comes on top.
+        profile.max_tool_calls += crate::desktop_control::session::STEP_LIMIT;
+    }
     let extra_names: Vec<String> = extra_tools.iter().map(|t| t.name().to_string()).collect();
     let (registry, profile) =
         session_registry(&registry, profile, code_folder.is_some(), extra_tools);
@@ -2471,6 +2539,10 @@ async fn start_attempt(
     let cannot_do: Vec<&str> = AGENT_CANNOT_DO
         .iter()
         .copied()
+        .chain(controls.then_some(
+            "turn desktop control on or off, change its mode or allow an app: the user answers \
+             its prompts themselves",
+        ))
         .chain(web_off.as_deref())
         .collect();
     let system_prompt = match &code_folder {
@@ -2622,7 +2694,15 @@ async fn start_attempt(
         let mut export_steps: HashSet<String> = HashSet::new();
         // Steps of `finish_creation`, whose summary and choices are kept.
         let mut finish_steps: HashSet<String> = HashSet::new();
+        // The run now answering, whose desktop control ends with it.
+        let mut running: Option<String> = None;
         while let Some(event) = events.recv().await {
+            if matches!(event, AgentEvent::RunFinished { .. }) {
+                end_control(&forward_app, event.run_id().to_string()).await;
+                running = None;
+            } else {
+                running = Some(event.run_id().to_string());
+            }
             // An answer in progress keeps its session in use.
             forward_used.store(now_ms(), Ordering::Relaxed);
             // Learning sees only runs `agent_send` registered (the user's own words).
@@ -2720,6 +2800,9 @@ async fn start_attempt(
                     turns.observe(sink, &forward_id, &envelope.event)
                 });
             }
+        }
+        if let Some(run_id) = running {
+            end_control(&forward_app, run_id).await;
         }
         // A run still open never finishes now: its answer is saved as interrupted.
         if let Some(turns) = &forward_turns {
@@ -3075,6 +3158,58 @@ pub async fn agent_send(
     workspaces: State<'_, WorkspaceState>,
     research: State<'_, ResearchState>,
 ) -> CommandResult<String> {
+    send_message(
+        Origin::Desktop,
+        app,
+        session_id,
+        text,
+        request_id,
+        attached_context,
+        history,
+        scope,
+        text_origin,
+        typed_text,
+        prior_run_ids,
+        review_action,
+        suggestion_ignored,
+        turn,
+        continues,
+        sessions,
+        audit,
+        memory,
+        learn,
+        workspaces,
+        research,
+    )
+    .await
+}
+
+/// [`agent_send`] for whoever sends it: only the window's own message is
+/// [`Origin::Desktop`], which decides whether its run may control the desktop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_message(
+    origin: Origin,
+    app: AppHandle,
+    session_id: String,
+    text: String,
+    request_id: String,
+    attached_context: Option<Vec<AttachedContext>>,
+    history: Option<Vec<HistoryTurn>>,
+    scope: Option<SendScope>,
+    text_origin: Option<TextOrigin>,
+    typed_text: Option<String>,
+    prior_run_ids: Option<Vec<String>>,
+    review_action: Option<bool>,
+    suggestion_ignored: Option<bool>,
+    turn: Option<SendTurn>,
+    continues: Option<ContinueFrom>,
+    sessions: State<'_, AgentSessions>,
+    audit: State<'_, AuditState>,
+    memory: State<'_, MemoryState>,
+    learn: State<'_, LearnState>,
+    workspaces: State<'_, WorkspaceState>,
+    research: State<'_, ResearchState>,
+) -> CommandResult<String> {
     check_id("request id", &request_id)?;
     let continued = match &continues {
         Some(from) => Some(continued_answer(&app, from, &request_id)?),
@@ -3088,6 +3223,7 @@ pub async fn agent_send(
         None => false,
     };
     let sent = send_question(
+        origin,
         &app,
         &session_id,
         &text,
@@ -3205,6 +3341,7 @@ fn save_turn<R>(app: &AppHandle, record: impl FnOnce(&dyn TurnSink) -> R) -> Opt
 /// [`agent_send`] once its turn is recorded.
 #[allow(clippy::too_many_arguments)]
 async fn send_question(
+    origin: Origin,
     app: &AppHandle,
     session_id: &str,
     text: &str,
@@ -3373,6 +3510,16 @@ async fn send_question(
     // while the session has seen nothing private (memories, instructions, carried
     // passages, the replayed conversation, a side thread's composed message).
     scope.own_words = own_words.map(str::to_string);
+    // Desktop control is for the words a person typed or spoke in this window, in a chat
+    // of its own: `own_words` is `None` for a message the app composed, a review action
+    // and a continued answer.
+    scope.desktop_control = own_words.is_some()
+        && may_control(Chat {
+            origin,
+            side_thread: entry.parent_conversation_id.is_some(),
+            automation: entry.automation,
+            code: entry.code_folder.is_some(),
+        });
     scope.suggestion_ignored = suggestion_ignored == Some(true);
     scope.private_context = private_context(
         memories.as_ref(),
@@ -3735,6 +3882,20 @@ pub async fn agent_steer(
     Ok(run_id)
 }
 
+/// Ends the desktop control of run `run_id`, if it had any: its input hooks and outline
+/// go now. Off the async threads, as it waits for the system.
+async fn end_control(app: &AppHandle, run_id: String) {
+    let app = app.clone();
+    let ended = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<crate::desktop_control::session::DesktopControl>()
+            .finish(&run_id);
+    })
+    .await;
+    if let Err(e) = ended {
+        tracing::warn!(target: "shodh::desktop", error = %e, "ending desktop control failed");
+    }
+}
+
 /// Interrupt the running answer. Its answer is saved as stopped first, as it is when Stop
 /// is pressed ([`TurnRecorder::stop`]), and what the run does after (a completion that
 /// was already on its way) never reaches the conversation.
@@ -3745,6 +3906,9 @@ pub async fn agent_abort(
     sessions: State<'_, AgentSessions>,
 ) -> CommandResult<()> {
     let session = sessions.get(&session_id)?;
+    if let Some(run_id) = session.active_run_id() {
+        end_control(&app, run_id).await;
+    }
     save_turn(&app, |sink| {
         sessions.turns.stop(sink, &session_id, now_ms())
     });

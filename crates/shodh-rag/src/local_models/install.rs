@@ -207,7 +207,7 @@ fn unpack_zip(file: std::fs::File, dir: &Path) -> Result<BTreeMap<String, u64>, 
         if !entry.is_file() {
             continue;
         }
-        let Some(to) = destination(entry.name()) else {
+        let Some(to) = destination(&entry.name()?) else {
             continue;
         };
         let size = write_file(&mut entry, dir, &to, false)?;

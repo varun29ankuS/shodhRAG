@@ -337,15 +337,12 @@ async fn live_drafts_and_sent_copies_are_added_once_and_nothing_else_changes() {
 #[ignore = "needs the test mail server"]
 async fn live_a_cancelled_call_leaves_a_usable_client() {
     let asha = client("asha");
+    let query = Query {
+        text: Some("x".into()),
+        ..Query::default()
+    };
     for wait in [0, 1, 5, 20, 80] {
-        let work = asha.search(
-            &Place::Inbox,
-            &Query {
-                text: Some("x".into()),
-                ..Query::default()
-            },
-            50,
-        );
+        let work = asha.search(&Place::Inbox, &query, 50);
         let _ = tokio::time::timeout(Duration::from_millis(wait), work).await;
     }
     asha.folders().await.unwrap();

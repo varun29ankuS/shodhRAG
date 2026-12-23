@@ -87,6 +87,11 @@ pub enum HarnessError {
     #[error("No approval is pending for step {0}.")]
     NoPendingApproval(String),
 
+    /// A yes that did not come from the prompt itself, for a step that needs it to
+    /// ([`crate::harness::tools::HostTool::needs_person`]).
+    #[error("Open the chat to approve this: only its own prompt can.")]
+    OnlyInItsPrompt,
+
     #[error("Agent session {0} does not exist.")]
     UnknownSession(String),
 
@@ -101,4 +106,14 @@ pub enum HarnessError {
 
     #[error("Could not encode a message for the agent runtime: {0}")]
     Encode(#[from] serde_json::Error),
+}
+
+impl From<super::tools::ApprovalError> for HarnessError {
+    fn from(error: super::tools::ApprovalError) -> Self {
+        use super::tools::ApprovalError;
+        match error {
+            ApprovalError::NotPending(step) => Self::NoPendingApproval(step),
+            ApprovalError::OnlyInItsPrompt(_) => Self::OnlyInItsPrompt,
+        }
+    }
 }

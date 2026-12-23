@@ -90,6 +90,11 @@ pub trait AgentHarness: Send + Sync {
     /// Interrupt the active run (stops the provider call).
     async fn abort(&self) -> Result<(), HarnessError>;
 
+    /// Whether a yes to a pending step with this review token would be taken. A step that
+    /// must be answered in its own prompt takes only that prompt's
+    /// ([`tools::HostTool::needs_person`]). Changes nothing.
+    fn check_yes(&self, step_id: &str, token: Option<&str>) -> Result<(), HarnessError>;
+
     /// Resolve a pending approval.
     fn approve(&self, step_id: &str, approved: bool) -> Result<(), HarnessError>;
 

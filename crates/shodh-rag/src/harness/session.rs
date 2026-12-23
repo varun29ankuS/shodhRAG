@@ -2977,6 +2977,7 @@ impl AgentHarness for OmpSession {
                 scope.question = None;
                 scope.own_words = None;
                 scope.desktop_control = false;
+                scope.person_here = false;
                 inner.start_run(message, None, scope)
             }
         }
@@ -3004,30 +3005,24 @@ impl AgentHarness for OmpSession {
         Ok(())
     }
 
+    fn check_yes(&self, step_id: &str, token: Option<&str>) -> Result<(), HarnessError> {
+        Ok(self.inner.approvals.check_yes(step_id, token)?)
+    }
+
     fn approve(&self, step_id: &str, approved: bool) -> Result<(), HarnessError> {
-        self.inner
-            .approvals
-            .resolve(step_id, approved)
-            .map_err(|_| HarnessError::NoPendingApproval(step_id.to_string()))?;
+        self.inner.approvals.resolve(step_id, approved)?;
         tracing::info!(target: "shodh::audit", event = "approval", session = %self.inner.session_id, step_id, approved, "approval decision");
         Ok(())
     }
 
     fn approve_reviewed(&self, step_id: &str, token: &str) -> Result<(), HarnessError> {
-        self.inner
-            .approvals
-            .resolve_reviewed(step_id, token)
-            .map_err(|_| HarnessError::NoPendingApproval(step_id.to_string()))?;
+        self.inner.approvals.resolve_reviewed(step_id, token)?;
         tracing::info!(target: "shodh::audit", event = "approval", session = %self.inner.session_id, step_id, approved = true, reviewed = true, "approval decision");
         Ok(())
     }
 
     fn approve_for_conversation(&self, step_id: &str) -> Result<String, HarnessError> {
-        let grant = self
-            .inner
-            .approvals
-            .resolve_for_session(step_id)
-            .map_err(|_| HarnessError::NoPendingApproval(step_id.to_string()))?;
+        let grant = self.inner.approvals.resolve_for_session(step_id)?;
         let run_id = lock(&self.inner.state)
             .active_run_id()
             .map(str::to_string)

@@ -189,6 +189,7 @@ impl From<HarnessError> for AgentCommandError {
             | HarnessError::MessageTooLong(_)
             | HarnessError::UnknownProfile(_)
             | HarnessError::NoPendingApproval(_)
+            | HarnessError::OnlyInItsPrompt
             | HarnessError::CodeFolder(_) => "invalid_request",
             HarnessError::SessionClosed | HarnessError::UnknownSession(_) => "session_closed",
             HarnessError::Unreachable(_) => "offline",
@@ -3594,6 +3595,8 @@ async fn send_question(
             automation: entry.automation,
             code: entry.code_folder.is_some(),
         });
+    // What only a person here may approve (sending mail) needs the same.
+    scope.person_here = scope.desktop_control;
     scope.suggestion_ignored = suggestion_ignored == Some(true);
     scope.private_context = private_context(
         memories.as_ref(),
@@ -4055,6 +4058,10 @@ pub async fn agent_approve(
     // A review token comes only from the prompt that showed every file it
     // marks reviewed; the Inbox sends none, so its yes clears nothing.
     let review_token = review_token.filter(|token| !token.trim().is_empty());
+    // Before the decision is saved: a yes the step does not take leaves it waiting.
+    if approved {
+        session.check_yes(&step_id, review_token.as_deref())?;
+    }
     record_decision(approved);
     match (approved, for_conversation == Some(true), review_token) {
         (true, true, _) => {

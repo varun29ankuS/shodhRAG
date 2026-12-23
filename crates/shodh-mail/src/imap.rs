@@ -548,7 +548,7 @@ impl Mailbox {
             // A server can add answers nobody asked for.
             .filter(|f| uids.contains(&f.at.uid))
             .collect();
-        messages.sort_by(|a, b| b.at.uid.cmp(&a.at.uid));
+        messages.sort_by_key(|m| std::cmp::Reverse(m.at.uid));
         messages.dedup_by_key(|f| f.at.uid);
         Ok(Hits { total, messages })
     }

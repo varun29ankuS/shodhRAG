@@ -128,6 +128,9 @@ impl HostTool for DeferredTool {
     fn schema(&self) -> Value {
         self.inner.schema()
     }
+    fn needs_person(&self) -> bool {
+        self.inner.needs_person()
+    }
     /// Read: the registry never asks about it, because nothing it is called with changes
     /// anything now.
     fn tier(&self) -> RiskTier {
@@ -168,6 +171,11 @@ impl HostTool for DeferredTool {
 pub fn deferring_registry(base: &ToolRegistry, saved: &Arc<DeferredCalls>) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for registered in &base.tools {
+        // Not even to be saved: what the person must approve in the chat that asked for it
+        // ([`HostTool::needs_person`]) cannot wait for a yes given somewhere else.
+        if registered.tool.needs_person() {
+            continue;
+        }
         let tool: Arc<dyn HostTool> =
             Arc::new(DeferredTool::new(registered.tool.clone(), saved.clone()));
         let name = tool.name().to_string();
@@ -195,6 +203,11 @@ impl ToolRegistry {
         let registered = self
             .get(tool)
             .ok_or_else(|| ToolError::UnknownTool(tool.to_string()))?;
+        if registered.tool.needs_person() {
+            return Err(ToolError::Forbidden(format!(
+                "{tool} is approved only in the chat that asks for it."
+            )));
+        }
         let reasons: Vec<String> = registered
             .validator
             .iter_errors(&args)

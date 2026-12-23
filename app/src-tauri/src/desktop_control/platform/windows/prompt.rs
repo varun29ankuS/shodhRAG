@@ -48,7 +48,8 @@ use crate::screen_context::platform::windows::PhysicalPixels;
 pub const CLASS: PCWSTR = w!("ShodhControlPrompt");
 /// Input this soon after the prompt shows was meant for something else.
 const READY_AFTER: Duration = Duration::from_millis(500);
-/// A yes from the keyboard needs this long without a key that means nothing here.
+/// A yes from the keyboard needs this long after the choice came to it, and after any
+/// key that means nothing here: Tab, Tab, Enter in one go was meant for a form.
 const TYPING: Duration = Duration::from_secs(1);
 /// How often the prompt looks whether the task was stopped.
 const LOOK_MS: u32 = 50;
@@ -101,6 +102,7 @@ struct Panel {
     chosen: Option<usize>,
     /// The chosen button Enter or Space went down on.
     held: Option<usize>,
+    /// When a key that means nothing here was last pressed, or the choice last moved.
     typed_at: Option<Instant>,
     answer: Option<Answer>,
 }
@@ -164,6 +166,9 @@ impl Panel {
         }
         let (count, no) = (self.buttons.len(), self.no());
         self.held = None;
+        if matches!(key, Pressed::Next | Pressed::Previous) {
+            self.typed_at = Some(now);
+        }
         match key {
             Pressed::Next => self.chosen = Some(self.chosen.map_or(no, |at| (at + 1) % count)),
             Pressed::Previous => {
@@ -564,6 +569,8 @@ pub(super) mod tests {
         panel.key(Pressed::Previous, IMO_HARDWARE, later);
         panel.key(Pressed::Next, IMO_HARDWARE, later);
         enter(&mut panel, later);
+        assert_eq!(panel.answer, None, "in one go, as in a form");
+        enter(&mut panel, later + TYPING);
         assert_eq!(panel.answer, Some(Answer::Allow));
         panel.answer = None;
         panel.key(Pressed::Leave, IMO_HARDWARE, later);

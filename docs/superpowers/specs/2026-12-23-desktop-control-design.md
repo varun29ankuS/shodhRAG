@@ -56,7 +56,7 @@ to Continue, OK, Open, Paste, a key, or anything that sends, buys, deletes or su
   during and right after a prompt, and when another program sends it. The Esc that stops control does not
   reach the app in front. Only the moving hand is let be for a moment after an answer.
 - **A keyboard answer is deliberate.** The first Tab or arrow comes to Don't allow, any other key takes the
-  choice back, and a yes needs a second without other keys. Screen readers get the prompt's text as the
+  choice back, and a yes needs a second on the chosen button. Screen readers get the prompt's text as the
   window's name; there is no button for a program to press.
 - **Nobody else drives the window.** The tools are not offered while Shodh's own window can be debugged from
   outside (a remote debugging flag, WebView2's debugger variables or its registry policy).

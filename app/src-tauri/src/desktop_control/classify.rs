@@ -914,6 +914,14 @@ pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
         },
         Action::Choose(option) => match option {
             Some(option) => match press("list item", option, "") {
+                // Choosing opens what holds the options first, which a browser does by
+                // clicking it.
+                Consequence::Harmless if el.can.expand && el.role != "combo box" => {
+                    match press(&el.role, &el.name, &el.hint) {
+                        Consequence::Unknown if only_opens(el) => Consequence::Harmless,
+                        told => told,
+                    }
+                }
                 Consequence::Harmless => press("combo box", &el.name, ""),
                 other => other,
             },
@@ -977,7 +985,10 @@ fn key_press(key: Key, el: &Element, around: &Around) -> Consequence {
             other => other,
         },
         Key::Delete | Key::Backspace if !field => Consequence::Consequential(Kind::Delete),
-        Key::Delete | Key::Backspace if around.all_selected => replaces(el, None, around),
+        // A space typed over a selection takes its place, as a tab does in an editor.
+        Key::Delete | Key::Backspace | Key::Space | Key::Tab if field && around.all_selected => {
+            replaces(el, None, around)
+        }
         Key::Save => Consequence::Unknown,
         _ => Consequence::Harmless,
     }
@@ -1364,6 +1375,14 @@ pub(crate) mod tests {
             Consequence::Unknown,
             "a button is clicked"
         );
+        // Naming an option of it opens it just the same.
+        let choose = |role: &str| {
+            let action = Action::Choose(Some("Blue".into()));
+            let el = with(&element(role, "Frobnicate"), expands);
+            classify(&action, &el, &Around::default()).consequence
+        };
+        assert_eq!(choose("button"), Consequence::Unknown);
+        assert_eq!(choose("combo box"), Consequence::Harmless);
         assert_eq!(judge("menu item", "Arrange", expands), Verdict::HARMLESS);
         assert_eq!(judge("combo box", "Country", expands), Verdict::HARMLESS);
         // With Toggle too, Toggle is what pressing uses.
@@ -1472,15 +1491,17 @@ pub(crate) mod tests {
         assert_eq!(judge(&document, "Hi", None), Consequence::Unknown);
         // The same in two keys.
         field.unread = false;
-        let clear = |all_selected| {
+        let clear = |key, all_selected| {
             let around = Around {
                 all_selected,
                 ..Around::default()
             };
-            classify(&Action::Key(Key::Delete), &field, &around).consequence
+            classify(&Action::Key(key), &field, &around).consequence
         };
-        assert_eq!(clear(true), deletes);
-        assert_eq!(clear(false), Consequence::Harmless);
+        for key in [Key::Delete, Key::Backspace, Key::Space] {
+            assert_eq!(clear(key, true), deletes, "{key:?}");
+            assert_eq!(clear(key, false), Consequence::Harmless, "{key:?}");
+        }
     }
 
     #[test]

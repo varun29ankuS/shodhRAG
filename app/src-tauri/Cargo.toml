@@ -152,6 +152,13 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether the desktop shows tray icons at all (background/tray_host.rs): asked
+# over D-Bus, with the client the single-instance plugin already builds.
+zbus = "5"
+# A folder's identity that is not reused after it is deleted (creations/handle.rs).
+libc = "0.2"
+
 # Screen context on macOS (screen_context/platform/macos.rs): the front app, its
 # accessibility tree, the Accessibility and Screen Recording permissions, and a
 # window's pixels through ScreenCaptureKit (macOS 14+) for the OCR fallback.

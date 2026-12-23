@@ -223,13 +223,9 @@ impl HostEffects for TauriEffects {
     }
 
     fn documents_dir(&self) -> Option<std::path::PathBuf> {
-        match self.app.path().document_dir() {
-            Ok(dir) => Some(dir),
-            Err(e) => {
-                tracing::warn!("The Documents folder is unavailable: {e}");
-                None
-            }
-        }
+        crate::profile::documents_dir(&self.app)
+            .inspect_err(|e| tracing::warn!("{e}"))
+            .ok()
     }
 
     fn openrouter_key(&self) -> Option<String> {

@@ -4053,6 +4053,9 @@ pub struct BuildTrustStatus {
     /// Commands are sandboxed on this system: builds and tests run without
     /// asking in Auto mode whatever the trust.
     pub sandboxed: bool,
+    /// A sandboxed command can still stop the user's other programs on this
+    /// computer ([`run_command::commands_can_signal`]).
+    pub commands_can_signal: bool,
     /// The user trusts the workspace, and its build files are as they were then.
     pub trusted: bool,
     /// Trust was given, but the project changed since (what changed).
@@ -4080,11 +4083,13 @@ async fn trust_status(
     settings: &CodeSettings,
 ) -> BuildTrustStatus {
     let sandboxed = run_command::commands_sandboxed();
+    let commands_can_signal = run_command::commands_can_signal();
     let folder = match folder {
         Ok(folder) => folder,
         Err(problem) => {
             return BuildTrustStatus {
                 sandboxed,
+                commands_can_signal,
                 trusted: false,
                 lapsed: None,
                 problem: Some(problem),
@@ -4100,6 +4105,7 @@ async fn trust_status(
     match now {
         Err(problem) => BuildTrustStatus {
             sandboxed,
+            commands_can_signal,
             trusted: false,
             lapsed: None,
             problem: Some(problem),
@@ -4108,6 +4114,7 @@ async fn trust_status(
             let held = settings.build_trust_for(&now);
             BuildTrustStatus {
                 sandboxed,
+                commands_can_signal,
                 trusted: held.is_ok(),
                 lapsed: settings.build_trust.as_ref().and(held.err()),
                 problem: None,

@@ -188,7 +188,10 @@ fn a_call_may_ask_for_less_time_never_more() {
     // Only what this system enforces is promised.
     let limits = &rows[1].1;
     assert!(limits.ends_with(STOPPED_AT_END), "{limits}");
+    #[cfg(not(target_os = "linux"))]
     assert!(STOPPED_AT_END.contains("except programs it has the system start"));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    assert!(STOPPED_AT_END.ends_with("any that detach and clear their environment."));
     #[cfg(windows)]
     assert_eq!(
         limits.as_str(),
@@ -217,7 +220,15 @@ fn a_call_may_ask_for_less_time_never_more() {
         assert!(rows[2].1.starts_with("Not sandboxed on Windows yet"));
         assert!(!rows[2].1.contains("no network"));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        limits.as_str(),
+        format!(
+            "Memory 4 GB for all its processes and 64 processes at once (the command is \
+             stopped beyond either), lower CPU priority (no CPU cap on Linux). {STOPPED_AT_END}"
+        )
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(rows[2]
         .1
         .starts_with("Sandboxed: no network, only this project folder"));
@@ -254,21 +265,52 @@ fn the_sandbox_is_described_as_this_system_enforces_it() {
         assert!(description().contains("files outside the home folder stay readable"));
         assert!(description().contains(".git folder included"));
     }
+    #[cfg(target_os = "linux")]
+    {
+        let signals = super::landlock::abi().unwrap() < super::landlock::SIGNALS_ABI;
+        assert_eq!(commands_can_signal(), signals);
+        assert_eq!(
+            sandbox_text(),
+            if signals {
+                SANDBOX_LINUX_SIGNALS
+            } else {
+                SANDBOX_LINUX
+            }
+        );
+        assert!(description().contains("no network"));
+        assert!(description().contains("files outside the home folder stay readable"));
+        assert!(description().contains(".git folder included"));
+    }
+    assert!(SANDBOX_LINUX.starts_with("Sandboxed: no network, only this project folder"));
+    // Landlock does not cover them, so the prompt says so.
+    assert!(SANDBOX_LINUX.ends_with("change the permissions and dates of your files."));
+    assert_eq!(
+        SANDBOX_LINUX_SIGNALS,
+        format!("{SANDBOX_LINUX} It can stop your other programs.")
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert!(!commands_can_signal());
+    assert!(!SANDBOX_LINUX.contains("keychain"));
     assert!(SANDBOX_MAC.starts_with("Sandboxed: no network, only this project folder"));
     // What it does not cover is said too: the project's .git folder changes,
     // and files outside the home stay readable.
     assert!(SANDBOX_MAC.contains("(with its .git folder and hooks)"));
     assert!(SANDBOX_MAC
         .ends_with("It can still read files outside your home folder, such as other drives."));
-    for text in [SANDBOX_MAC, SANDBOX_WINDOWS, SANDBOX_NONE] {
+    for text in [
+        SANDBOX_MAC,
+        SANDBOX_LINUX_SIGNALS,
+        SANDBOX_WINDOWS,
+        SANDBOX_NONE,
+    ] {
         assert!(!text.contains("  "), "{text}");
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_sandbox_keeps_commands_out_of_the_accounts_own_home() {
-    use super::mac::{account_home, sandbox_home};
+    use super::unix::{account_home, sandbox_home};
     let account = account_home().expect("the account database names a home folder");
     assert!(account.is_dir(), "{}", account.display());
     // CI's HOME is the account's home.
@@ -974,10 +1016,10 @@ fn a_scratch_folder_is_a_private_real_folder() {
     assert_eq!(mode & 0o777, 0o755);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_cpu_time_limit_leaves_room_for_every_core_for_the_whole_time_limit() {
-    use super::mac::cpu_limit_secs;
+    use super::unix::cpu_limit_secs;
     for (secs, cores) in [(600, 1), (600, 8), (600, 24), (10, 4)] {
         let limit = cpu_limit_secs(secs, cores);
         assert!(limit >= secs * cores, "{secs} s on {cores} cores: {limit}");
@@ -991,10 +1033,10 @@ fn the_cpu_time_limit_leaves_room_for_every_core_for_the_whole_time_limit() {
     assert_eq!(cpu_limit_secs(u64::MAX, 64), u64::MAX);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_process_limit_is_the_users_count_plus_the_commands_share() {
-    use super::mac::process_limit;
+    use super::unix::process_limit;
     assert_eq!(process_limit(300, 64, 2_666), 364);
     // Never above the system's own limit for the user.
     assert_eq!(process_limit(2_650, 64, 2_666), 2_666);
@@ -1073,7 +1115,7 @@ async fn without_a_shell_the_command_is_refused_and_nothing_runs() {
 /// `sandbox-probe` binary (built by CI before these tests). One at a time:
 /// a fork loop next to a heartbeat test would make timings depend on each
 /// other.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod processes {
     use std::path::PathBuf;
     use std::time::Instant;
@@ -1106,10 +1148,10 @@ mod processes {
         built_probe()
     }
 
-    /// The probe commands run: macOS's sandbox keeps commands out of the
-    /// home, where CI checks the code out and builds it, so it is copied once
-    /// to a temporary folder outside the home.
-    #[cfg(target_os = "macos")]
+    /// The probe commands run: the sandbox keeps commands out of the home,
+    /// where CI checks the code out and builds it, so it is copied once to a
+    /// temporary folder outside the home.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn probe() -> PathBuf {
         static COPY: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
         COPY.get_or_init(|| {
@@ -1169,7 +1211,17 @@ mod processes {
         read.is_ok() && code == STILL_ACTIVE.0 as u32
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    fn alive(pid: u32) -> bool {
+        // A zombie has ended; it only waits to be reaped.
+        std::fs::read_to_string(format!("/proc/{pid}/status")).is_ok_and(|status| {
+            !status
+                .lines()
+                .any(|line| line.starts_with("State:\tZ") || line.starts_with("State:\tX"))
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     fn alive(pid: u32) -> bool {
         let pid = libc::pid_t::try_from(pid).unwrap();
         if unsafe { libc::kill(pid, 0) } != 0 {
@@ -1218,11 +1270,11 @@ mod processes {
     }
 
     struct Folders {
-        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        #[cfg_attr(windows, allow(dead_code))]
         dir: tempfile::TempDir,
         folder: PathBuf,
         /// Shodh's data folder of the run, which holds `scratch`.
-        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        #[cfg_attr(windows, allow(dead_code))]
         data: PathBuf,
         scratch: PathBuf,
     }
@@ -1412,6 +1464,11 @@ mod processes {
         assert!(!alive(pid), "process {pid} outlived its command");
     }
 
+    /// Where the system refuses the fork itself. Linux counts threads too, so
+    /// its backstop is far above a loop this long: there the watchdog's limit
+    /// (`a_command_with_too_many_processes_is_stopped`) and the backstop
+    /// (`a_command_starts_under_every_rule_and_limit`) have their own tests.
+    #[cfg(any(windows, target_os = "macos"))]
     #[tokio::test]
     async fn a_fork_loop_stops_at_the_process_limit() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -1472,10 +1529,10 @@ mod processes {
         assert!(left.iter().all(|&pid| !alive(pid)), "a child survived");
     }
 
-    /// macOS keeps a command's process limit with its watchdog: a command
-    /// holding more processes than its limit is stopped, with every one of
-    /// them.
-    #[cfg(target_os = "macos")]
+    /// macOS and Linux keep a command's process limit with the watchdog: a
+    /// command holding more processes than its limit is stopped, with every
+    /// one of them.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn a_command_with_too_many_processes_is_stopped() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -1504,11 +1561,13 @@ mod processes {
                     .collect()
             })
             .unwrap_or_default();
+        // Linux's watchdog may freeze the probe before it could print them.
+        #[cfg(target_os = "macos")]
         assert_eq!(left.len(), 20, "{}", outcome.output);
         assert!(left.iter().all(|&pid| !alive(pid)), "a child survived");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn every_process_of_a_fork_loop_is_stopped_when_it_ends() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -1598,8 +1657,8 @@ mod processes {
             let note = outcome.note.clone().unwrap_or_default();
             assert!(note.contains("memory limit (256 MB"), "{note}");
         }
-        // macOS: the watchdog ends the command.
-        #[cfg(target_os = "macos")]
+        // macOS and Linux: the watchdog ends the command.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             assert_eq!(outcome.state, CommandState::Killed, "{outcome:?}");
             assert!(
@@ -1707,14 +1766,14 @@ mod processes {
         assert!(outcome.output.contains("after"), "{outcome:?}");
     }
 
-    // ── macOS's sandbox ────────────────────────────────────────────────────
+    // ── The sandbox (macOS and Linux) ──────────────────────────────────────
 
     #[cfg(target_os = "macos")]
     use std::ffi::OsStr;
 
     /// A folder in the user's real home, removed afterwards: what the
     /// sandbox keeps commands out of.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn in_home() -> tempfile::TempDir {
         let home = dirs::home_dir().expect("the test needs a home folder");
         tempfile::Builder::new()
@@ -1723,12 +1782,12 @@ mod processes {
             .unwrap()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn canary() -> String {
         format!("canary{}", uuid::Uuid::new_v4().simple())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn the_sandbox_keeps_reads_and_changes_to_the_project_and_scratch_folders() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -1809,7 +1868,7 @@ mod processes {
         assert!(!home_write.exists());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn the_sandbox_blocks_outbound_connections() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -1865,7 +1924,7 @@ mod processes {
     /// An install the user approved in Creator mode gets the network: it
     /// connects over IP, yet never reaches a local service's Unix socket (an
     /// SSH agent, Docker).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn an_approved_install_connects_over_ip_but_never_to_a_unix_socket() {
         let _one = ONE_AT_A_TIME.lock().await;
@@ -2079,7 +2138,335 @@ mod processes {
         assert!(ran.is_file());
     }
 
-    #[cfg(target_os = "macos")]
+    // ── Linux's sandbox ────────────────────────────────────────────────────
+
+    /// `command`'s output and exit through the runner, on Linux.
+    #[cfg(target_os = "linux")]
+    async fn sandboxed(dirs: &Folders, id: &str, command: &str) -> CommandOutcome {
+        let (control, _started, _output) = run_control(id);
+        let outcome = run_contained(
+            spec_in(&dirs.folder, &dirs.scratch, command, 60, 1024),
+            shell(),
+            control,
+        )
+        .await;
+        assert_eq!(outcome.state, CommandState::Done, "{command}: {outcome:?}");
+        outcome
+    }
+
+    /// `command`'s output in the same shell, outside the runner.
+    #[cfg(target_os = "linux")]
+    fn direct(command: &str) -> String {
+        let ran = std::process::Command::new("/bin/bash")
+            .arg("-c")
+            .arg(command)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_starts_under_every_rule_and_limit() {
+        use super::super::linux::TASK_BACKSTOP;
+
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dirs = folders();
+        // A file Shodh has open without close-on-exec: no command gets it.
+        let open = std::fs::File::open("/etc/hostname").unwrap();
+        let descriptor = std::os::fd::AsRawFd::as_raw_fd(&open);
+        assert_eq!(
+            unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) },
+            0,
+            "the descriptor is inheritable"
+        );
+        let outcome = sandboxed(
+            &dirs,
+            "sandbox-rules-run",
+            "grep -E '^(NoNewPrivs|Seccomp):' /proc/self/status; echo \"tasks $(ulimit -u)\"; \
+             echo \"nice $(nice)\"; echo \"open $(cd /proc/$$/fd && echo *)\"",
+        )
+        .await;
+        let line = |name: &str| {
+            outcome
+                .output
+                .lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(|value| value.trim().to_string())
+                .unwrap_or_else(|| panic!("no {name}: {outcome:?}"))
+        };
+        assert_eq!(line("NoNewPrivs:"), "1");
+        assert_eq!(line("Seccomp:"), "2");
+        assert_eq!(line("nice "), "10");
+        let tasks: u64 = line("tasks ").parse().unwrap();
+        assert!(
+            (TASK_BACKSTOP..TASK_BACKSTOP + 20_000).contains(&tasks),
+            "{tasks}"
+        );
+        let descriptors = line("open ");
+        assert!(
+            !descriptors
+                .split_whitespace()
+                .any(|open| open == descriptor.to_string()),
+            "{descriptors} has {descriptor}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn no_command_reaches_a_service_without_the_network() {
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dirs = folders();
+        let sockets = tempfile::tempdir().unwrap();
+        let stream_at = sockets.path().join("stream.sock");
+        let stream = std::os::unix::net::UnixListener::bind(&stream_at).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let datagram_at = sockets.path().join("datagram.sock");
+        let datagram = std::os::unix::net::UnixDatagram::bind(&datagram_at).unwrap();
+        datagram.set_nonblocking(true).unwrap();
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        udp.set_nonblocking(true).unwrap();
+        let port = udp.local_addr().unwrap().port();
+        // Each prints its name when what it tried worked. The pair is made
+        // connected, then pointed at the service's socket.
+        let script = format!(
+            "import socket\n\
+             def attempt(name, what):\n\
+             \x20   try:\n\
+             \x20       what()\n\
+             \x20       print('reached', name)\n\
+             \x20   except OSError as e:\n\
+             \x20       print('refused', name, e.errno)\n\
+             attempt('stream', lambda: socket.socket(socket.AF_UNIX).connect({stream:?}))\n\
+             attempt('datagram', lambda: socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM).sendto(b'x', {datagram:?}))\n\
+             attempt('pair', lambda: socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)[0].sendto(b'x', {datagram:?}))\n\
+             attempt('udp', lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', {port})))\n\
+             attempt('listen', lambda: socket.create_server(('127.0.0.1', 0)))\n\
+             attempt('own pair', lambda: socket.socketpair())\n",
+            stream = stream_at.display().to_string(),
+            datagram = datagram_at.display().to_string(),
+        );
+        std::fs::write(dirs.folder.join("reach.py"), script).unwrap();
+        let names = ["stream", "datagram", "pair", "udp", "listen"];
+        let control = direct(&format!("cd {} && python3 reach.py", sh(&dirs.folder)));
+        for name in names {
+            assert!(
+                control.contains(&format!("reached {name}\n")),
+                "control: {control}"
+            );
+        }
+        while stream.accept().is_ok() {}
+        let mut buffer = [0u8; 8];
+        while datagram.recv(&mut buffer).is_ok() {}
+        while udp.recv(&mut buffer).is_ok() {}
+
+        let outcome = sandboxed(&dirs, "sandbox-sockets-run", "python3 reach.py").await;
+        for name in names {
+            assert!(
+                outcome
+                    .output
+                    .contains(&format!("refused {name} {}", libc::EPERM)),
+                "{outcome:?}"
+            );
+        }
+        // Programs still talk to their own children.
+        assert!(outcome.output.contains("reached own pair"), "{outcome:?}");
+        assert!(stream.accept().is_err(), "a connection arrived");
+        assert!(datagram.recv(&mut buffer).is_err(), "a datagram arrived");
+        assert!(udp.recv(&mut buffer).is_err(), "a packet arrived");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn no_command_reads_or_signals_shodhs_own_process() {
+        use super::super::landlock::{abi, SIGNALS_ABI};
+
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dirs = folders();
+        let me = std::process::id();
+        let reads = format!(
+            "for f in environ maps root/etc/hostname; do \
+             if head -c1 /proc/{me}/$f >/dev/null 2>&1; then echo \"read $f\"; \
+             else echo \"denied $f\"; fi; done; \
+             if ls /proc/{me}/cwd/ >/dev/null 2>&1; then echo read cwd/; else echo denied cwd/; fi"
+        );
+        let control = direct(&reads);
+        let outcome = sandboxed(&dirs, "sandbox-proc-run", &reads).await;
+        for file in ["environ", "maps", "cwd/", "root/etc/hostname"] {
+            assert!(control.contains(&format!("read {file}\n")), "{control}");
+            assert!(
+                outcome.output.contains(&format!("denied {file}\n")),
+                "{outcome:?}"
+            );
+        }
+        // Signals, from the Linux that can keep them in.
+        let signal = format!("kill -0 {me} && echo signalled; true");
+        assert!(direct(&signal).contains("signalled"));
+        let outcome = sandboxed(&dirs, "sandbox-signal-run", &signal).await;
+        let kept_in = abi().is_some_and(|abi| abi >= SIGNALS_ABI);
+        assert_eq!(
+            outcome.output.contains("signalled"),
+            !kept_in,
+            "{outcome:?}"
+        );
+    }
+
+    /// The rules of a policy over a home of the test's own, with credentials
+    /// in every place the policy names, as on macOS
+    /// (`the_real_profile_keeps_credentials_closed_wherever_they_are`).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_real_rules_keep_credentials_closed_wherever_they_are() {
+        use std::os::unix::process::CommandExt;
+
+        use super::super::linux::{Boundary, Prepared};
+        use super::super::policy::{resolved, PolicyInputs, SandboxPolicy};
+
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = resolved(dir.path());
+        let home = root.join("home");
+        let data = home.join(".local").join("share").join("shodh-test");
+        let scratch = scratch_dir(&data, "conv");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let cargo = home.join(".cargo");
+        let project = home.join("code").join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let secret = canary();
+        let elsewhere = root.join("elsewhere").join("aws");
+        let closed = [
+            home.join(".ssh").join("id_ed25519"),
+            home.join("notes.txt"),
+            home.join("code").join("another").join("notes.txt"),
+            home.join(".local")
+                .join("share")
+                .join("keyrings")
+                .join("login.keyring"),
+            cargo.join("credentials.toml"),
+            data.join("audit.db"),
+            scratch_dir(&data, "another").join("notes.txt"),
+            elsewhere.join("credentials"),
+        ];
+        for file in &closed {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, &secret).unwrap();
+        }
+        std::os::unix::fs::symlink(&elsewhere, home.join(".aws")).unwrap();
+        // A way around by name: a link in the project to a closed file.
+        std::os::unix::fs::symlink(&closed[0], project.join("key")).unwrap();
+        let tool = cargo.join("bin").join("tool");
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, "tool-ok").unwrap();
+        let beside = root.join("beside.txt");
+        std::fs::write(&beside, "beside-ok").unwrap();
+
+        let path = format!("{}:/usr/bin:/bin", cargo.join("bin").display());
+        let env = vec![
+            ("CARGO_HOME".to_string(), cargo.display().to_string()),
+            ("PATH".to_string(), path),
+        ];
+        let policy = |folder: &Path| {
+            SandboxPolicy::for_command(PolicyInputs {
+                folder,
+                scratch: &scratch,
+                data_dir: &data,
+                home: Some(&home),
+                env: &env,
+                tools: &[],
+            })
+            .unwrap()
+        };
+        let mut script = String::new();
+        for file in closed.iter().chain([&project.join("key")]) {
+            let file = sh(file);
+            script.push_str(&format!(
+                "if cat {file} >/dev/null 2>&1; then echo read {file}; else echo denied {file}; fi\n"
+            ));
+        }
+        let direct = direct(&script);
+        assert!(!direct.contains("denied"), "control: {direct}");
+        script.push_str(&format!(
+            "cat {tool}; echo; cat {beside}; echo\n\
+             echo after > made.txt && mkdir -p a b && mv made.txt a/ && mv a/made.txt b/ && echo project changed\n\
+             echo x > {beside} && echo beside changed\n\
+             : > {tool} && echo tool emptied\n\
+             ln {key} linked && echo key linked\n\
+             mv {project} {project}-moved && echo project moved\n\
+             ls {home} >/dev/null 2>&1 && echo home listed\n\
+             true\n",
+            tool = sh(&tool),
+            beside = sh(&beside),
+            key = sh(&closed[0]),
+            project = sh(&project),
+            home = sh(&home),
+        ));
+        let rules = Prepared::new(&policy(&project), &Boundary::system()).unwrap();
+        let mut command = std::process::Command::new("/bin/bash");
+        command
+            .arg("-c")
+            .arg(&script)
+            .current_dir(&project)
+            .env_clear();
+        // SAFETY: `enter` makes only system calls.
+        unsafe {
+            command.pre_exec(move || rules.enter());
+        }
+        let ran = command.output().unwrap();
+        let out = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(!out.contains("read "), "{out}");
+        for file in &closed {
+            assert!(out.contains(&format!("denied {}", file.display())), "{out}");
+        }
+        for expected in ["tool-ok", "beside-ok", "project changed"] {
+            assert!(out.contains(expected), "{expected}: {out}");
+        }
+        for refused in [
+            "beside changed",
+            "tool emptied",
+            "key linked",
+            "project moved",
+            "home listed",
+        ] {
+            assert!(!out.contains(refused), "{refused}: {out}");
+        }
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), "beside-ok");
+        assert_eq!(std::fs::read_to_string(&tool).unwrap(), "tool-ok");
+
+        // Landlock cannot close a folder inside an open one: a code folder
+        // that holds credentials is refused.
+        let config = home.join(".config");
+        std::fs::create_dir_all(config.join("gh")).unwrap();
+        let refused = Prepared::new(&policy(&config), &Boundary::system()).unwrap_err();
+        assert!(refused.contains("holds credentials"), "{refused}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn without_a_kernel_sandbox_the_command_is_refused_and_nothing_runs() {
+        use super::super::linux::Boundary;
+
+        let _one = ONE_AT_A_TIME.lock().await;
+        let dirs = folders();
+        let spec = || spec_in(&dirs.folder, &dirs.scratch, "echo ran > ran.txt", 30, 1024);
+        for landlock in [None, Some(2)] {
+            let (control, started, _output) = run_control("sandbox-missing-run");
+            let outcome = run_bounded(spec(), shell(), Boundary { landlock }, control).await;
+            assert_eq!(outcome.state, CommandState::Refused, "{outcome:?}");
+            let note = outcome.note.clone().unwrap_or_default();
+            assert!(note.contains("Linux 6.2 or newer"), "{note}");
+            assert_eq!(started.load(Ordering::SeqCst), 0);
+            assert!(!dirs.folder.join("ran.txt").exists());
+        }
+        // Control: with the system's, the same command runs.
+        let (control, started, _output) = run_control("sandbox-control-run");
+        let outcome = run_bounded(spec(), shell(), Boundary::system(), control).await;
+        assert_eq!(outcome.exit_code, Some(0), "{outcome:?}");
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        assert!(dirs.folder.join("ran.txt").is_file());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn everyday_commands_work_in_the_sandbox_in_a_project_in_the_home() {
         let _one = ONE_AT_A_TIME.lock().await;

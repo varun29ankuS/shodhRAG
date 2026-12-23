@@ -159,8 +159,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
 ] }
 
-# Code mode's command runner on macOS (harness/run_command/mac.rs: process
-# groups, CPU limits, the memory watchdog).
+# Code mode's command runner on macOS and Linux (harness/run_command/mac.rs and
+# linux.rs: process groups, CPU limits, the memory watchdog, Linux's sandbox).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

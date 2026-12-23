@@ -263,6 +263,7 @@ pub fn run() {
                 Ok(path) => tracing::info!("Shodh {} log: {:?}", app.package_info().version, path),
                 Err(e) => tracing::warn!("The log file could not be opened: {}", e),
             }
+            updater::log_install_kind();
             // The main window is created here rather than from the config, so
             // its WebView storage follows the profile. Logged on both sides so
             // a startup that never shows a window says which side it stopped on.

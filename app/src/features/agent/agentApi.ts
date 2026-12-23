@@ -143,6 +143,8 @@ export interface CodeSettings {
 export interface BuildTrustStatus {
   /** Commands are sandboxed on this system: builds and tests run by themselves anyway. */
   sandboxed: boolean;
+  /** A sandboxed command can still stop the user's other programs on this computer (Linux before 6.12). */
+  commandsCanSignal: boolean;
   /** The user trusts the workspace, and its build files are as they were then. */
   trusted: boolean;
   /** Trust was given, but the project changed since (what changed). */

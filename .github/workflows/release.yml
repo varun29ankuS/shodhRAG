@@ -13,7 +13,8 @@ name: Release
 #   create-release  a draft release named after the tag (body from
 #                   .github/release-notes.md); a re-run reuses its draft.
 #   pr-key          a throwaway updater key made for this run (every run).
-#   build           the Windows NSIS installer and the Apple Silicon dmg, built
+#   build           the Windows NSIS installer, the Apple Silicon dmg and the
+#                   Linux x64 .deb and AppImage, built
 #                   (tauri build --no-bundle) and bundled (tauri bundle) with
 #                   no release key: the bundler's update-bundle signature is
 #                   made with this run's throwaway key and discarded. The app
@@ -29,7 +30,8 @@ name: Release
 #                   binary), since what the build started outlives its steps.
 #                   Only downloads with the recorded SHA-256 are signed, in one
 #                   step, the only one to see the release key: the .sig of the
-#                   Windows installer and of the macOS .app.tar.gz, which
+#                   Windows installer, of the macOS .app.tar.gz and of the two
+#                   Linux packages, which
 #                   installed apps check before they update. Uploads them, the
 #                   dmg alongside, under the names launch-*, verify and publish
 #                   read. In the `release` environment; no write token.
@@ -66,12 +68,19 @@ name: Release
 #                   silently and started on a separate profile with the same
 #                   probe (hit test, pixels, the layers hidden again).
 #                   Publishing waits for it.
+#   launch-linux    the .deb and the AppImage desktop-sign uploaded, on the
+#                   oldest and the newest Ubuntu runner: the .deb installed with
+#                   apt (its dependencies checked in clean Ubuntu and Debian
+#                   containers too), the AppImage run as downloaded, each
+#                   started with an empty home on a virtual display until the
+#                   main window reports ready, photographed, and closed like a
+#                   user closes it. Publishing waits for it.
 #   publish         (environment `release`, one at a time across releases)
 #                   checks the artifacts' signatures with the release key,
-#                   stages the eight release files with latest.json, and the
-#                   versionless copies of the three installers
-#                   (Shodh_x64-setup.exe, Shodh_aarch64.dmg, Shodh_android.apk:
-#                   the releases/latest/download links README.md and site/
+#                   stages the release files with latest.json, and the
+#                   versionless copies of the installers
+#                   (Shodh_x64-setup.exe, Shodh_aarch64.dmg, Shodh_amd64.deb,
+#                   Shodh_amd64.AppImage, Shodh_android.apk: the releases/latest/download links README.md and site/
 #                   give), uploads them to the draft, downloads the draft and
 #                   verifies it (scripts/release/verify.mjs release): exactly
 #                   the expected files, none empty, each copy the same file as
@@ -104,7 +113,7 @@ name: Release
 # Build-only runs (called by ci.yml without a tag: on pull requests whose
 # changed files can affect the installers or the phone app, on every master
 # push and in the nightly run): plan, pr-key, build, desktop-sign, android,
-# android-sign, launch-macos and launch-windows, then verify checks the
+# android-sign, launch-macos, launch-windows and launch-linux, then verify checks the
 # installers the signing jobs uploaded, with update bundles signed by a
 # throwaway key made for that run (pr-key), and the APK signed by a throwaway
 # Android key android-sign makes for itself: pull requests never see a release
@@ -139,6 +148,11 @@ name: Release
 # x86_64-apple-darwin"). Microsoft's last x86_64 macOS release (1.23.2) is
 # older than the ONNX Runtime API 27 that ort requires, so an Intel build
 # needs ONNX Runtime built from source.
+#
+# Linux is built on Ubuntu 24.04, not older: the same prebuilt ONNX Runtime
+# calls glibc 2.38's __isoc23_strtol family, so it does not link on 22.04
+# (glibc 2.35). What the build then needs is checked against
+# LINUX_GLIBC_FLOOR: Ubuntu 24.04, Debian 13 or newer.
 
 on:
   push:
@@ -402,6 +416,7 @@ jobs:
     outputs:
       windows-x64-sha256: ${{ steps.digest.outputs.windows-x64 }}
       macos-aarch64-sha256: ${{ steps.digest.outputs.macos-aarch64 }}
+      linux-x64-sha256: ${{ steps.digest.outputs.linux-x64 }}
     strategy:
       fail-fast: false
       matrix:
@@ -417,11 +432,24 @@ jobs:
             target: aarch64-apple-darwin
             bundles: app,dmg
             rustflags: ''
+          - name: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            rustflags: ''
     runs-on: ${{ matrix.runner }}
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       BUILD_TARGET: ${{ matrix.target }}
       BUILD_BUNDLES: ${{ matrix.bundles }}
+      # The newest glibc the Linux app may need: Ubuntu 24.04's. README.md and
+      # the .deb's own dependency (app/src-tauri/tauri.linux.conf.json) say it.
+      LINUX_GLIBC_FLOOR: '2.39'
+      # The files the AppImage is built with ("Fetch the AppImage tools").
+      APPRUN_SHA256: f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f
+      LINUXDEPLOY_SHA256: 36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62
+      APPIMAGE_PLUGIN_SHA256: 992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3
+      APPIMAGE_RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
       PUBLISH: ${{ needs.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -467,7 +495,11 @@ jobs:
       # with lancedb 0.41). prefix-key starts both platforms' entries over;
       # change it here and in ci.yml's footprint job together (they share
       # the Windows entry) when a change replaces most dependency builds.
+      # Linux keeps no entry (see the cache budget at the top of ci.yml): a
+      # fourth release build's would evict the others, and its cold build fits
+      # the job's limit.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2  # zizmor: ignore[cache-poisoning]
+        if: matrix.name != 'linux-x64'
         with:
           prefix-key: v1-rust
           shared-key: release-${{ matrix.target }}
@@ -492,6 +524,9 @@ jobs:
           fi
           if [ -d target/release ]; then
             echo "Rust cache restored: $(du -sh target/release | cut -f1) in target/release"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            echo "No Rust cache on Linux: this build compiles every dependency"
+            df -h .
           else
             echo "::warning::No Rust cache entry was restored for ${BUILD_TARGET}: this build compiles every dependency, up to 125 minutes of cargo on a slow macOS runner against the job's 130-minute limit. The entry was evicted (the repository's caches are over GitHub's 10 GB) or its key changed."
           fi
@@ -507,6 +542,10 @@ jobs:
       - name: Install Protobuf compiler (macOS)
         if: runner.os == 'macOS'
         run: brew install protobuf
+
+      - name: System libraries and Protobuf compiler (Linux)
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
 
       - uses: ./.github/actions/onnxruntime
         id: ort
@@ -662,6 +701,33 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # What the bundler builds the AppImage with. It downloads the first three
+      # itself, unchecked, unless its tools folder has them; the plugin would
+      # then fetch the runtime, the program every AppImage starts with. All of
+      # it is in, or writes, the file the release key signs, so each is a fixed
+      # release with its SHA-256 here. The names and the linuxdeploy commit are
+      # tauri-bundler's (linuxdeploy.rs, prepare_tools): when a new Tauri CLI
+      # wants others, "The AppImage was built with the pinned tools" fails.
+      - name: Fetch the AppImage tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          tools="$HOME/.cache/tauri"
+          mkdir -p "$tools"
+          fetch() {
+            curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o "$1" "$3"
+            echo "$2  $1" | sha256sum --check --strict
+            chmod 0755 "$1"
+          }
+          fetch "$tools/AppRun-x86_64" "$APPRUN_SHA256" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          fetch "$tools/linuxdeploy-07333c6-x86_64.AppImage" "$LINUXDEPLOY_SHA256" \
+            https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage
+          fetch "$tools/linuxdeploy-plugin-appimage.AppImage" "$APPIMAGE_PLUGIN_SHA256" \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+          fetch "$RUNNER_TEMP/appimage-runtime" "$APPIMAGE_RUNTIME_SHA256" \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+
       # The installers and the update bundles. With update bundles enabled
       # the bundler signs them and needs a key: always this run's throwaway
       # key, never the release key, and the .sig files it writes are not
@@ -678,7 +744,50 @@ jobs:
           set -euo pipefail
           export TAURI_SIGNING_PRIVATE_KEY="${RUNNER_TEMP}/pr-key/updater.key"
           export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-          npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF"
+          if [ "$RUNNER_OS" = Linux ]; then
+            # linuxdeploy-plugin-appimage's variable for the runtime to use.
+            export LDAI_RUNTIME_FILE="$RUNNER_TEMP/appimage-runtime"
+            npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF" 2>&1 | tee "$RUNNER_TEMP/bundle.log"
+          else
+            npm run tauri -- bundle --ci --bundles "$BUILD_BUNDLES" --config "$CONF"
+          fi
+
+      # The bundler downloaded nothing, its tools are still the pinned files
+      # (it blanks linuxdeploy's three AppImage marker bytes, 8 to 10, itself),
+      # and the two of them that are inside the AppImage are byte for byte the
+      # pinned ones: the launcher, and the runtime but for the digest that
+      # appimagetool writes into its .digest_md5 section.
+      - name: The AppImage was built with the pinned tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          tools="$HOME/.cache/tauri"
+          if grep -i 'downloading' "$RUNNER_TEMP/bundle.log"; then
+            echo "::error::The bundler downloaded a tool this workflow does not pin (the lines above)"
+            exit 1
+          fi
+          work=$(mktemp -d)
+          cp "$tools/linuxdeploy-07333c6-x86_64.AppImage" "$work/linuxdeploy"
+          printf 'AI\002' | dd of="$work/linuxdeploy" bs=1 seek=8 conv=notrunc status=none
+          images=(target/release/bundle/appimage/*.AppImage)
+          image="$PWD/${images[0]}"
+          (cd "$work" && "$image" --appimage-extract AppRun.wrapped >/dev/null)
+          sha256sum --check --strict <<EOF
+          $APPRUN_SHA256  $tools/AppRun-x86_64
+          $LINUXDEPLOY_SHA256  $work/linuxdeploy
+          $APPIMAGE_PLUGIN_SHA256  $tools/linuxdeploy-plugin-appimage.AppImage
+          $APPIMAGE_RUNTIME_SHA256  $RUNNER_TEMP/appimage-runtime
+          $APPRUN_SHA256  $work/squashfs-root/AppRun.wrapped
+          EOF
+          runtime="$RUNNER_TEMP/appimage-runtime"
+          read -r offset size < <(readelf -SW "$runtime" | awk '{ for (i = 1; i <= NF; i++) if ($i == ".digest_md5") print $(i + 3), $(i + 4) }')
+          offset=$((16#$offset)); size=$((16#$size))
+          [ "$size" -eq 16 ] || { echo "::error::The runtime's digest section has $size bytes, not 16"; exit 1; }
+          head -c "$(stat -c %s "$runtime")" "$image" > "$work/runtime"
+          dd if=/dev/zero of="$work/runtime" bs=1 seek="$offset" count="$size" conv=notrunc status=none
+          cmp "$runtime" "$work/runtime" || { echo "::error::The AppImage does not start with the pinned runtime"; exit 1; }
+          rm -rf "$work"
+          echo "The AppImage has the pinned launcher and runtime, and the bundler downloaded nothing"
 
       # What the installer ships: the app binary's non-system libraries and
       # the installer's file list. Search and OCR models are downloaded at
@@ -778,6 +887,55 @@ jobs:
           ls -la "$mount"
           hdiutil detach "$mount" >/dev/null
 
+      # The newest glibc the app and the AppImage's libraries ask for (what
+      # decides the oldest distribution they start on), the tray library, which
+      # is loaded while the app runs, the AppImage's xdg-open, and that neither
+      # package holds a model. Whether every library the app links is there
+      # shows in launch-linux, which installs and starts both.
+      - name: Check the packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle="$PWD/target/release/bundle"
+          debs=("$bundle"/deb/*.deb); images=("$bundle"/appimage/*.AppImage)
+          if [ "${#debs[@]}" -ne 1 ] || [ "${#images[@]}" -ne 1 ]; then
+            echo "::error::Expected one .deb and one AppImage, found: ${debs[*]} ${images[*]}"
+            exit 1
+          fi
+          ls -l "${debs[0]}" "${images[0]}"
+          work=$(mktemp -d)
+          dpkg-deb --info "${debs[0]}"
+          dpkg-deb --extract "${debs[0]}" "$work/deb"
+          (cd "$work" && "${images[0]}" --appimage-extract >/dev/null)
+          exe="$work/deb/usr/bin/Shodh"
+          image_exe="$work/squashfs-root/usr/bin/Shodh"
+          for file in "$exe" "$image_exe"; do
+            test -x "$file" || { echo "::error::$file is missing or not executable"; exit 1; }
+            newest=$(objdump -T "$file" | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n 1)
+            echo "$file needs up to $newest and $(objdump -T "$file" | grep -oE 'GLIBCXX_[0-9.]+' | sort -uV | tail -n 1)"
+            if [ "$(printf '%s\n' "$newest" "GLIBC_$LINUX_GLIBC_FLOOR" | sort -V | tail -n 1)" != "GLIBC_$LINUX_GLIBC_FLOOR" ]; then
+              echo "::error::The app needs $newest; README.md promises it starts from glibc $LINUX_GLIBC_FLOOR"
+              exit 1
+            fi
+          done
+          readelf -d "$exe" | grep NEEDED
+          # The bundled libraries must not need a newer glibc either.
+          while IFS= read -r lib; do
+            newest=$(objdump -T "$lib" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -n 1 || true)
+            if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "GLIBC_$LINUX_GLIBC_FLOOR" | sort -V | tail -n 1)" != "GLIBC_$LINUX_GLIBC_FLOOR" ]; then
+              echo "::error::$lib in the AppImage needs $newest"
+              exit 1
+            fi
+          done < <(find "$work/squashfs-root" -type f -name '*.so*')
+          # The tray's library is loaded while the app runs, so ldd never misses it.
+          grep -q libayatana-appindicator3-1 <<<"$(dpkg-deb --field "${debs[0]}" Depends)" || { echo "::error::The .deb does not depend on the tray library"; exit 1; }
+          test -n "$(find "$work/squashfs-root" -name 'lib*appindicator3.so*')" || { echo "::error::The AppImage has no tray library"; exit 1; }
+          test -x "$work/squashfs-root/usr/bin/xdg-open" || { echo "::error::The AppImage has no xdg-open launcher"; exit 1; }
+          models=$(find "$work" -name '*.onnx' -o -name '*.gguf' -o -name '*.safetensors')
+          [ -z "$models" ] || { echo "::error::The packages contain model files: $models"; exit 1; }
+          rm -rf "$work"
+
       # The agent runtime (omp) is not in the installer: the app downloads
       # the pinned release for its platform at first use and checks its
       # SHA-256 (crates/shodh-rag/src/harness/sidecar.rs). This checks that
@@ -792,6 +950,7 @@ jobs:
           case "$BUILD_TARGET" in
             x86_64-pc-windows-msvc) asset=omp-windows-x64.exe ;;
             aarch64-apple-darwin) asset=omp-darwin-arm64 ;;
+            x86_64-unknown-linux-gnu) asset=omp-linux-x64 ;;
           esac
           base="https://github.com/can1357/oh-my-pi/releases/download/v${version}"
           dir=$(mktemp -d)
@@ -814,8 +973,8 @@ jobs:
         run: python -I scripts/ci/ort_archive.py verify
 
       # What desktop-sign signs and passes on: the Windows installer (also
-      # its update bundle), or the dmg and the macOS update bundle, in one
-      # folder under the bundler's names (a .sig names the file it signs),
+      # its update bundle), the dmg and the macOS update bundle, or the .deb
+      # and the AppImage (each its own update bundle), in one folder under the bundler's names (a .sig names the file it signs),
       # without the throwaway key's .sig files. SHA256SUMS lists them; its
       # SHA-256 is this leg's job output, which desktop-sign checks.
       - name: The bundles and their digest
@@ -835,6 +994,9 @@ jobs:
           }
           if [ "$RUNNER_OS" = Windows ]; then
             one "$bundle"/nsis/*-setup.exe
+          elif [ "$RUNNER_OS" = Linux ]; then
+            one "$bundle"/deb/*.deb
+            one "$bundle"/appimage/*.AppImage
           else
             one "$bundle"/dmg/*.dmg
             one "$bundle"/macos/*.app.tar.gz
@@ -871,7 +1033,7 @@ jobs:
   # checksum-verified Tauri CLI binary. It signs only downloads whose
   # SHA256SUMS has the SHA-256 the build recorded, in one step, the only one
   # that sees the key, and uploads them with their .sig under the names
-  # launch-macos, launch-windows, verify and publish read. Build-only runs
+  # launch-macos, launch-windows, launch-linux, verify and publish read. Build-only runs
   # sign through the same steps with this run's throwaway key. A compromised
   # build can still make bundles that this job signs for this release; it can
   # no longer read the key and sign anything else.
@@ -900,6 +1062,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       WINDOWS_SHA256: ${{ needs.build.outputs.windows-x64-sha256 }}
       MACOS_SHA256: ${{ needs.build.outputs.macos-aarch64-sha256 }}
+      LINUX_SHA256: ${{ needs.build.outputs.linux-x64-sha256 }}
     steps:
       - name: Download the Windows bundles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -913,10 +1076,16 @@ jobs:
           name: macos-aarch64-bundles
           path: ${{ runner.temp }}/desktop/macos-aarch64
 
+      - name: Download the Linux bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: linux-x64-bundles
+          path: ${{ runner.temp }}/desktop/linux-x64
+
       # Each download holds exactly the files its SHA256SUMS lists, with
       # those digests, and SHA256SUMS has the SHA-256 the build leg recorded.
-      # Then exactly the Windows installer, and the dmg and the macOS update
-      # bundle.
+      # Then exactly the Windows installer, the dmg and the macOS update
+      # bundle, and the .deb and the AppImage.
       - name: The downloads are the bundles the build made
         run: |
           set -euo pipefail
@@ -939,6 +1108,7 @@ jobs:
           }
           check windows-x64 "$WINDOWS_SHA256"
           check macos-aarch64 "$MACOS_SHA256"
+          check linux-x64 "$LINUX_SHA256"
           win="$RUNNER_TEMP/desktop/windows-x64"
           mac="$RUNNER_TEMP/desktop/macos-aarch64"
           setup=("$win"/*-setup.exe); dmg=("$mac"/*.dmg); app=("$mac"/*.app.tar.gz)
@@ -951,9 +1121,17 @@ jobs:
             echo "::error::Expected only the dmg and the macOS update bundle, found: ${macos_files[*]}"
             exit 1
           fi
+          linux="$RUNNER_TEMP/desktop/linux-x64"
+          deb=("$linux"/*.deb); appimage=("$linux"/*.AppImage); linux_files=("$linux"/*)
+          if [ "${#deb[@]}" -ne 1 ] || [ "${#appimage[@]}" -ne 1 ] || [ "${#linux_files[@]}" -ne 2 ]; then
+            echo "::error::Expected only the .deb and the AppImage, found: ${linux_files[*]}"
+            exit 1
+          fi
           {
             echo "WINDOWS_BUNDLE=${setup[0]}"
             echo "MACOS_BUNDLE=${app[0]}"
+            echo "LINUX_DEB=${deb[0]}"
+            echo "LINUX_APPIMAGE=${appimage[0]}"
           } >> "$GITHUB_ENV"
 
       - name: The throwaway signing key (build-only runs)
@@ -1010,7 +1188,7 @@ jobs:
           else
             export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
           fi
-          for bundle in "$WINDOWS_BUNDLE" "$MACOS_BUNDLE"; do
+          for bundle in "$WINDOWS_BUNDLE" "$MACOS_BUNDLE" "$LINUX_DEB" "$LINUX_APPIMAGE"; do
             "$TAURI_CLI" signer sign --app-version "$VERSION" ${password[@]+"${password[@]}"} "$bundle"
             test -s "$bundle.sig" || { echo "::error::tauri signer wrote no $(basename "$bundle").sig"; exit 1; }
           done
@@ -1030,6 +1208,14 @@ jobs:
         with:
           name: shodh-macos-aarch64
           path: ${{ runner.temp }}/desktop/macos-aarch64
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload the Linux packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: shodh-linux-x64
+          path: ${{ runner.temp }}/desktop/linux-x64
           retention-days: 14
           if-no-files-found: error
 
@@ -2170,6 +2356,209 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+  # The Linux packages, as a user gets them, on the oldest and the newest
+  # Ubuntu runner. First what apt alone provides: in clean containers of the
+  # oldest distributions README.md names, the .deb installs and no library is
+  # missing. Then the installed .deb and the downloaded AppImage each start
+  # with an empty home, their own session bus, a window manager and a virtual
+  # display; there is no Secret Service and no tray on that bus, so closing the
+  # window must quit (background/tray_host.rs) and a missing keyring must not
+  # stop a start. Neither sets a WebKit or GTK variable the app does not set
+  # itself. The embedded-preview probe does not run here: on Linux a preview
+  # opens in its own window (creations/preview_window.rs).
+  launch-linux:
+    name: Launch (${{ matrix.package }}, ${{ matrix.runner }})
+    needs: [plan, desktop-sign]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success'
+      && needs.desktop-sign.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-26.04]
+        package: [deb, appimage]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: shodh-linux-x64
+          path: ${{ runner.temp }}/linux
+
+      - name: The .deb installs on clean systems with every library it needs
+        if: matrix.package == 'deb'
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
+          test -s "$deb"
+          # Tags of 2026-12-20, by digest.
+          for image in \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+            debian:13@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c; do
+            echo "::group::${image%@*}"
+            for attempt in 1 2 3 4 5; do
+              if docker pull --quiet "$image"; then break; fi
+              if [ "$attempt" -eq 5 ]; then echo "::error::${image%@*} could not be pulled in 5 attempts"; exit 1; fi
+              sleep $(( attempt * 15 ))
+            done
+            docker run --rm -v "$deb:/shodh.deb:ro" "$image" sh -euc '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq -o Acquire::Retries=3
+              apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 /shodh.deb >/dev/null
+              ldd /usr/bin/Shodh > /tmp/ldd
+              if grep "not found" /tmp/ldd; then echo "A library is missing"; exit 1; fi
+              test -e /usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1
+              test -s /usr/share/applications/Shodh.desktop
+              cat /usr/share/applications/Shodh.desktop'
+            echo "::endgroup::"
+            echo "- \`$(basename "$deb")\` installs on ${image%@*} with every library it links" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Install the virtual desktop
+        run: |
+          set -euo pipefail
+          sudo apt-get update -o Acquire::Retries=3
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+            dbus-daemon imagemagick openbox wmctrl x11-utils xvfb
+
+      - name: Install the .deb
+        if: matrix.package == 'deb'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 "$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
+
+      # An AppImage takes the graphics driver's libraries from the system
+      # (docs.appimage.org, "excludelist"): every desktop has them, a runner
+      # does not. Nothing else: its web engine has to be its own copy.
+      - name: Install a desktop's graphics libraries for the AppImage
+        if: matrix.package == 'appimage'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+            libcom-err2 libdrm2 libegl1 libexpat1 libfontconfig1 libfreetype6 libfribidi0 libgbm1 \
+            libgl1 libgmp10 libgpg-error0 libharfbuzz0b libwayland-client0 libx11-6 libx11-xcb1 \
+            libxcb1 zlib1g
+          if grep -q 'libwebkit2gtk-4\.1' <<<"$(ldconfig -p)"; then
+            echo "::error::This runner has WebKitGTK: the AppImage's own copy would go untested"
+            exit 1
+          fi
+
+      - name: Start it with an empty home, photograph it, close it
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/launch-evidence"
+          mkdir -p "$evidence"
+          Xvfb :99 -screen 0 1600x1000x24 >"$evidence/xvfb.log" 2>&1 &
+          export DISPLAY=:99
+          for _ in $(seq 50); do if xdpyinfo >/dev/null 2>&1; then break; fi; sleep 0.2; done
+          xdpyinfo >/dev/null
+          openbox >"$evidence/openbox.log" 2>&1 &
+
+          # The AppImage's xdg-open comes first on the app's PATH and starts the
+          # system's (here one that prints its environment), given the app's
+          # whole environment, without anything of the AppImage's in it.
+          opens_links_with_the_systems_libraries() {
+            local app path name environment own system="$RUNNER_TEMP/system-bin"
+            app=$(pgrep -o -x Shodh) || return 1
+            mapfile -d '' -t environment <"/proc/$app/environ"
+            printf '%s\n' "${environment[@]}" >"$evidence/appimage-environment.txt"
+            path=$(sed -n 's/^PATH=//p' "$evidence/appimage-environment.txt")
+            # Its launcher and GTK's set these: without them nothing is tested.
+            for name in LD_LIBRARY_PATH GTK_PATH GTK_EXE_PREFIX GIO_MODULE_DIR GDK_PIXBUF_MODULE_FILE; do
+              grep -q "^$name=.*/\.mount_" "$evidence/appimage-environment.txt" || { echo "$name does not name the AppImage"; return 1; }
+            done
+            own=$(env PATH="$path" /bin/sh -c 'command -v xdg-open') || return 1
+            echo "xdg-open: $own"
+            case "$own" in /tmp/.mount_*) ;; *) return 1 ;; esac
+            mkdir -p "$system"
+            printf '%s\n' '#!/bin/sh' env "echo \"opened \$1\"" > "$system/xdg-open"
+            chmod +x "$system/xdg-open"
+            env -i "${environment[@]}" PATH="${own%/*}:$system:/usr/bin:/bin" "$own" https://example.com \
+              >"$evidence/appimage-xdg-open.txt" || return 1
+            grep -qx 'opened https://example.com' "$evidence/appimage-xdg-open.txt" || return 1
+            ! grep -F '/.mount_' "$evidence/appimage-xdg-open.txt"
+          }
+
+          launch() {
+            local kind="$1" program="$2" want="$3"
+            local home="$RUNNER_TEMP/home-$kind" run="$RUNNER_TEMP/run-$kind" out="$evidence/$kind.out"
+            mkdir "$home" "$run"
+            chmod 700 "$run"
+            local data="$home/.local/share/com.shodh.rag-app"
+            local log="$data/logs/shodh.log" shot="$evidence/$kind.png" start pid status
+            echo "== $kind: $program"
+            start=$(date +%s)
+            # Nothing of the runner's environment: what a login gives, no more.
+            env -i HOME="$home" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/bash LANG=C.UTF-8 \
+              PATH=/usr/local/bin:/usr/bin:/bin DISPLAY="$DISPLAY" XDG_RUNTIME_DIR="$run" \
+              dbus-run-session -- "$program" >"$out" 2>&1 &
+            pid=$!
+            fail() {
+              echo "::error::$kind: $1"
+              import -window root "$evidence/$kind-failed.png" || true
+              cp "$log" "$evidence/$kind.log" 2>/dev/null || true
+              tail -n 60 "$out" "$log" 2>/dev/null || true
+              exit 1
+            }
+            until grep -q 'Main window ready' "$log" 2>/dev/null; do
+              kill -0 "$pid" 2>/dev/null || fail "it ended before its main window was ready"
+              if [ $(( $(date +%s) - start )) -ge 120 ]; then fail "no 'Main window ready' in 120 s"; fi
+              sleep 1
+            done
+            echo "Ready after $(( $(date +%s) - start )) s"
+            grep -qF "App data directory: \"$data\"" "$log" || fail "it did not use $data"
+            # It knows which package it came in, which decides what an update does.
+            grep -qF "Updates: $want" "$log" || fail "it does not know it is a $kind ($(grep -F 'Updates: ' "$log" || echo 'no line'))"
+            sleep 5
+            wmctrl -l | tee "$evidence/$kind-windows.txt"
+            if [ "$kind" = appimage ]; then opens_links_with_the_systems_libraries || fail "its xdg-open is missing or keeps the AppImage's libraries"; fi
+            import -window root "$shot"
+            # A blank window (a web page that never painted) has a handful of colours.
+            local colours
+            colours=$(identify -format '%k' "$shot")
+            echo "$colours colours on screen"
+            [ "$colours" -ge 200 ] || fail "the window looks blank ($colours colours)"
+            sleep 15
+            kill -0 "$pid" 2>/dev/null || fail "it did not stay up"
+            # The window's own close button. No tray shows here, so it quits.
+            wmctrl -F -c Shodh || fail "no window titled Shodh to close"
+            local closing
+            closing=$(date +%s)
+            while kill -0 "$pid" 2>/dev/null; do
+              if [ $(( $(date +%s) - closing )) -ge 20 ]; then fail "still running 20 s after its window was closed"; fi
+              sleep 0.5
+            done
+            status=0
+            wait "$pid" || status=$?
+            [ "$status" -eq 0 ] || fail "it exited with $status"
+            grep -qF 'Shodh quit: connectors and agent sessions stopped' <<<"$(tail -n 1 "$log")" || fail "the log does not end with a clean quit"
+            cp "$log" "$evidence/$kind.log"
+            echo "- $kind on ${ImageOS:-this runner}: ready, stayed up, quit cleanly when its window closed" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ "$PACKAGE" = deb ]; then
+            launch deb /usr/bin/Shodh Deb
+          else
+            image="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.AppImage"
+            chmod +x "$image"
+            launch appimage "$image" Itself
+          fi
+
+      - name: Upload the screenshots and the app's logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux-launch-evidence-${{ matrix.package }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/launch-evidence
+          retention-days: 14
+          if-no-files-found: warn
+
   verify:
     name: Verify the installers
     needs: [plan, desktop-sign, android-sign]
@@ -2266,16 +2655,22 @@ jobs:
           if git cat-file -e "refs/tags/${tag}:scripts/release/android.mjs" 2>/dev/null; then android=true; else android=false; fi
           echo "The Android app is part of ${tag}: ${android}"
           echo "android=${android}" >> "$GITHUB_OUTPUT"
+          # The Linux packages likewise, from the first tag that configures them.
+          if git cat-file -e "refs/tags/${tag}:app/src-tauri/tauri.linux.conf.json" 2>/dev/null; then linux=true; else linux=false; fi
+          echo "The Linux packages are part of ${tag}: ${linux}"
+          echo "linux=${linux}" >> "$GITHUB_OUTPUT"
 
       - name: Verify it as a release
         env:
           TAG: ${{ steps.latest.outputs.tag }}
           ANDROID: ${{ steps.latest.outputs.android }}
+          LINUX: ${{ steps.latest.outputs.linux }}
         run: |
           set -euo pipefail
           node scripts/release/versions.mjs check --tag "$TAG" --root "$RUNNER_TEMP/tagged"
           flags=()
           if [ "$ANDROID" != true ]; then flags+=(--no-android); fi
+          if [ "$LINUX" != true ]; then flags+=(--no-linux); fi
           node scripts/release/verify.mjs release --config "$RUNNER_TEMP/tagged/app/src-tauri/tauri.conf.json" \
             --release-json "$RUNNER_TEMP/release.json" --dir "$RUNNER_TEMP/assets" --tag "$TAG" --repo "$GITHUB_REPOSITORY" \
             ${flags[@]+"${flags[@]}"}
@@ -2283,12 +2678,17 @@ jobs:
       - name: What installed apps fetch
         env:
           TAG: ${{ steps.latest.outputs.tag }}
+          LINUX: ${{ steps.latest.outputs.linux }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release/verify.mjs smoke --tag "$TAG" --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -euo pipefail
+          flags=()
+          if [ "$LINUX" != true ]; then flags+=(--no-linux); fi
+          node scripts/release/verify.mjs smoke --tag "$TAG" --repo "$GITHUB_REPOSITORY" ${flags[@]+"${flags[@]}"}
 
   publish:
     name: Verify and publish
-    needs: [plan, create-release, desktop-sign, android-sign, launch-macos, launch-windows]
+    needs: [plan, create-release, desktop-sign, android-sign, launch-macos, launch-windows, launch-linux]
     # A skipped ancestor makes the implicit success() false: when build needed pr-key,
     # which was then skipped on publishing runs, this job was skipped and the release
     # stayed an empty draft (v0.0.11, run 43993975752). Each result is checked directly,
@@ -2300,7 +2700,8 @@ jobs:
       && needs.desktop-sign.result == 'success'
       && needs.android-sign.result == 'success'
       && needs.launch-macos.result == 'success'
-      && needs.launch-windows.result == 'success' }}
+      && needs.launch-windows.result == 'success'
+      && needs.launch-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

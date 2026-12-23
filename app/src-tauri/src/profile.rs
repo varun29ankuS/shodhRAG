@@ -123,6 +123,15 @@ pub fn active() -> &'static Profile {
     ACTIVE.get().unwrap_or(&NORMAL)
 }
 
+/// The user's Documents folder. On Linux it is known only where `xdg-user-dirs`
+/// set the user's folders up; without it, `~/Documents`, as that names it.
+pub fn documents_dir<R: Runtime>(app: &impl Manager<R>) -> Result<PathBuf, String> {
+    let found = app.path().document_dir();
+    #[cfg(target_os = "linux")]
+    let found = found.or_else(|_| app.path().home_dir().map(|home| home.join("Documents")));
+    found.map_err(|e| format!("The Documents folder is unavailable ({e})"))
+}
+
 /// The folder all app data lives in: the separate profile's folder, else the
 /// platform app data folder.
 pub fn app_data_dir<R: Runtime, M: Manager<R>>(app: &M) -> tauri::Result<PathBuf> {

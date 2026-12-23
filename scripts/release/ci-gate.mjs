@@ -34,6 +34,8 @@ export const REQUIRED_CHECKS = [
   "Built-in model with the app's tools",
   'macOS build + OCR tests (shodh-rag)',
   'macOS: built-in models',
+  'Linux tests',
+  'Linux app tests',
   'macOS app: screen context',
   'Library store (0.0.10 upgrade, ANN recall)',
   'Retrieval eval',

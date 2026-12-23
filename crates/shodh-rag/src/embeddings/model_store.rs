@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::e5::E5Variant;
+use crate::download_retry::{self, Retries, Temporary};
 
 /// Directory (under the model root) holding the E5 embedding model.
 pub const E5_DIR: &str = "multilingual-e5-base";
@@ -322,30 +323,79 @@ pub enum ModelStoreError {
     Task(String),
 }
 
-/// Start of a [`ByteSource`] error that means the request never got an answer
-/// (no connection, or no reply in time), as opposed to an HTTP error or a broken body.
-pub const UNREACHABLE_PREFIX: &str = "unreachable: ";
+/// Why a [`ByteSource`] opened no stream. Made from a text, it is a failure that stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceError {
+    pub message: String,
+    /// The request never got an answer (no connection, or no reply in time), as opposed
+    /// to an HTTP error or a refusal.
+    pub unreachable: bool,
+    /// Trying again may work.
+    pub temporary: Option<Temporary>,
+}
+
+impl From<String> for SourceError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            unreachable: false,
+            temporary: None,
+        }
+    }
+}
+
+impl From<&str> for SourceError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+/// Why one try at a file ended before the file was complete.
+struct Interrupted {
+    error: ModelStoreError,
+    temporary: Option<Temporary>,
+}
+
+impl From<ModelStoreError> for Interrupted {
+    fn from(error: ModelStoreError) -> Self {
+        Self {
+            error,
+            temporary: None,
+        }
+    }
+}
+
+impl Interrupted {
+    fn may_pass(error: ModelStoreError) -> Self {
+        Self {
+            error,
+            temporary: Some(Temporary::default()),
+        }
+    }
+
+    fn by_source(artifact: &str, error: SourceError) -> Self {
+        let SourceError {
+            message,
+            unreachable,
+            temporary,
+        } = error;
+        let artifact = artifact.to_string();
+        Self {
+            error: if unreachable {
+                tracing::warn!(artifact, %message, "a search model download could not connect");
+                ModelStoreError::Unreachable { artifact }
+            } else {
+                ModelStoreError::Download { artifact, message }
+            },
+            temporary,
+        }
+    }
+}
 
 impl ModelStoreError {
     /// The download could not connect: the user is likely offline.
     pub fn is_unreachable(&self) -> bool {
         matches!(self, Self::Unreachable { .. })
-    }
-
-    /// A download error from a source's message ([`UNREACHABLE_PREFIX`] marks a
-    /// request that never got an answer).
-    fn download(artifact: &str, message: String) -> Self {
-        if message.starts_with(UNREACHABLE_PREFIX) {
-            tracing::warn!(artifact, %message, "a search model download could not connect");
-            Self::Unreachable {
-                artifact: artifact.to_string(),
-            }
-        } else {
-            Self::Download {
-                artifact: artifact.to_string(),
-                message,
-            }
-        }
     }
 
     fn io(path: &Path, source: std::io::Error) -> Self {
@@ -371,7 +421,7 @@ pub struct OpenedStream {
 #[async_trait]
 pub trait ByteSource: Send + Sync {
     /// Open `url`, asking for bytes from `offset` onwards.
-    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String>;
+    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, SourceError>;
 }
 
 /// Asked before every request of an [`HttpByteSource`]: a reason refuses it.
@@ -408,20 +458,18 @@ impl HttpByteSource {
 
 #[async_trait]
 impl ByteSource for HttpByteSource {
-    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String> {
+    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, SourceError> {
         if let Some(reason) = self.gate.as_ref().and_then(|gate| gate()) {
-            return Err(reason);
+            return Err(reason.into());
         }
         let mut request = self.client.get(url);
         if offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
-        let response = request.send().await.map_err(|e| {
-            if e.is_connect() || e.is_timeout() {
-                format!("{UNREACHABLE_PREFIX}{e}")
-            } else {
-                e.to_string()
-            }
+        let response = request.send().await.map_err(|e| SourceError {
+            message: e.to_string(),
+            unreachable: e.is_connect() || e.is_timeout(),
+            temporary: download_retry::of_request(&e),
         })?;
         let status = response.status();
         let start = if status == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -432,7 +480,11 @@ impl ByteSource for HttpByteSource {
             // The partial file no longer matches the remote; start over.
             return self.open(url, 0).await;
         } else {
-            return Err(format!("HTTP {status}"));
+            return Err(SourceError {
+                message: format!("HTTP {status}"),
+                unreachable: false,
+                temporary: download_retry::of_status(status, response.headers()),
+            });
         };
         let stream = response
             .bytes_stream()
@@ -487,6 +539,8 @@ pub struct StoreStatus {
 pub enum InstallPhase {
     Checking,
     Downloading,
+    /// The connection failed: it is tried again after a wait.
+    Waiting,
     Verifying,
     Verified,
 }
@@ -641,7 +695,8 @@ impl ModelStore {
         })
     }
 
-    /// Download and verify every artifact that is not already verified.
+    /// Download and verify every artifact that is not already verified. A failure that may
+    /// pass ([`download_retry`]) is tried again from where the file stopped.
     pub async fn install(
         &self,
         source: &dyn ByteSource,
@@ -694,8 +749,8 @@ impl ModelStore {
                 FileCheck::Missing => {}
             }
 
-            self.download(artifact, &path, source, &|bytes| {
-                emit(InstallPhase::Downloading, bytes, overall_done + bytes)
+            self.download(artifact, &path, source, &|phase, bytes| {
+                emit(phase, bytes, overall_done + bytes)
             })
             .await?;
             emit(
@@ -721,7 +776,7 @@ impl ModelStore {
         artifact: &ModelArtifact,
         path: &Path,
         source: &dyn ByteSource,
-        on_bytes: &(dyn Fn(u64) + Send + Sync),
+        report: &(dyn Fn(InstallPhase, u64) + Send + Sync),
     ) -> Result<(), ModelStoreError> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent)
@@ -732,90 +787,37 @@ impl ModelStore {
 
         // Resume: hash the bytes already on disk so the final digest covers
         // the whole file.
-        let (mut hasher, mut offset) = {
+        let (hasher, offset) = {
             let part = part.clone();
             let size = artifact.size;
             tokio::task::spawn_blocking(move || resume_state(&part, size))
                 .await
                 .map_err(|e| ModelStoreError::Task(e.to_string()))??
         };
-
-        if offset < artifact.size {
-            let opened = source
-                .open(&artifact.url, offset)
+        let mut arrived = Arrived { hasher, offset };
+        let mut retries = Retries::new(offset);
+        while arrived.offset < artifact.size {
+            let Err(interrupted) = self
+                .receive(artifact, &part, source, &mut arrived, report)
                 .await
-                .map_err(|message| ModelStoreError::download(&artifact.name, message))?;
-            let mut file = if opened.start == offset && offset > 0 {
-                tokio::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&part)
-                    .await
-                    .map_err(|e| ModelStoreError::io(&part, e))?
-            } else {
-                // Fresh download, or the source ignored the range request.
-                hasher = Sha256::new();
-                offset = 0;
-                tokio::fs::File::create(&part)
-                    .await
-                    .map_err(|e| ModelStoreError::io(&part, e))?
+            else {
+                break;
             };
-            on_bytes(offset);
-
-            let mut stream = opened.stream;
-            let mut last_reported = offset;
-            loop {
-                let next = tokio::time::timeout(self.idle_timeout, stream.next())
-                    .await
-                    .map_err(|_| ModelStoreError::Stalled {
-                        artifact: artifact.name.clone(),
-                        seconds: self.idle_timeout.as_secs(),
-                    })?;
-                let Some(chunk) = next else { break };
-                let chunk = chunk.map_err(|message| ModelStoreError::Download {
-                    artifact: artifact.name.clone(),
-                    message,
-                })?;
-                let new_offset = offset + chunk.len() as u64;
-                if new_offset > artifact.size {
-                    drop(file);
-                    remove_if_exists(&part)?;
-                    return Err(ModelStoreError::SizeMismatch {
-                        artifact: artifact.name.clone(),
-                        expected: artifact.size,
-                        actual: new_offset,
-                    });
-                }
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| ModelStoreError::io(&part, e))?;
-                hasher.update(&chunk);
-                offset = new_offset;
-                if offset - last_reported >= HASH_BUFFER as u64 || offset == artifact.size {
-                    last_reported = offset;
-                    on_bytes(offset);
-                }
-            }
-            file.flush()
-                .await
-                .map_err(|e| ModelStoreError::io(&part, e))?;
-            file.sync_all()
-                .await
-                .map_err(|e| ModelStoreError::io(&part, e))?;
+            let Interrupted { error, temporary } = interrupted;
+            let Some(wait) = temporary.and_then(|t| retries.wait(t, arrived.offset)) else {
+                return Err(error);
+            };
+            tracing::warn!(
+                artifact = %artifact.name,
+                %error,
+                seconds = wait.as_secs(),
+                "a model download was interrupted; it goes on after a wait"
+            );
+            report(InstallPhase::Waiting, arrived.offset);
+            tokio::time::sleep(wait).await;
         }
 
-        if offset != artifact.size {
-            // The stream ended early. The `.part` is a valid prefix; keep it
-            // so the next attempt resumes.
-            return Err(ModelStoreError::Download {
-                artifact: artifact.name.clone(),
-                message: format!(
-                    "connection closed after {offset} of {} bytes; retry to resume",
-                    artifact.size
-                ),
-            });
-        }
-
-        let actual = hex::encode(hasher.finalize());
+        let actual = hex::encode(arrived.hasher.finalize());
         if !actual.eq_ignore_ascii_case(&artifact.sha256) {
             remove_if_exists(&part)?;
             tracing::warn!(artifact = %artifact.name, expected = %artifact.sha256, %actual, "a search model file failed its checksum");
@@ -830,6 +832,103 @@ impl ModelStore {
             .map_err(|e| ModelStoreError::io(path, e))?;
         Ok(())
     }
+
+    /// One try: ask `source` for what is missing of `part` and append it. `Ok` once the
+    /// file is complete. Whatever ends it, `part` holds exactly what `arrived` says, so
+    /// the next try (or the next install) goes on from there.
+    async fn receive(
+        &self,
+        artifact: &ModelArtifact,
+        part: &Path,
+        source: &dyn ByteSource,
+        arrived: &mut Arrived,
+        report: &(dyn Fn(InstallPhase, u64) + Send + Sync),
+    ) -> Result<(), Interrupted> {
+        let io = |e| Interrupted::from(ModelStoreError::io(part, e));
+        let stalled = |_| {
+            Interrupted::may_pass(ModelStoreError::Stalled {
+                artifact: artifact.name.clone(),
+                seconds: self.idle_timeout.as_secs(),
+            })
+        };
+        let opened = tokio::time::timeout(
+            self.idle_timeout,
+            source.open(&artifact.url, arrived.offset),
+        )
+        .await
+        .map_err(stalled)?
+        .map_err(|e| Interrupted::by_source(&artifact.name, e))?;
+        let mut file = if opened.start == arrived.offset && arrived.offset > 0 {
+            tokio::fs::OpenOptions::new()
+                .append(true)
+                .open(part)
+                .await
+                .map_err(io)?
+        } else {
+            // Fresh download, or the source ignored the range request.
+            let file = tokio::fs::File::create(part).await.map_err(io)?;
+            *arrived = Arrived {
+                hasher: Sha256::new(),
+                offset: 0,
+            };
+            file
+        };
+        report(InstallPhase::Downloading, arrived.offset);
+
+        let mut stream = opened.stream;
+        let mut last_reported = arrived.offset;
+        let ended = loop {
+            let chunk = match tokio::time::timeout(self.idle_timeout, stream.next()).await {
+                Err(elapsed) => break Err(stalled(elapsed)),
+                Ok(None) => break Ok(()),
+                Ok(Some(Err(message))) => {
+                    break Err(Interrupted::may_pass(ModelStoreError::Download {
+                        artifact: artifact.name.clone(),
+                        message,
+                    }))
+                }
+                Ok(Some(Ok(chunk))) => chunk,
+            };
+            let offset = arrived.offset + chunk.len() as u64;
+            if offset > artifact.size {
+                drop(file);
+                remove_if_exists(part)?;
+                return Err(ModelStoreError::SizeMismatch {
+                    artifact: artifact.name.clone(),
+                    expected: artifact.size,
+                    actual: offset,
+                }
+                .into());
+            }
+            file.write_all(&chunk).await.map_err(io)?;
+            arrived.hasher.update(&chunk);
+            arrived.offset = offset;
+            if offset - last_reported >= HASH_BUFFER as u64 || offset == artifact.size {
+                last_reported = offset;
+                report(InstallPhase::Downloading, offset);
+            }
+        };
+        file.flush().await.map_err(io)?;
+        file.sync_all().await.map_err(io)?;
+        ended?;
+        if arrived.offset < artifact.size {
+            return Err(Interrupted::may_pass(ModelStoreError::Download {
+                artifact: artifact.name.clone(),
+                message: format!(
+                    "connection closed after {} of {} bytes; retry to resume",
+                    arrived.offset, artifact.size
+                ),
+            }));
+        }
+        Ok(())
+    }
+}
+
+/// What is on disk of a file being downloaded.
+struct Arrived {
+    /// Of every byte so far.
+    hasher: Sha256,
+    offset: u64,
 }
 
 /// Whether the file at `path` is `artifact`: by its stamp, or else by hashing
@@ -1016,7 +1115,7 @@ mod tests {
 
     #[async_trait]
     impl ByteSource for MemorySource {
-        async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String> {
+        async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, SourceError> {
             self.opens.fetch_add(1, Ordering::SeqCst);
             self.offsets.lock().unwrap().push(offset);
             let body = self.files.get(url).ok_or("404")?.clone();
@@ -1257,7 +1356,7 @@ mod tests {
         assert!(!tmp.path().join("dir").join("a.bin.part").exists());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn interrupted_download_resumes_with_a_range_request() {
         let tmp = tempfile::tempdir().unwrap();
         let a = artifact("a", BODY_A);
@@ -1391,13 +1490,17 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), BODY_A);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_download_that_cannot_connect_is_reported_as_unreachable() {
         struct Offline;
         #[async_trait]
         impl ByteSource for Offline {
-            async fn open(&self, _url: &str, _offset: u64) -> Result<OpenedStream, String> {
-                Err(format!("{UNREACHABLE_PREFIX}error sending request"))
+            async fn open(&self, _url: &str, _offset: u64) -> Result<OpenedStream, SourceError> {
+                Err(SourceError {
+                    message: "error sending request".to_string(),
+                    unreachable: true,
+                    temporary: Some(Temporary::default()),
+                })
             }
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -1406,7 +1509,6 @@ mod tests {
         assert!(err.is_unreachable(), "{err}");
         let message = err.to_string();
         assert!(message.contains("couldn't reach Hugging Face"), "{message}");
-        assert!(!message.contains("unreachable: "), "{message}");
 
         // Any other failure (an HTTP status) stays a download failure.
         let err = store
@@ -1427,7 +1529,7 @@ mod tests {
             .unwrap()
             .with_gate(|| Some(REASON.into()));
         let refused = gated.open("https://huggingface.co/x", 0).await.err();
-        assert_eq!(refused.as_deref(), Some(REASON));
+        assert_eq!(refused, Some(REASON.into()), "it is not tried again");
 
         let tmp = tempfile::tempdir().unwrap();
         let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
@@ -1463,12 +1565,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn stalled_stream_times_out() {
         struct Stalling;
         #[async_trait]
         impl ByteSource for Stalling {
-            async fn open(&self, _url: &str, _offset: u64) -> Result<OpenedStream, String> {
+            async fn open(&self, _url: &str, _offset: u64) -> Result<OpenedStream, SourceError> {
                 Ok(OpenedStream {
                     start: 0,
                     stream: Box::pin(futures::stream::pending()),
@@ -1480,5 +1582,210 @@ mod tests {
             .with_idle_timeout(Duration::from_millis(50));
         let err = store.install(&Stalling, &no_progress()).await.unwrap_err();
         assert!(matches!(err, ModelStoreError::Stalled { .. }), "{err}");
+    }
+
+    /// What a [`Flaky`] source does with one request.
+    enum Try {
+        Fails(SourceError),
+        /// Sends up to this byte, then the connection breaks.
+        Breaks(usize),
+        /// Sends up to this byte, then ends as if that were all.
+        Ends(usize),
+        /// Sends up to this byte, then nothing.
+        Hangs(usize),
+        /// Never answers the request.
+        Silent,
+        Whole,
+    }
+
+    /// Answers each request for [`BODY_A`] as listed, and notes when it came and from
+    /// which byte.
+    struct Flaky {
+        tries: Mutex<std::collections::VecDeque<Try>>,
+        asked: Mutex<Vec<(u64, u64)>>,
+        since: tokio::time::Instant,
+    }
+
+    impl Flaky {
+        fn new(tries: impl IntoIterator<Item = Try>) -> Self {
+            Self {
+                tries: Mutex::new(tries.into_iter().collect()),
+                asked: Mutex::default(),
+                since: tokio::time::Instant::now(),
+            }
+        }
+
+        /// The second each request came, and its first byte.
+        fn asked(&self) -> Vec<(u64, u64)> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl ByteSource for Flaky {
+        async fn open(&self, _url: &str, offset: u64) -> Result<OpenedStream, SourceError> {
+            let second = self.since.elapsed().as_secs();
+            self.asked.lock().unwrap().push((second, offset));
+            let next = self.tries.lock().unwrap().pop_front();
+            let sent = |end: usize| {
+                let part = Bytes::copy_from_slice(&BODY_A[offset as usize..end]);
+                futures::stream::iter([Ok(part)])
+            };
+            let stream: ByteStream = match next.expect("a try more than listed") {
+                Try::Fails(error) => return Err(error),
+                Try::Silent => std::future::pending().await,
+                Try::Breaks(end) => Box::pin(
+                    sent(end).chain(futures::stream::iter([Err("connection reset".to_string())])),
+                ),
+                Try::Ends(end) => Box::pin(sent(end)),
+                Try::Hangs(end) => Box::pin(sent(end).chain(futures::stream::pending())),
+                Try::Whole => Box::pin(sent(BODY_A.len())),
+            };
+            Ok(OpenedStream {
+                start: offset,
+                stream,
+            })
+        }
+    }
+
+    fn http(status: &str, after: Option<u64>) -> Try {
+        Try::Fails(SourceError {
+            message: format!("HTTP {status}"),
+            unreachable: false,
+            temporary: Some(Temporary {
+                after: after.map(Duration::from_secs),
+            }),
+        })
+    }
+
+    /// Every failure that passes, one after another: the file goes on from where it was,
+    /// after growing waits, and is whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_download_goes_on_by_itself_after_failures_that_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)])
+            .with_idle_timeout(Duration::from_secs(10));
+        let source = Flaky::new([
+            Try::Breaks(20),
+            Try::Ends(25),
+            http("503", None),
+            Try::Hangs(40),
+            Try::Whole,
+        ]);
+        let events = Mutex::new(Vec::new());
+        store
+            .install(&source, &|p| {
+                let mut events = events.lock().unwrap();
+                let event = (p.phase, p.overall_bytes);
+                if events.last() != Some(&event) {
+                    events.push(event);
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            source.asked(),
+            [(0, 0), (2, 20), (7, 25), (22, 25), (62, 40)],
+            "waits of 2, 5 and 15 s, then 10 s of silence and 30 s"
+        );
+        assert_eq!(
+            std::fs::read(tmp.path().join("dir").join("a.bin")).unwrap(),
+            BODY_A
+        );
+        use InstallPhase::{Checking, Downloading, Verified, Verifying, Waiting};
+        let whole = BODY_A.len() as u64;
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                (Checking, 0),
+                (Downloading, 0),
+                (Waiting, 20),
+                (Downloading, 20),
+                (Waiting, 25),
+                (Downloading, 25),
+                (Waiting, 40),
+                (Downloading, 40),
+                (Downloading, whole),
+                (Verifying, whole),
+                (Verified, whole),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_gives_up_after_a_few_tries_and_keeps_its_part() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
+        let failing = std::iter::repeat_with(|| http("504 Gateway Timeout", None)).take(4);
+        let source = Flaky::new(std::iter::once(Try::Breaks(20)).chain(failing));
+        let err = store.install(&source, &no_progress()).await.unwrap_err();
+        assert!(err.to_string().contains("504 Gateway Timeout"), "{err}");
+        assert_eq!(source.asked().len(), 5);
+        let part = tmp.path().join("dir").join("a.bin.part");
+        assert_eq!(std::fs::read(part).unwrap(), &BODY_A[..20]);
+
+        // A server that never answers is given up on as well.
+        let source = Flaky::new(std::iter::repeat_with(|| Try::Silent).take(5));
+        let err = store.install(&source, &no_progress()).await.unwrap_err();
+        assert!(matches!(err, ModelStoreError::Stalled { .. }), "{err}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_asks_for_a_wait_is_given_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
+        let source = Flaky::new([http("429", Some(45)), http("429", Some(3600))]);
+        let err = store.install(&source, &no_progress()).await.unwrap_err();
+        assert!(err.to_string().contains("HTTP 429"), "{err}");
+        assert_eq!(source.asked(), [(0, 0), (45, 0)], "an hour is not waited");
+    }
+
+    /// A missing file, a refusal, a wrong checksum and a full or unwritable disk stay as
+    /// they are: one request, and the reason at once.
+    #[tokio::test(start_paused = true)]
+    async fn failures_that_stay_are_not_tried_again() {
+        for reason in ["HTTP 404 Not Found", "Local-only mode is on"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
+            let source = Flaky::new([Try::Fails(reason.into())]);
+            let err = store.install(&source, &no_progress()).await.unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+            assert_eq!(source.asked().len(), 1);
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut other = artifact("a", BODY_A);
+        other.sha256 = sha(b"another file");
+        let store = ModelStore::with_artifacts(tmp.path(), vec![other]);
+        let source = Flaky::new([Try::Whole]);
+        let err = store.install(&source, &no_progress()).await.unwrap_err();
+        assert!(
+            matches!(err, ModelStoreError::ChecksumMismatch { .. }),
+            "{err}"
+        );
+        assert_eq!(source.asked().len(), 1);
+
+        // The part can't be written: its name is taken by a folder made meanwhile.
+        struct Taken(PathBuf, AtomicUsize);
+        #[async_trait]
+        impl ByteSource for Taken {
+            async fn open(&self, _url: &str, _offset: u64) -> Result<OpenedStream, SourceError> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                std::fs::create_dir_all(&self.0).unwrap();
+                Ok(OpenedStream {
+                    start: 0,
+                    stream: Box::pin(futures::stream::empty()),
+                })
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_artifacts(tmp.path(), vec![artifact("a", BODY_A)]);
+        let taken = Taken(
+            tmp.path().join("dir").join("a.bin.part"),
+            AtomicUsize::new(0),
+        );
+        let err = store.install(&taken, &no_progress()).await.unwrap_err();
+        assert!(matches!(err, ModelStoreError::Io { .. }), "{err}");
+        assert_eq!(taken.1.load(Ordering::SeqCst), 1);
     }
 }

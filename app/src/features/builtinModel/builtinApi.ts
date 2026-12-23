@@ -172,9 +172,9 @@ export function useBuiltInModels(): BuiltInState {
         if (state.status) set({ status: { ...state.status, reading: event.payload } });
       }).then(keep),
       listen<RuntimeProgress>(RUNTIME_PROGRESS_EVENT, event => {
-        const { downloaded, total } = event.payload;
+        const { downloaded, total, waiting } = event.payload;
         if (state.request.using !== null && !state.status?.download) {
-          set({ request: { ...state.request, runtime: { bytes: downloaded, total: total ?? 0 } } });
+          set({ request: { ...state.request, runtime: { bytes: downloaded, total: total ?? state.request.runtime?.total ?? 0, waiting } } });
         }
       }).then(keep),
     ]).catch(error => console.error('Built-in model listener failed:', error));

@@ -105,6 +105,7 @@ export function RuntimeCard({ reason, message, onInstalled, compact = false }: R
             />
           </div>
           <p className="text-caption text-shodh-text-muted tabular-nums">
+            {progress?.waiting && 'Reconnecting · '}
             {progress
               ? total
                 ? `${megabytes(progress.downloaded)} of ${megabytes(total)}`

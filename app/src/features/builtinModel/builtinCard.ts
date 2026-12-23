@@ -25,7 +25,8 @@ export interface OwnModel {
 }
 
 export interface DownloadProgress {
-  step: 'checking' | 'downloading' | 'unpacking';
+  /** `waiting`: the connection failed and is tried again after a wait. */
+  step: 'checking' | 'downloading' | 'waiting' | 'unpacking';
   bytes: number;
   total: number;
 }
@@ -64,7 +65,7 @@ export interface BuiltInRequest {
   /** The model being set up now. */
   using: string | null;
   /** The agent runtime's download, which comes first when it is missing. */
-  runtime: { bytes: number; total: number } | null;
+  runtime: { bytes: number; total: number; waiting: boolean } | null;
   /** What is running for it is being stopped. */
   stopping: boolean;
   /** Why the last request failed, and the model it was for (none: a picked file). */
@@ -85,7 +86,7 @@ export type ModelState =
   | { kind: 'missing' }
   | { kind: 'downloading'; progress: DownloadProgress | null; stopping: boolean }
   /** The agent runtime, which gives the model its tools, is downloading. */
-  | { kind: 'runtime'; bytes: number; total: number; stopping: boolean }
+  | { kind: 'runtime'; bytes: number; total: number; waiting: boolean; stopping: boolean }
   | { kind: 'starting'; step: StartStep; stopping: boolean }
   /** It reads what every chat begins with, so the first answer is quick. */
   | { kind: 'reading'; progress: number; stopping: boolean }

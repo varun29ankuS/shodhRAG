@@ -138,7 +138,9 @@ function DownloadBar({ name, progress, stopping }: { name: string; progress: Dow
       ? tr('settings.builtInModel.unpacking')
       : progress?.step === 'downloading'
         ? tr('settings.builtInModel.downloading')
-        : tr('settings.builtInModel.checking');
+        : progress?.step === 'waiting'
+          ? tr('settings.builtInModel.reconnecting')
+          : tr('settings.builtInModel.checking');
   return (
     <Bar
       label={tr('settings.builtInModel.downloadOf', { name })}
@@ -159,7 +161,7 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
       return (
         <Bar
           label={tr('settings.builtInModel.runtime')}
-          step={state.stopping ? tr('settings.builtInModel.stopping') : tr('settings.builtInModel.runtime')}
+          step={tr(state.stopping ? 'settings.builtInModel.stopping' : state.waiting ? 'settings.builtInModel.reconnecting' : 'settings.builtInModel.runtime')}
           detail={state.total > 0 ? tr('settings.builtInModel.percent', { done: percent(state) }) : null}
           done={percent(state)}
         />

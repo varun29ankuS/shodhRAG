@@ -67,6 +67,7 @@ The prompt's text is the same every time, so the server reads it once and reuses
 - A new 256-bit key each launch, passed in the environment, never on a command line, in a log or in `models.yml` (which names the variable).
 - Web page, slot list and the server's own network access are off.
 - The server gets a short list of environment variables, not Shodh's: llama.cpp reads any `LLAMA_ARG_*` as a setting.
+- A download that meets a time-out, a dropped connection, 408, 429 or 5xx goes on by itself from where it stopped: after 2, 5, 15 and 30 seconds, or the server's `Retry-After` up to two minutes; the tries start over with each new megabyte. The card says **Reconnecting**, and **Stop** works meanwhile. A wrong checksum, 404, full disk or Local-only mode ends it at once (`download_retry.rs`, shared by the search models and the agent runtime).
 - Every download is checked against its pinned SHA-256 before it is unpacked or opened. Local-only mode refuses the download, not the use.
 - The server never outlives Shodh. Windows: a job object that ends with Shodh's process. macOS and Linux: Shodh starts itself as a small guard process, which ends the server when its pipe from Shodh closes.
 - The download, with revision and hash, is recorded in Activity.

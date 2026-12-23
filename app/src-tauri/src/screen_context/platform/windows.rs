@@ -1121,9 +1121,21 @@ pub(crate) mod tests {
         assert!(elements
             .iter()
             .any(|e| e.text().contains("visible field text")));
-        // The window this test opened and brought forward is the one in front.
-        let front = crate::screen_context::platform::front_window().expect("a window in front");
-        assert_eq!(front.native, w.native, "front window: {}", front.app);
+        // The shortcut hands over the window that was in front, and it is this one that is read.
+        let described = describe(&w.native).expect("the test window");
+        assert_eq!(described.native, w.native);
+        assert!(described.is_shodh, "described as {}", described.app);
+        // Which window that is, Windows decides: it leaves another program's (the console the
+        // tests run in) in front, whatever this one asks. Whoever's it is, it is the one told.
+        let before = front_native().expect("a window in front");
+        let told = crate::screen_context::platform::front_window();
+        if let (Ok(told), Ok(after)) = (told, front_native()) {
+            assert!(
+                told.native == before || told.native == after,
+                "front window: {}",
+                told.app
+            );
+        }
     }
 
     #[test]

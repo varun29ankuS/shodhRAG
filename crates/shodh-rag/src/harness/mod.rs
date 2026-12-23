@@ -49,8 +49,8 @@ pub use profile::AgentProfile;
 pub use provider_error::{ProviderError, ProviderErrorKind};
 pub use session::{CodeSession, OmpSession, SessionConfig};
 pub use sidecar::{
-    fetch_omp, pinned_size, resolve_binary_path, verify_binary, FetchProgress, InstalledRuntime,
-    LaunchSpec, OmpLayout, Thinking, OMP_VERSION, RUNTIME_SOURCE,
+    fetch_omp, pinned_size, resolve_binary_path, verify_binary, FetchProgress, Fetching,
+    InstalledRuntime, LaunchSpec, OmpLayout, Thinking, OMP_VERSION, RUNTIME_SOURCE,
 };
 
 /// One agent session as the app sees it. `OmpSession` is the production

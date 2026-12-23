@@ -66,8 +66,8 @@ test('every step of getting a model ready is a state of its own', () => {
 });
 
 test('the agent runtime comes with the model, as a step of its own', () => {
-  const view = cardView(status(), request({ using: 'small', runtime: { bytes: 1, total: 4 } }));
-  assert.deepEqual(view.main?.state, { kind: 'runtime', bytes: 1, total: 4, stopping: false });
+  const view = cardView(status(), request({ using: 'small', runtime: { bytes: 1, total: 4, waiting: true } }));
+  assert.deepEqual(view.main?.state, { kind: 'runtime', bytes: 1, total: 4, waiting: true, stopping: false });
   assert.equal(view.busy, true);
 });
 

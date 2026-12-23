@@ -638,7 +638,7 @@ pub(crate) async fn live_binary(data: &std::path::Path) -> std::path::PathBuf {
     match std::env::var_os("SHODH_OMP_PATH") {
         Some(path) => std::path::PathBuf::from(path),
         None => {
-            super::sidecar::fetch_omp(data, &|_, _| {})
+            super::sidecar::fetch_omp(data, &|_| {})
                 .await
                 .expect("downloading the pinned omp release")
                 .path

@@ -148,6 +148,7 @@ export const en = {
   "settings.builtInModel.preparing": "Preparing",
   "settings.builtInModel.ready": "Ready",
   "settings.builtInModel.recommended": "Recommended",
+  "settings.builtInModel.reconnecting": "Reconnecting",
   "settings.builtInModel.removeNamed": "Remove {name} from the list",
   "settings.builtInModel.resume": "Resume",
   "settings.builtInModel.runtime": "Getting tools",

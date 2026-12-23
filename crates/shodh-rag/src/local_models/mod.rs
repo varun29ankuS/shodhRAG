@@ -185,6 +185,8 @@ pub enum StartStep {
 pub enum DownloadStep {
     Checking,
     Downloading,
+    /// The connection failed: it is tried again after a wait.
+    Waiting,
     Unpacking,
 }
 
@@ -788,6 +790,7 @@ impl LocalModels {
                 step: match p.phase {
                     InstallPhase::Checking | InstallPhase::Verifying => DownloadStep::Checking,
                     InstallPhase::Downloading | InstallPhase::Verified => DownloadStep::Downloading,
+                    InstallPhase::Waiting => DownloadStep::Waiting,
                 },
                 bytes: p.overall_bytes,
                 total,

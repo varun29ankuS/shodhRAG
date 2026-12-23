@@ -40,8 +40,9 @@ use shodh_rag::harness::tools::{
 };
 use shodh_rag::harness::{
     fetch_omp, pinned_size, resolve_binary_path, select_model_with, stealth_allowed_by_env,
-    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, HarnessError, LaunchSpec,
-    OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION, RUNTIME_SOURCE,
+    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, Fetching, HarnessError,
+    LaunchSpec, OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION,
+    RUNTIME_SOURCE,
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
 use shodh_rag::local_models::prefix::Prefix;
@@ -4866,6 +4867,8 @@ pub struct RuntimeInstall {
 struct RuntimeProgress {
     downloaded: u64,
     total: Option<u64>,
+    /// The connection failed: it is tried again after a wait.
+    waiting: bool,
 }
 
 /// Download and verify the pinned agent runtime. Emits
@@ -4896,14 +4899,23 @@ pub async fn agent_install_runtime(
     }
     let emitter = app.clone();
     let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-    let progress = move |downloaded: u64, total: Option<u64>| {
+    let progress = move |at: Fetching| {
+        let Fetching {
+            downloaded,
+            total,
+            waiting,
+        } = at;
         let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
         let done = total.is_some_and(|t| downloaded >= t);
-        if !done && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+        if !done && !waiting && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
             return;
         }
         *last = Some(Instant::now());
-        let payload = RuntimeProgress { downloaded, total };
+        let payload = RuntimeProgress {
+            downloaded,
+            total,
+            waiting,
+        };
         if let Err(e) = emitter.emit(RUNTIME_PROGRESS_EVENT, payload) {
             tracing::debug!(target: "shodh::harness", error = %e, "emitting runtime progress failed");
         }

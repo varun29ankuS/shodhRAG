@@ -254,6 +254,8 @@ export interface RuntimeInstall {
 export interface RuntimeProgress {
   downloaded: number;
   total: number | null;
+  /** The connection failed: it is tried again after a wait. */
+  waiting: boolean;
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -383,7 +385,7 @@ export function useTauriEvent<T>(event: string, guard: (value: unknown) => value
 }
 
 function isProgress(value: unknown): value is RuntimeProgress {
-  return isRecord(value) && typeof value.downloaded === 'number';
+  return isRecord(value) && typeof value.downloaded === 'number' && typeof value.waiting === 'boolean';
 }
 
 /** Live session counts: read once, then kept current from `agent_sessions_changed`. */

@@ -257,7 +257,7 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         .download(Some(smallest), &HttpByteSource::new().unwrap(), &|_| {})
         .await
         .unwrap();
-    fetch_omp(data.path(), &|_, _| {}).await.unwrap();
+    fetch_omp(data.path(), &|_| {}).await.unwrap();
     let file = data
         .path()
         .join("local-models")

@@ -14,6 +14,7 @@ pub mod compute;
 pub mod config;
 pub mod connectors;
 pub mod design_check;
+pub mod download_retry;
 pub mod embeddings;
 pub mod engine;
 pub mod folder_sync;

@@ -216,7 +216,7 @@ const ENTRIES: readonly DescribedEvent[] = [
     eventType: 'screen_control',
     payload: { action: 'act', app: 'Notepad', element: 'Text editor', role: 'edit', kind, result: 'done' },
   })),
-  ...['no_change', 'stopped', 'declined', 'refused', 'stale', 'limit', 'failed'].map(result => ({
+  ...['no_change', 'not_confirmed', 'stopped', 'declined', 'refused', 'stale', 'limit', 'failed'].map(result => ({
     eventType: 'screen_control',
     payload: { action: 'act', app: 'Notepad', element: null, role: 'button', kind: 'press', result },
   })),

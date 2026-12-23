@@ -67,15 +67,31 @@ pub fn may_control(chat: Chat) -> bool {
 type Task =
     Arc<dyn Fn(&str, Option<AuditScope>) -> Result<Arc<Session>, ControlError> + Send + Sync>;
 
-/// The tools of one chat.
-pub fn desktop_tools(app: &AppHandle, conversation_id: &str) -> Vec<Arc<dyn HostTool>> {
+/// Where what the windows say goes, for the prompt: the chat's model, by its name.
+pub fn text_goes_to(model: &str, on_this_computer: bool) -> String {
+    let model = shown(model, 60);
+    if on_this_computer {
+        format!("Its text goes to {model}, on this computer.")
+    } else {
+        format!("Its text goes to {model}.")
+    }
+}
+
+/// The tools of one chat; `goes_to` is [`text_goes_to`] of its model.
+pub fn desktop_tools(
+    app: &AppHandle,
+    conversation_id: &str,
+    goes_to: &str,
+) -> Vec<Arc<dyn HostTool>> {
     let app = app.clone();
+    let goes_to = goes_to.to_string();
     let conversation_id = conversation_id.to_string();
     tools_on(Arc::new(move |run_id: &str, scope: Option<AuditScope>| {
         let host = AppHost {
             app: app.clone(),
             run_id: run_id.to_string(),
             scope,
+            goes_to: goes_to.clone(),
         };
         if !host.rules().control.enabled {
             return Err(ControlError::Off);
@@ -313,8 +329,13 @@ impl HostTool for DesktopTool {
         let task = self.task.clone();
         let run_id = ctx.run_id.clone();
         let scope = ctx.audit_scope().cloned();
-        let Outcome { text, summary } = tokio::task::spawn_blocking(move || {
+        let words = ctx.user_words().unwrap_or_default().to_string();
+        let outside = ctx.outside_content();
+        // Counted before the window is read: a failure can carry its text too.
+        ctx.mark_window();
+        let Outcome { text, summary, .. } = tokio::task::spawn_blocking(move || {
             let session = task(&run_id, scope)?;
+            session.told(&words, outside);
             let mut guard = session.guard(cancelled);
             match call {
                 Call::Open(app) => session.open(&app, &mut guard),
@@ -364,6 +385,7 @@ struct AppHost {
     app: AppHandle,
     run_id: String,
     scope: Option<AuditScope>,
+    goes_to: String,
 }
 
 impl Host for AppHost {
@@ -423,6 +445,10 @@ impl Host for AppHost {
             &settings,
         );
         Ok(())
+    }
+
+    fn text_goes_to(&self) -> String {
+        self.goes_to.clone()
     }
 
     fn changed(&self, state: &ControlState) {
@@ -564,6 +590,15 @@ mod tests {
         assert_eq!(reached, 1, "{said}");
         let (_, _, reached) = dispatch(AgentMode::Plan, own).await;
         assert_eq!(reached, 0, "Plan only reads");
+    }
+
+    #[test]
+    fn the_prompt_names_the_model_and_whether_it_is_here() {
+        assert_eq!(text_goes_to("gpt-5", false), "Its text goes to gpt-5.");
+        assert_eq!(
+            text_goes_to("qwen", true),
+            "Its text goes to qwen, on this computer."
+        );
     }
 
     #[test]

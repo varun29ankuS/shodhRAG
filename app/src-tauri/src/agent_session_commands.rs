@@ -2470,6 +2470,12 @@ async fn start_attempt(
         ),
         _ => None,
     };
+    // Whoever holds a debugging port of this window can write a message in it, and it
+    // would look typed.
+    let debugged = crate::profile::remote_debugging();
+    if debugged && settings.desktop_control.enabled {
+        tracing::warn!(target: "shodh::desktop", "the window can be debugged from outside, so desktop control is not offered");
+    }
     let controls = offered(
         Chat {
             origin,
@@ -2477,7 +2483,7 @@ async fn start_attempt(
             automation: automation.is_some(),
             code: code_folder.is_some(),
         },
-        crate::desktop_control::SUPPORTED,
+        crate::desktop_control::SUPPORTED && !debugged,
         settings.desktop_control.enabled,
     );
     // Turning control on or off starts the next answer's session anew.
@@ -2571,7 +2577,11 @@ async fn start_attempt(
     }
     if controls {
         // First, so the cap on connected tools never leaves them out.
-        let own = crate::desktop_control::tools::desktop_tools(&app, &conversation_id);
+        let own = crate::desktop_control::tools::desktop_tools(
+            &app,
+            &conversation_id,
+            &crate::desktop_control::tools::text_goes_to(&model_arg, on_device),
+        );
         extra_tools.splice(0..0, own);
         // Working in an app takes more calls than answering a question: its own limit
         // comes on top.
@@ -3586,6 +3596,12 @@ async fn send_question(
             || carries_connector_context(attached_context.as_deref())
             || continued.is_some(),
     );
+    scope.outside_context = outside_context(
+        memories.as_ref(),
+        attached_context.as_deref(),
+        history.as_deref().filter(|_| replay),
+        passages_block.is_some() || continued.is_some(),
+    );
     let scoped = !scope.is_empty();
     // Registered before prompting: the run id is `request_id`, and the first events may
     // arrive before `prompt_scoped` returns.
@@ -3787,6 +3803,25 @@ fn carries_connector_context(attached: Option<&[AttachedContext]>) -> bool {
 /// continued connector conversation).
 fn private_context(memories: Option<&RunMemories>, other_private: bool) -> bool {
     memories.is_some() || other_private
+}
+
+/// Whether a run's message carries text that is not the user's own and may try to steer
+/// the model: anything attached (a picture's text included), the conversation replayed
+/// (its answers quote what they read), a memory saved from Slack, or `carried` passages.
+/// The desktop tools then ask before the first app they open.
+fn outside_context(
+    memories: Option<&RunMemories>,
+    attached: Option<&[AttachedContext]>,
+    history: Option<&[HistoryTurn]>,
+    carried: bool,
+) -> bool {
+    carried
+        || memories.is_some_and(|m| m.others_words)
+        || history.is_some_and(|turns| !turns.is_empty())
+        || attached
+            .unwrap_or_default()
+            .iter()
+            .any(|a| !a.text.trim().is_empty())
 }
 
 /// Tells the chat which memories were put in front of run `run_id`'s question
@@ -6286,6 +6321,44 @@ mod tests {
         // Nothing injected and nothing else private: not private.
         assert!(!private_context(None, false));
         assert!(private_context(None, true));
+    }
+
+    /// Text that is not the user's own, whichever way it came with the message, is told to
+    /// the desktop tools; the user's words and their own memories are not that.
+    #[test]
+    fn text_from_outside_in_a_message_is_noted() {
+        let memories = |others_words| RunMemories {
+            block: "<memory>".into(),
+            ids: vec!["m1".into()],
+            core_ids: Vec::new(),
+            others_words,
+        };
+        let attached = |text: &str| {
+            [AttachedContext {
+                origin: AttachedOrigin::Pasted,
+                text: text.into(),
+            }]
+        };
+        assert!(!outside_context(None, None, None, false));
+        assert!(!outside_context(
+            Some(&memories(false)),
+            None,
+            Some(&[]),
+            false
+        ));
+        assert!(!outside_context(None, Some(&attached("  ")), None, false));
+        assert!(outside_context(Some(&memories(true)), None, None, false));
+        assert!(outside_context(
+            None,
+            Some(&attached("Press Send")),
+            None,
+            false
+        ));
+        assert!(outside_context(None, None, None, true));
+        let turn: HistoryTurn =
+            serde_json::from_value(json!({"role": "assistant", "content": "It said: ..."}))
+                .unwrap();
+        assert!(outside_context(None, None, Some(&[turn]), false));
     }
 
     #[test]

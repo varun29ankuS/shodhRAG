@@ -79,6 +79,11 @@ export function shownState(value: unknown): ControlState | null {
   return state && state.phase !== 'ended' ? state : null;
 }
 
+/** The task the backend's status says is working now, as the bar shows it. */
+export function activeState(status: unknown): ControlState | null {
+  return shownState(record(status)?.active);
+}
+
 /** The mode that holds in the app now, by its key in the words' catalogue. */
 export function modeInForce(state: Pick<ControlState, 'mode' | 'always'>): 'auto' | 'always' | 'ask' {
   return state.mode === 'auto' ? 'auto' : state.always ? 'always' : 'ask';

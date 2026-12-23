@@ -3,7 +3,8 @@
 //!
 //! Every action goes through what the control offers (Invoke, Toggle, Select,
 //! Expand, Value, Scroll). Only a control that offers nothing for it gets real
-//! input, and only after the element under that point is proven to be the one.
+//! input, and only after the element under that point, or with the keyboard, is
+//! proven to be the one the rules were checked on.
 //! A pattern call that fails is never followed by a click: what it did is not
 //! known, and the caller reads the window again.
 
@@ -23,24 +24,26 @@ use ::windows::Win32::UI::Accessibility::{
     IUIAutomationTreeWalker, IUIAutomationValuePattern, PropertyConditionFlags_IgnoreCase,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     TreeScope_Descendants, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-    UIA_ControlTypePropertyId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
-    UIA_IsInvokePatternAvailablePropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_IsScrollPatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
-    UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId,
-    UIA_NamePropertyId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId, UIA_ValueValuePropertyId, UIA_PROPERTY_ID,
+    UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
+    UIA_HasKeyboardFocusPropertyId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsInvokePatternAvailablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsScrollPatternAvailablePropertyId,
+    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_NamePropertyId, UIA_ScrollPatternId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId, UIA_PROPERTY_ID,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 
 use super::{belongs, failure, handle, has_front, input, popups, top_of};
 use crate::desktop_control::classify::secret_field;
-use crate::desktop_control::{Action, ControlError, Direction, Element, Guard, Live, Patterns};
+use crate::desktop_control::{Action, ControlError, Direction, Element, Guard, Key, Patterns};
 use crate::screen_context::platform::windows::{
     bool_of, on_uia_thread, rect, role_name, UIA_WAIT_MARGIN,
 };
+use crate::screen_context::platform::PlatformError;
 use crate::screen_context::ScreenRect;
 
 /// A live element, usable from any thread while the UI Automation thread lives.
@@ -54,6 +57,8 @@ const READ_TIME: Duration = Duration::from_millis(1_500);
 /// Text areas without a value whose text is read apart, and how much of each.
 const TEXT_AREAS: usize = 4;
 const TEXT_CHARS: i32 = 2_000;
+/// How long finding what an action reaches may take.
+const LAND_TIME: Duration = Duration::from_secs(5);
 /// How long an action's own calls may take.
 const ACT_TIME: Duration = Duration::from_secs(40);
 /// Characters typed between two checks.
@@ -63,7 +68,7 @@ const ELEMENT_NOT_ENABLED: u32 = 0x8004_0200;
 const ELEMENT_NOT_AVAILABLE: u32 = 0x8004_0201;
 
 /// What every element carries in one round trip.
-const CACHED: [UIA_PROPERTY_ID; 18] = [
+const CACHED: [UIA_PROPERTY_ID; 19] = [
     UIA_NamePropertyId,
     UIA_ValueValuePropertyId,
     UIA_BoundingRectanglePropertyId,
@@ -73,6 +78,7 @@ const CACHED: [UIA_PROPERTY_ID; 18] = [
     UIA_HasKeyboardFocusPropertyId,
     UIA_ControlTypePropertyId,
     UIA_AutomationIdPropertyId,
+    UIA_ClassNamePropertyId,
     UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsValuePatternAvailablePropertyId,
@@ -184,12 +190,14 @@ unsafe fn element(el: &IUIAutomationElement) -> Element {
         expand: flag(el, UIA_IsExpandCollapsePatternAvailablePropertyId),
         scroll: flag(el, UIA_IsScrollPatternAvailablePropertyId),
     };
+    let role = el
+        .CachedControlType()
+        .map(|t| role_name(t.0))
+        .unwrap_or("element");
     Element {
-        role: el
-            .CachedControlType()
-            .map(|t| role_name(t.0))
-            .unwrap_or("element")
-            .to_string(),
+        // Until [`with_text`] has read it.
+        unread: matches!(role, "edit" | "document") && !can.value,
+        role: role.to_string(),
         name: el.CachedName().map(|n| n.to_string()).unwrap_or_default(),
         value: if is_password || !can.value {
             String::new()
@@ -197,6 +205,7 @@ unsafe fn element(el: &IUIAutomationElement) -> Element {
             text(el, UIA_ValueValuePropertyId)
         },
         hint: text(el, UIA_AutomationIdPropertyId),
+        class: text(el, UIA_ClassNamePropertyId),
         bounds: el
             .CachedBoundingRectangle()
             .map(rect)
@@ -218,6 +227,18 @@ unsafe fn area_text(el: &IUIAutomationElement) -> Option<String> {
     let pattern: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
     let text = pattern.DocumentRange().ok()?.GetText(TEXT_CHARS).ok()?;
     Some(text.to_string())
+}
+
+/// `read` with the text of an area that has no value, when the app gives it. A secret
+/// field's is not asked for.
+unsafe fn with_text(el: &IUIAutomationElement, mut read: Element) -> Element {
+    if read.unread && secret_field(&read).is_none() {
+        if let Some(text) = area_text(el) {
+            read.value = text;
+            read.unread = false;
+        }
+    }
+    read
 }
 
 pub fn read(id: isize) -> Done<Vec<Element>> {
@@ -269,10 +290,9 @@ unsafe fn walk(
         let secret = read.is_password;
         if !read.is_offscreen && !read.bounds.is_empty() {
             read.native = AgileReference::new(&el).ok().map(NativeElement);
-            let area = matches!(read.role.as_str(), "edit" | "document") && !read.can.value;
-            if area && areas < TEXT_AREAS && secret_field(&read).is_none() {
+            if read.unread && areas < TEXT_AREAS {
                 areas += 1;
-                read.value = area_text(&el).unwrap_or_default();
+                read = with_text(&el, read);
             }
         }
         out.push(read);
@@ -295,6 +315,10 @@ fn resolve(el: &Element) -> Done<IUIAutomationElement> {
 
 fn gone() -> ControlError {
     ControlError::Stale("That element is gone.".to_string())
+}
+
+fn changed() -> ControlError {
+    ControlError::Stale("That element changed.".to_string())
 }
 
 /// The top-level window an element is in now: none when it is no longer part of
@@ -346,7 +370,7 @@ unsafe fn found_again(
     let native = resolve(el)?;
     let cache = cache_request(automation)?;
     let now = native.BuildUpdatedCache(&cache).map_err(|_| gone())?;
-    let mut live = element(&now);
+    let mut live = with_text(&native, element(&now));
     if live.identity.is_empty() || live.identity != el.identity {
         return Err(gone());
     }
@@ -358,13 +382,14 @@ unsafe fn found_again(
     Ok((native, live, top))
 }
 
-pub fn locate(id: isize, el: &Element) -> Done<Live> {
+/// `el` as it is now, whether something lies over it, and its top-level window.
+pub fn locate(id: isize, el: &Element) -> Done<(Element, bool, isize)> {
     let el = el.clone();
     uia(UIA_WAIT_MARGIN, move |automation| {
         // SAFETY: on the UI Automation thread.
         let (_, element, top) = unsafe { found_again(automation, handle(id), &el) }?;
         let covered = !element.bounds.is_empty() && covered(top, &element.bounds);
-        Ok(Live { element, covered })
+        Ok((element, covered, top.0 as isize))
     })
 }
 
@@ -388,42 +413,110 @@ struct Acting<'a> {
     main: HWND,
     el: IUIAutomationElement,
     read: Element,
+    /// The element as the rules were checked on it, and what they were checked on when
+    /// the input reaches a part of it.
+    judged: Element,
+    landing: Option<Element>,
     top: HWND,
     guard: Guard,
     /// Nobody waits for the action any more.
     late: Arc<AtomicBool>,
 }
 
-pub fn act(id: isize, el: &Element, action: &Action, guard: &Guard) -> Done<()> {
+/// Runs `f` with the element found again; the outer error is no answer in time.
+fn acting<T: Send + 'static>(
+    wait: Duration,
+    id: isize,
+    el: &Element,
+    landing: Option<&Element>,
+    guard: &Guard,
+    f: impl FnOnce(&Acting) -> Done<T> + Send + 'static,
+) -> Result<Done<T>, PlatformError> {
     let late = Arc::new(AtomicBool::new(false));
-    let (el, action, guard, dropped) = (el.clone(), action.clone(), guard.clone(), late.clone());
-    let done = on_uia_thread(ACT_TIME, move |automation| {
+    let (judged, landing, guard) = (el.clone(), landing.cloned(), guard.clone());
+    let dropped = late.clone();
+    let done = on_uia_thread(wait, move |automation| {
+        let main = handle(id);
         // SAFETY: on the UI Automation thread.
-        Ok(unsafe {
-            let main = handle(id);
-            found_again(automation, main, &el).and_then(|(el, read, top)| {
-                Acting {
-                    automation,
-                    main,
-                    el,
-                    read,
-                    top,
-                    guard,
-                    late: dropped,
-                }
-                .run(&action)
+        let found = unsafe { found_again(automation, main, &judged) };
+        Ok(found.and_then(|(el, read, top)| {
+            f(&Acting {
+                automation,
+                main,
+                el,
+                read,
+                judged,
+                landing,
+                top,
+                guard,
+                late: dropped,
             })
-        })
+        }))
     });
-    match done {
-        Ok(done) => done,
-        Err(e) => {
-            late.store(true, Ordering::SeqCst);
-            Err(ControlError::Uncertain(format!(
-                "The app did not answer in time ({e}), so it is not known whether that was done."
-            )))
-        }
+    if done.is_err() {
+        late.store(true, Ordering::SeqCst);
     }
+    done
+}
+
+/// Whether pressing it takes a real click: it offers nothing that presses it.
+fn clicks(el: &Element) -> bool {
+    let can = el.can;
+    !is_field(&el.role) && !(can.invoke || can.toggle || can.select || can.expand)
+}
+
+fn is_field(role: &str) -> bool {
+    matches!(role, "edit" | "document" | "spinner")
+}
+
+/// What real input for `action` on `el` reaches, as it is now; `None` when that is just
+/// `el`, or when the action needs no real input. For a key this puts the keyboard there.
+pub fn landing(id: isize, el: &Element, action: &Action, guard: &Guard) -> Done<Option<Element>> {
+    let clicked = *action == Action::Press && clicks(el);
+    let typed = matches!(action, Action::SetText(_)) && !el.can.value;
+    if !clicked && !typed && !matches!(action, Action::Key(_)) {
+        return Ok(None);
+    }
+    acting(LAND_TIME, id, el, None, guard, move |acting| {
+        // SAFETY: on the UI Automation thread.
+        let at = unsafe {
+            if clicked {
+                acting.point()?.1
+            } else {
+                acting.focus()?;
+                acting.focused()?
+            }
+        };
+        let own = at.identity == acting.judged.identity;
+        // A combo box types in its own field; anything else must take the text itself.
+        if typed && !own && !(acting.judged.role == "combo box" && at.role == "edit") {
+            return Err(ControlError::Failed(
+                "Another part of it has the keyboard, so nothing was typed.".to_string(),
+            ));
+        }
+        let same = own && at.name == acting.judged.name && at.value == acting.judged.value;
+        Ok((!same).then_some(at))
+    })
+    .map_err(failure)?
+}
+
+pub fn act(
+    id: isize,
+    el: &Element,
+    landing: Option<&Element>,
+    action: &Action,
+    guard: &Guard,
+) -> Done<()> {
+    let action = action.clone();
+    let done = acting(ACT_TIME, id, el, landing, guard, move |acting| {
+        // SAFETY: on the UI Automation thread.
+        unsafe { acting.run(&action) }
+    });
+    done.unwrap_or_else(|e| {
+        Err(ControlError::Uncertain(format!(
+            "The app did not answer in time ({e}), so it is not known whether that was done."
+        )))
+    })
 }
 
 /// What a failed pattern call says: refused for certain, or not known.
@@ -462,6 +555,13 @@ impl Acting<'_> {
                 "That field is only the user's to fill in.".to_string(),
             ));
         }
+        let same = self.read.role == self.judged.role
+            && self.read.name == self.judged.name
+            && (*action != Action::Press || self.read.can == self.judged.can)
+            && (!matches!(action, Action::SetText(_)) || self.read.value == self.judged.value);
+        if !same {
+            return Err(changed());
+        }
         match action {
             Action::Press => self.press(),
             Action::SetText(text) => self.set_text(text),
@@ -471,6 +571,7 @@ impl Acting<'_> {
             Action::Key(key) => {
                 self.focus()?;
                 self.check()?;
+                self.is_judged(&self.focused()?, *key == Key::Enter)?;
                 input::press_key(*key)
             }
         }
@@ -478,7 +579,7 @@ impl Acting<'_> {
 
     unsafe fn press(&self) -> Done<()> {
         let can = self.read.can;
-        let field = matches!(self.read.role.as_str(), "edit" | "document" | "spinner");
+        let field = is_field(&self.read.role);
         let row = matches!(
             self.read.role.as_str(),
             "list item" | "tree item" | "data item"
@@ -512,6 +613,27 @@ impl Acting<'_> {
             return done.map_err(|e| unconfirmed(&e));
         }
         self.click()
+    }
+
+    /// Whether `now` is what the rules were checked on, with the same text when that is
+    /// what goes. Looked at last, right before the input.
+    fn is_judged(&self, now: &Element, with_text: bool) -> Done<()> {
+        if secret_field(now).is_some() {
+            return Err(ControlError::Refused(
+                "That field is only the user's to fill in.".to_string(),
+            ));
+        }
+        let judged = self.landing.as_ref().unwrap_or(&self.judged);
+        let same = !now.identity.is_empty()
+            && now.identity == judged.identity
+            && now.role == judged.role
+            && now.name == judged.name
+            && (!with_text || now.value == judged.value);
+        if same {
+            Ok(())
+        } else {
+            Err(changed())
+        }
     }
 
     unsafe fn choose(&self) -> Done<()> {
@@ -630,15 +752,22 @@ impl Acting<'_> {
         }
         self.focus()?;
         self.check()?;
+        let field = self.focused()?;
+        self.is_judged(&field, true)?;
         input::select_all()?;
         let units: Vec<char> = text.chars().collect();
         if units.is_empty() {
-            return input::press_key(crate::desktop_control::Key::Delete);
+            self.check()?;
+            return if self.still_on(&field) {
+                input::press_key(Key::Delete)
+            } else {
+                Err(changed())
+            };
         }
         for chunk in units.chunks(CHUNK) {
             self.check()?;
             // The cursor may have been taken elsewhere since the last piece.
-            if !has_front(self.main) || !self.has_focus() {
+            if !self.still_on(&field) {
                 return Err(ControlError::Uncertain(
                     "The cursor left the field, so only part of the text was typed.".to_string(),
                 ));
@@ -646,6 +775,31 @@ impl Acting<'_> {
             input::type_text(chunk)?;
         }
         Ok(())
+    }
+
+    /// What has the keyboard now: this element or a part of it, as it is now.
+    unsafe fn focused(&self) -> Done<Element> {
+        let cache = cache_request(self.automation)?;
+        let focused = self
+            .automation
+            .GetFocusedElementBuildCache(&cache)
+            .map_err(|_| changed())?;
+        if !self.is_part(focused.clone()) {
+            return Err(changed());
+        }
+        let read = with_text(&focused, element(&focused));
+        if read.identity.is_empty() {
+            return Err(changed());
+        }
+        Ok(read)
+    }
+
+    /// Whether the keyboard still goes to `field`, in the window in front.
+    unsafe fn still_on(&self, field: &Element) -> bool {
+        has_front(self.main)
+            && self.automation.GetFocusedElement().is_ok_and(|focused| {
+                !bool_of(focused.CurrentIsPassword()) && identity(&focused) == field.identity
+            })
     }
 
     /// Whether the keyboard goes to this element, or to a part of it, and that
@@ -695,30 +849,32 @@ impl Acting<'_> {
         }
     }
 
-    /// The middle of the element, when it is what is under that point.
-    unsafe fn point(&self) -> Done<POINT> {
+    /// The middle of the element, when it or a part of it is under that point, and
+    /// which of them is.
+    unsafe fn point(&self) -> Done<(POINT, Element)> {
         let (x, y) = self.read.bounds.centre();
         let point = POINT {
             x: x.round() as i32,
             y: y.round() as i32,
         };
-        let hit = is_over(self.top, x, y)
-            && self
-                .automation
-                .ElementFromPoint(point)
-                .is_ok_and(|under| self.is_part(under));
-        if hit {
-            Ok(point)
-        } else {
-            Err(ControlError::Failed(
+        let cache = cache_request(self.automation)?;
+        let under = self
+            .automation
+            .ElementFromPointBuildCache(point, &cache)
+            .ok()
+            .filter(|under| is_over(self.top, x, y) && self.is_part(under.clone()));
+        match under {
+            Some(under) => Ok((point, element(&under))),
+            None => Err(ControlError::Failed(
                 "Something else is at that element's place, so it was not clicked.".to_string(),
-            ))
+            )),
         }
     }
 
     unsafe fn click(&self) -> Done<()> {
-        let point = self.point()?;
         self.check()?;
+        let (point, under) = self.point()?;
+        self.is_judged(&under, false)?;
         input::click(point)
     }
 
@@ -756,7 +912,7 @@ impl Acting<'_> {
                 }
             }
         }
-        let point = self.point()?;
+        let (point, _) = self.point()?;
         self.check()?;
         input::wheel(point, direction)
     }

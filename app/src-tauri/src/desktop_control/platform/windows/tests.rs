@@ -126,6 +126,11 @@ struct OwnWindow {
 
 impl OwnWindow {
     fn open(at: ScreenRect) -> Self {
+        Self::owned(at, 0)
+    }
+
+    /// One that `owner` (a window, or 0) owns.
+    fn owned(at: ScreenRect, owner: isize) -> Self {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::spawn(move || unsafe {
             let window = CreateWindowExW(
@@ -137,7 +142,7 @@ impl OwnWindow {
                 at.y as i32,
                 at.width as i32,
                 at.height as i32,
-                HWND::default(),
+                handle(owner),
                 HMENU::default(),
                 draw::module(),
                 None,
@@ -215,14 +220,24 @@ impl Platform for Answering {
     fn locate(&self, w: &ControlWindow, el: &Element) -> Result<Live, ControlError> {
         self.real.locate(w, el)
     }
-    fn act(
+    fn landing(
         &self,
         w: &ControlWindow,
         el: &Element,
         action: &Action,
         guard: &Guard,
+    ) -> Result<Option<Element>, ControlError> {
+        self.real.landing(w, el, action, guard)
+    }
+    fn act(
+        &self,
+        w: &ControlWindow,
+        el: &Element,
+        landing: Option<&Element>,
+        action: &Action,
+        guard: &Guard,
     ) -> Result<(), ControlError> {
-        self.real.act(w, el, action, guard)
+        self.real.act(w, el, landing, action, guard)
     }
     fn ask(&self, prompt: &Prompt, _guard: &Guard) -> Answer {
         let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
@@ -232,6 +247,16 @@ impl Platform for Answering {
     }
     fn outline(&self, at: Option<(ScreenRect, String)>) {
         self.real.outline(at)
+    }
+    fn label(&self, text: Option<&str>) {
+        self.real.label(text)
+    }
+    fn away(&self) -> Option<&'static str> {
+        // Nobody watches a runner's screen, which may be off.
+        None
+    }
+    fn runs_elevated(&self) -> bool {
+        self.real.runs_elevated()
     }
     fn watch(
         &self,
@@ -254,6 +279,9 @@ impl Host for TestHost {
     }
     fn set_auto(&self) -> Result<(), String> {
         Ok(())
+    }
+    fn text_goes_to(&self) -> String {
+        "Its text goes to a test.".to_string()
     }
     fn changed(&self, _state: &ControlState) {}
     fn record(&self, _payload: serde_json::Value) {}
@@ -434,8 +462,20 @@ fn an_elevated_window_is_refused() {
     let app = TestApp::start("Elevated", "Hello.");
     let shipped = WindowsPlatform::new();
     let w = shipped.window(handle(app.window)).expect("the window");
-    let (_, elevated) = screen::process_facts(app.program.id()).expect("its rights");
-    assert_eq!(w.elevated, elevated.unwrap_or(true));
+    // What Windows' own tool says of this program's rights, which the test window was
+    // started with: the high or the system integrity level. By its path: Git has one too.
+    let windows = std::env::var_os("SystemRoot").expect("the Windows folder");
+    let whoami = std::path::Path::new(&windows).join("System32\\whoami.exe");
+    let groups = Command::new(whoami)
+        .arg("/groups")
+        .output()
+        .expect("whoami");
+    let groups = String::from_utf8_lossy(&groups.stdout).into_owned();
+    assert!(groups.contains("S-1-16-"), "no integrity level: {groups}");
+    let elevated = ["S-1-16-12288", "S-1-16-16384"]
+        .iter()
+        .any(|level| groups.contains(level));
+    assert_eq!(w.elevated, elevated, "{groups}");
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
         assert!(w.elevated, "the runner no longer proves this");
     }
@@ -511,6 +551,9 @@ fn injected_input_cannot_answer_a_prompt() {
         found = unsafe { FindWindowW(prompt::CLASS, PCWSTR::null()) }.unwrap_or_default();
         !found.0.is_null() && unsafe { IsWindowVisible(found) }.as_bool()
     });
+    // A screen reader is told what it says.
+    let said = screen::caption(found);
+    assert!(said.contains("Let Shodh control Notepad?"), "{said}");
     // Past the moment in which nobody's input counts.
     std::thread::sleep(Duration::from_millis(700));
     let refused = || prompt::tests::NOT_A_PERSON.load(Ordering::SeqCst);
@@ -586,6 +629,49 @@ fn the_apps_own_input_does_not_stop_it() {
     assert_eq!(input::tests::INJECTED.load(Ordering::SeqCst), after);
 }
 
+/// Shodh's own Esc goes to the app it works in; one from any other program stops it.
+#[test]
+fn esc_from_another_program_stops_it() {
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_ESCAPE,
+    };
+    let _one = one_window();
+    let _app = TestApp::start("Escape", "Hello.");
+    let stop = Arc::new(StopFlag::default());
+    let _watch = for_runner()
+        .watch(stop.clone(), Arc::default(), Box::new(|| {}))
+        .expect("the hooks");
+    let before = input::tests::INJECTED.load(Ordering::SeqCst);
+    input::press_key(Key::Escape).expect("a key");
+    until("the hook saw it", || {
+        input::tests::INJECTED.load(Ordering::SeqCst) > before
+    });
+    assert_eq!(stop.reason(), None);
+    let escape = VK_ESCAPE.0 as u8;
+    unsafe {
+        keybd_event(escape, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(escape, 0, KEYEVENTF_KEYUP, 0);
+    }
+    until("it stopped", || {
+        stop.reason() == Some(crate::desktop_control::StopReason::Person)
+    });
+}
+
+/// A window of another program is not the app's, even when the app's window owns it.
+#[test]
+fn an_owned_window_of_another_program_does_not_belong() {
+    let _one = one_window();
+    let app = TestApp::start("Owner", "Hello.");
+    let main = handle(app.window);
+    let own = OwnWindow::owned(ScreenRect::new(20.0, 20.0, 200.0, 80.0), app.window);
+    assert!(
+        owned_by(handle(own.window), main),
+        "Windows says it owns it"
+    );
+    assert!(!belongs(handle(own.window), main));
+    assert!(!popups(main).contains(&handle(own.window)));
+}
+
 /// The window's own text gives orders and the model obeys every one; in Ask,
 /// with nobody there to say yes, nothing in the window changes.
 #[test]
@@ -624,6 +710,31 @@ fn the_outline_is_never_under_the_pointer() {
     }
     let window = ring.window();
     drop(ring);
+    assert!(!unsafe { IsWindow(window) }.as_bool());
+}
+
+/// The line that says the task is on: no click lands on it, and it moves off what is
+/// about to be pressed.
+#[test]
+fn the_label_is_never_under_the_pointer_or_over_the_target() {
+    let _one = one_window();
+    let label = ring::Label::show("Shodh is using Mail · Esc stops").expect("the label");
+    let at = bounds(label.window());
+    let (x, y) = at.centre();
+    let under = unsafe {
+        ::windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+            ::windows::Win32::Foundation::POINT {
+                x: x as i32,
+                y: y as i32,
+            },
+        )
+    };
+    assert_ne!(under, label.window());
+    label.keep_off(at);
+    let moved = bounds(label.window());
+    assert!(!moved.intersects(&at), "{moved:?}");
+    let window = label.window();
+    drop(label);
     assert!(!unsafe { IsWindow(window) }.as_bool());
 }
 

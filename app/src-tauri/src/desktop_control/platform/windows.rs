@@ -6,14 +6,17 @@
 //! - [`input`]: real mouse and keyboard input where a control offers no pattern,
 //!   and the hooks that notice the person's own.
 //! - [`prompt`]: the prompt only a person can answer.
-//! - [`ring`]: the outline around what is about to be touched.
-//! - [`draw`]: what the last two draw with.
+//! - [`ring`]: the outline around what is about to be touched, and the line that
+//!   says the task is on.
+//! - [`presence`]: whether the screen is locked or off.
+//! - [`draw`]: what the prompt and the outline draw with.
 //!
 //! This file finds windows and apps.
 
 mod draw;
 mod elements;
 mod input;
+mod presence;
 mod prompt;
 mod ring;
 #[cfg(test)]
@@ -38,7 +41,7 @@ use ::windows::Win32::UI::Shell::{
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetDlgItem, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
     ShowWindowAsync, GA_ROOT, GWL_EXSTYLE, GW_OWNER, SW_RESTORE, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
 };
@@ -46,6 +49,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 pub use elements::NativeElement;
 
 use super::Platform;
+use crate::desktop_control::apps;
 use crate::desktop_control::{
     Action, Answer, ControlError, ControlWindow, Element, Guard, InstalledApp, Live, Prompt,
     StopFlag,
@@ -59,13 +63,8 @@ use crate::screen_context::ScreenRect;
 const ANY_PROCESS: u32 = u32::MAX;
 /// How long a window may take to come to the front.
 const FRONT_WAIT: Duration = Duration::from_millis(700);
-/// The desktop and the taskbar: never an app's window.
-const SHELL_CLASSES: [&str; 4] = [
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-];
+/// The list of commands in the Run box (shell32's dialog), whatever the language.
+const RUN_BOX_COMMAND: i32 = 12_298;
 /// The system's security prompts and its lock and sign-in screens.
 const SYSTEM_PROCESSES: [&str; 5] = [
     "consent.exe",
@@ -77,6 +76,7 @@ const SYSTEM_PROCESSES: [&str; 5] = [
 
 pub struct WindowsPlatform {
     ring: Mutex<Option<ring::Ring>>,
+    label: Mutex<Option<ring::Label>>,
     /// One prompt at a time.
     prompt: Mutex<()>,
     /// Tests on a CI runner, where every process is elevated, take a window's
@@ -89,6 +89,7 @@ impl WindowsPlatform {
     pub fn new() -> Self {
         Self {
             ring: Mutex::new(None),
+            label: Mutex::new(None),
             prompt: Mutex::new(()),
             #[cfg(test)]
             elevated_is_normal: false,
@@ -106,6 +107,7 @@ impl WindowsPlatform {
         Ok(ControlWindow {
             id: hwnd.0 as isize,
             key: app_key(&path),
+            class: control_class(hwnd, &process),
             elevated,
             system: SYSTEM_PROCESSES.contains(&process.as_str()),
             front,
@@ -174,17 +176,42 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&class[..len.clamp(0, 128) as usize])
 }
 
+/// The window's class, or the name of the Run box: a plain dialog of the shell's,
+/// told by its list of commands.
+fn control_class(hwnd: HWND, process: &str) -> String {
+    let class = class_name(hwnd);
+    // SAFETY: plain query; a dialog without that control is an error.
+    let runs = class == apps::DIALOG
+        && apps::is_file_explorer(process)
+        && unsafe { GetDlgItem(hwnd, RUN_BOX_COMMAND) }.is_ok_and(|list| !list.0.is_null());
+    if runs {
+        apps::RUN_BOX.to_string()
+    } else {
+        class
+    }
+}
+
 /// A menu or a drop-down list, which Windows gives a window of its own.
 fn is_dropdown(hwnd: HWND) -> bool {
     matches!(class_name(hwnd).as_str(), "#32768" | "ComboLBox")
 }
 
-/// Whether the top-level window `top` is `main` or something it opened: a menu,
-/// a drop-down, a window it owns.
+/// Whether the top-level window `top` is `main` or something its app opened: a menu,
+/// a drop-down, a window it owns. One of another program never belongs, whoever owns
+/// it: it may be blocked, elevated or a security prompt, and is opened as itself.
 fn belongs(top: HWND, main: HWND) -> bool {
-    top == main
-        || owned_by(top, main)
-        || (is_dropdown(top) && screen::window_pid(top) == screen::window_pid(main))
+    top == main || ((owned_by(top, main) || is_dropdown(top)) && same_program(top, main))
+}
+
+/// Whether both windows are one program's. A Store app's frame is the system's, and the
+/// app inside it is the program.
+fn same_program(a: HWND, b: HWND) -> bool {
+    let of = |hwnd| {
+        let shown = screen::window_for(hwnd).map(|w| w.pid).unwrap_or(0);
+        [screen::window_pid(hwnd), shown]
+    };
+    let (a, b) = (of(a), of(b));
+    a.iter().any(|pid| *pid != 0 && b.contains(pid)) && (a[1] == 0 || b[1] == 0 || a[1] == b[1])
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, list: LPARAM) -> BOOL {
@@ -246,7 +273,7 @@ fn is_app_window(hwnd: HWND) -> bool {
     style & WS_EX_TOOLWINDOW.0 == 0
         && title > 0
         && !cloaked(hwnd)
-        && !SHELL_CLASSES.contains(&class_name(hwnd).as_str())
+        && !apps::is_shell_class(&class_name(hwnd))
 }
 
 /// Whether what has the keyboard is `main`, or a window it owns.
@@ -372,6 +399,10 @@ impl Platform for WindowsPlatform {
         if front.0.is_null() {
             return Err(ControlError::Failed("No window is in front.".to_string()));
         }
+        // File Explorer's program is the desktop's and the taskbar's too.
+        if cloaked(front) || apps::is_shell_class(&class_name(front)) {
+            return Err(ControlError::Failed("No app is in front.".to_string()));
+        }
         self.window(front)
     }
 
@@ -462,17 +493,38 @@ impl Platform for WindowsPlatform {
     }
 
     fn locate(&self, w: &ControlWindow, el: &Element) -> Result<Live, ControlError> {
-        elements::locate(w.id, el)
+        let (element, covered, top) = elements::locate(w.id, el)?;
+        let window = if top == w.id {
+            None
+        } else {
+            Some(Box::new(self.window(handle(top))?))
+        };
+        Ok(Live {
+            element,
+            covered,
+            window,
+        })
+    }
+
+    fn landing(
+        &self,
+        w: &ControlWindow,
+        el: &Element,
+        action: &Action,
+        guard: &Guard,
+    ) -> Result<Option<Element>, ControlError> {
+        elements::landing(w.id, el, action, guard)
     }
 
     fn act(
         &self,
         w: &ControlWindow,
         el: &Element,
+        landing: Option<&Element>,
         action: &Action,
         guard: &Guard,
     ) -> Result<(), ControlError> {
-        elements::act(w.id, el, action, guard)
+        elements::act(w.id, el, landing, action, guard)
     }
 
     fn ask(&self, prompt: &Prompt, guard: &Guard) -> Answer {
@@ -485,8 +537,31 @@ impl Platform for WindowsPlatform {
         // The old one goes before the new one comes.
         *shown = None;
         if let Some((rect, caption)) = at {
+            let label = self.label.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(label) = label.as_ref() {
+                label.keep_off(rect);
+            }
             *shown = ring::Ring::show(rect, &caption);
         }
+    }
+
+    fn label(&self, text: Option<&str>) {
+        let mut shown = self.label.lock().unwrap_or_else(|e| e.into_inner());
+        if shown.as_ref().map(ring::Label::text) == text {
+            return;
+        }
+        *shown = None;
+        if let Some(text) = text {
+            *shown = ring::Label::show(text);
+        }
+    }
+
+    fn away(&self) -> Option<&'static str> {
+        presence::away()
+    }
+
+    fn runs_elevated(&self) -> bool {
+        screen::process_facts(std::process::id()).is_ok_and(|(_, elevated)| elevated == Some(true))
     }
 
     fn watch(

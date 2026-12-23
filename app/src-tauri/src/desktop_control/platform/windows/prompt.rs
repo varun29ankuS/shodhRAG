@@ -6,9 +6,12 @@
 //! (`GetCurrentInputMessageSource`), and only the system's word that it came from
 //! hardware counts. Input made with `SendInput` is marked injected, by this app
 //! or any other; a message posted or sent to the window has no source at all. All
-//! are ignored. So are the first moments after it shows, a key that was already
-//! down, and Enter before a button was chosen with Tab, so that typing in
-//! another app never answers it.
+//! are ignored. So are the first moments after it shows and a key that was already
+//! down. With the keyboard, Tab comes to Don't allow first, any other key takes the
+//! choice back, and a yes needs a moment without other keys, so that typing meant
+//! for another app never allows anything.
+//!
+//! Screen readers get its text and the chosen button as the window's name.
 //!
 //! What this cannot tell from hardware: a program Windows trusts with UI access
 //! (signed, installed with administrator rights) and a virtual device driver.
@@ -20,8 +23,8 @@ use ::windows::core::{w, PCWSTR};
 use ::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use ::windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ReleaseDC,
-    ScreenToClient, DT_CALCRECT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    ScreenToClient, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -33,9 +36,9 @@ use ::windows::Win32::UI::Input::{
 use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetWindowLongPtrW, InSendMessage, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, GWLP_USERDATA, HMENU, HWND_TOPMOST, MSG, SWP_SHOWWINDOW, WM_CLOSE, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_TIMER,
-    WS_EX_TOPMOST, WS_POPUP,
+    SetWindowPos, SetWindowTextW, GWLP_USERDATA, HMENU, HWND_TOPMOST, MSG, SWP_SHOWWINDOW,
+    WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_PAINT,
+    WM_POINTERDOWN, WM_POINTERUP, WM_TIMER, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::draw::{self, Font};
@@ -45,8 +48,13 @@ use crate::screen_context::platform::windows::PhysicalPixels;
 pub const CLASS: PCWSTR = w!("ShodhControlPrompt");
 /// Input this soon after the prompt shows was meant for something else.
 const READY_AFTER: Duration = Duration::from_millis(500);
+/// A yes from the keyboard needs this long without a key that means nothing here.
+const TYPING: Duration = Duration::from_secs(1);
 /// How often the prompt looks whether the task was stopped.
 const LOOK_MS: u32 = 50;
+
+/// Breaks inside a word too: a long address is one.
+const WRAPPED: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_WORDBREAK.0 | DT_EDITCONTROL.0);
 
 const BACK: COLORREF = draw::rgb(0xFB, 0xF9, 0xF5);
 const EDGE: COLORREF = draw::rgb(0xCF, 0xC9, 0xBE);
@@ -79,6 +87,8 @@ enum Pressed {
     Previous,
     Answer,
     Leave,
+    /// A key with no meaning here: the person is typing for something else.
+    Other,
 }
 
 /// Who may answer, and when: everything but the drawing.
@@ -89,6 +99,9 @@ struct Panel {
     down: Option<usize>,
     /// The button Tab chose: none until it is used.
     chosen: Option<usize>,
+    /// The chosen button Enter or Space went down on.
+    held: Option<usize>,
+    typed_at: Option<Instant>,
     answer: Option<Answer>,
 }
 
@@ -99,6 +112,8 @@ impl Panel {
             shown_at,
             down: None,
             chosen: None,
+            held: None,
+            typed_at: None,
             answer: None,
         }
     }
@@ -129,19 +144,59 @@ impl Panel {
         }
     }
 
+    /// The button the first Tab or arrow comes to.
+    fn no(&self) -> usize {
+        self.buttons
+            .iter()
+            .position(|(answer, _)| *answer == Answer::Deny)
+            .unwrap_or(0)
+    }
+
     fn key(&mut self, key: Pressed, origin: INPUT_MESSAGE_ORIGIN_ID, now: Instant) {
+        if key == Pressed::Other {
+            // Whoever typed it, and also before the prompt takes answers.
+            (self.chosen, self.held) = (None, None);
+            self.typed_at = Some(now);
+            return;
+        }
         if !self.counts(origin, now) || self.buttons.is_empty() {
             return;
         }
-        let count = self.buttons.len();
+        let (count, no) = (self.buttons.len(), self.no());
+        self.held = None;
         match key {
-            Pressed::Next => self.chosen = Some(self.chosen.map_or(0, |at| (at + 1) % count)),
+            Pressed::Next => self.chosen = Some(self.chosen.map_or(no, |at| (at + 1) % count)),
             Pressed::Previous => {
-                self.chosen = Some(self.chosen.map_or(count - 1, |at| (at + count - 1) % count))
+                self.chosen = Some(self.chosen.map_or(no, |at| (at + count - 1) % count))
             }
-            Pressed::Answer => self.answer = self.chosen.map(|at| self.buttons[at].0),
+            Pressed::Answer => self.held = self.chosen,
             Pressed::Leave => self.answer = Some(Answer::Deny),
+            Pressed::Other => {}
         }
+    }
+
+    /// Answers when Enter or Space comes up again, so that a key held a little longer is
+    /// not one more key after the prompt.
+    fn key_up(&mut self, origin: INPUT_MESSAGE_ORIGIN_ID, now: Instant) {
+        let Some(at) = self.held.take().filter(|_| self.counts(origin, now)) else {
+            return;
+        };
+        let answer = self.buttons[at].0;
+        let typing = self
+            .typed_at
+            .is_some_and(|typed| now.duration_since(typed) < TYPING);
+        if answer == Answer::Deny || !typing {
+            self.answer = Some(answer);
+        }
+    }
+}
+
+/// What a screen reader is told: the text and the chosen button.
+fn said(title: &str, detail: &str, chosen: Option<Answer>) -> String {
+    let detail = detail.replace('\n', " ");
+    match chosen {
+        Some(answer) => format!("{title} {detail} {}", answer.label()),
+        None => format!("{title} {detail}"),
     }
 }
 
@@ -185,7 +240,7 @@ fn lay_out(prompt: &Prompt, guard: Guard, dpi: u32) -> Open {
             right: width,
             ..RECT::default()
         };
-        let lines = if wrap { DT_WORDBREAK } else { DT_SINGLELINE };
+        let lines = if wrap { WRAPPED } else { DT_SINGLELINE };
         draw::text(
             dc,
             text,
@@ -248,7 +303,8 @@ fn lay_out(prompt: &Prompt, guard: Guard, dpi: u32) -> Open {
 fn run(prompt: &Prompt, guard: Guard) -> Option<Answer> {
     let _physical = PhysicalPixels::new();
     draw::register(CLASS, Some(procedure));
-    let title = draw::wide(&prompt.title);
+    let said =
+        draw::wide(&Panel::new(Vec::new(), Instant::now()).said(&prompt.title, &prompt.detail));
     // SAFETY: window calls on this thread, which owns the window; `open` outlives it.
     unsafe {
         // On the screen the person is at.
@@ -266,7 +322,7 @@ fn run(prompt: &Prompt, guard: Guard) -> Option<Answer> {
         let window = CreateWindowExW(
             WS_EX_TOPMOST,
             CLASS,
-            PCWSTR(title.as_ptr()),
+            PCWSTR(text.as_ptr()),
             WS_POPUP,
             screen.left,
             screen.top,
@@ -359,7 +415,9 @@ unsafe extern "system" fn procedure(
                 _ if key == VK_LEFT.0 => Some(Pressed::Previous),
                 _ if key == VK_RETURN.0 || key == VK_SPACE.0 => Some(Pressed::Answer),
                 _ if key == VK_ESCAPE.0 => Some(Pressed::Leave),
-                _ => None,
+                // Shift alone goes with Tab.
+                _ if key == VK_SHIFT.0 => None,
+                _ => Some(Pressed::Other),
             };
             if let Some(pressed) = pressed.filter(|_| !held) {
                 let origin = message_origin();
@@ -367,9 +425,20 @@ unsafe extern "system" fn procedure(
                 if !from_person(origin) {
                     tests::NOT_A_PERSON.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
+                let before = open.panel.chosen;
                 open.panel.key(pressed, origin, now);
                 let _ = InvalidateRect(window, None, false);
+                if open.panel.chosen != before {
+                    let chosen = open.panel.chosen.map(|at| open.panel.buttons[at].0);
+                    let text = draw::wide(&said(&open.title, &open.detail, chosen));
+                    // Setting it comes back here as a message.
+                    drop(open);
+                    let _ = SetWindowTextW(window, PCWSTR(text.as_ptr()));
+                }
             }
+        }
+        WM_KEYUP if [VK_RETURN.0, VK_SPACE.0].contains(&(wparam.0 as u16)) => {
+            open.panel.key_up(message_origin(), now);
         }
         WM_TIMER => {
             if open.guard.check().is_err() {
@@ -399,7 +468,7 @@ unsafe extern "system" fn procedure(
                 bottom: open.size.1,
             };
             frame(whole, edge, EDGE, BACK);
-            let lines = DT_WORDBREAK | DT_NOPREFIX;
+            let lines = WRAPPED | DT_NOPREFIX;
             let (mut title, mut detail) = (open.title_area, open.detail_area);
             draw::text(dc, &open.title, &open.title_font, TEXT, &mut title, lines);
             draw::text(dc, &open.detail, &open.text_font, QUIET, &mut detail, lines);
@@ -469,6 +538,7 @@ pub(super) mod tests {
             assert_eq!(panel.answer, None, "{origin:?}");
             for key in [Pressed::Next, Pressed::Answer, Pressed::Leave] {
                 panel.key(key, origin, later);
+                panel.key_up(origin, later);
             }
             assert_eq!((panel.answer, panel.chosen), (None, None), "{origin:?}");
         }
@@ -489,14 +559,64 @@ pub(super) mod tests {
         early.key(Pressed::Leave, IMO_HARDWARE, early.shown_at);
         assert_eq!(early.answer, None, "too soon");
         let (mut panel, later) = panel();
-        panel.key(Pressed::Answer, IMO_HARDWARE, later);
+        enter(&mut panel, later);
         assert_eq!(panel.answer, None, "no button is chosen yet");
         panel.key(Pressed::Previous, IMO_HARDWARE, later);
         panel.key(Pressed::Next, IMO_HARDWARE, later);
-        panel.key(Pressed::Answer, IMO_HARDWARE, later);
+        enter(&mut panel, later);
         assert_eq!(panel.answer, Some(Answer::Allow));
         panel.answer = None;
         panel.key(Pressed::Leave, IMO_HARDWARE, later);
         assert_eq!(panel.answer, Some(Answer::Deny));
+    }
+
+    fn enter(panel: &mut Panel, now: Instant) {
+        panel.key(Pressed::Answer, IMO_HARDWARE, now);
+        panel.key_up(IMO_HARDWARE, now);
+    }
+
+    #[test]
+    fn the_first_tab_or_arrow_lands_on_dont_allow() {
+        for first in [Pressed::Next, Pressed::Previous] {
+            let (mut panel, later) = panel();
+            panel.key(first, IMO_HARDWARE, later);
+            let chosen = panel.chosen.map(|at| panel.buttons[at].0);
+            assert_eq!(
+                said("Send?", "Now.\nHere.", chosen),
+                "Send? Now. Here. Don't allow"
+            );
+            enter(&mut panel, later);
+            assert_eq!(panel.answer, Some(Answer::Deny), "{first:?}");
+        }
+    }
+
+    #[test]
+    fn typing_never_allows() {
+        use Pressed::{Next, Other};
+        // "a", Tab, "b", Tab, Enter.
+        let (mut panel, later) = panel();
+        for key in [Other, Next, Other, Next] {
+            panel.key(key, IMO_HARDWARE, later);
+        }
+        enter(&mut panel, later);
+        assert_ne!(panel.answer, Some(Answer::Allow));
+        // "a", Tab, Tab, Enter: on Allow, but in the middle of typing.
+        let (mut panel, later) = self::panel();
+        for key in [Other, Next, Next] {
+            panel.key(key, IMO_HARDWARE, later);
+        }
+        enter(&mut panel, later + Duration::from_millis(400));
+        assert_eq!(panel.answer, None);
+        enter(&mut panel, later + TYPING);
+        assert_eq!(
+            panel.answer,
+            Some(Answer::Allow),
+            "a moment later it is meant"
+        );
+        // Enter that went down elsewhere and only comes up here.
+        let (mut panel, later) = self::panel();
+        panel.key(Next, IMO_HARDWARE, later);
+        panel.key_up(IMO_HARDWARE, later);
+        assert_eq!(panel.answer, None);
     }
 }

@@ -5,7 +5,7 @@ import { MousePointerClick, Square } from 'lucide-react';
 import { notify } from '../../lib/notify';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
-import { CONTROL_STATE_EVENT, modeInForce, shownState } from '../desktopControl/controlModel';
+import { CONTROL_STATE_EVENT, activeState, modeInForce, shownState } from '../desktopControl/controlModel';
 import type { ControlState } from '../desktopControl/controlModel';
 
 const FOCUS_RING =
@@ -14,19 +14,42 @@ const FOCUS_RING =
 /** The task working now, kept here so that it is still shown after a visit to another view. */
 let current: ControlState | null = null;
 let listening = false;
+/** An event said how it is: what was asked for before it is older. */
+let told = false;
 const watchers = new Set<() => void>();
+
+function show(state: ControlState | null) {
+  current = state;
+  watchers.forEach(tell => tell());
+}
+
+/** The task that was already working when this window loaded. */
+function loadActive() {
+  invoke<unknown>('desktop_control_status')
+    .then(status => {
+      const active = activeState(status);
+      if (active && !told) show(active);
+    })
+    .catch(error => console.error('Desktop control: its state could not be read:', error));
+}
 
 function subscribe(changed: () => void): () => void {
   watchers.add(changed);
   if (!listening) {
     listening = true;
     listen<unknown>(CONTROL_STATE_EVENT, event => {
-      current = shownState(event.payload);
-      watchers.forEach(tell => tell());
-    }).catch(error => {
-      listening = false;
-      console.error('Desktop control: could not listen:', error);
-    });
+      told = true;
+      show(shownState(event.payload));
+    })
+      .then(() => {
+        // Idle, so that it takes nothing from the app's start.
+        if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(loadActive);
+        else window.setTimeout(loadActive, 250);
+      })
+      .catch(error => {
+        listening = false;
+        console.error('Desktop control: could not listen:', error);
+      });
   }
   return () => {
     watchers.delete(changed);

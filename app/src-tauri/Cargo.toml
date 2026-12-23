@@ -160,6 +160,8 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     # Only for the type of a field of the call that starts an app.
     "Win32_System_Registry",
+    # Desktop control: whether the session is locked.
+    "Win32_System_RemoteDesktop",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

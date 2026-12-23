@@ -58,13 +58,21 @@ fn platform(control: &DesktopControl) -> Result<Arc<dyn Platform>, String> {
         .ok_or_else(|| "Desktop control is not available on this system".to_string())
 }
 
-/// Asks the person on the system's own prompt.
-async fn confirmed(platform: Arc<dyn Platform>, title: &str, detail: &str) -> Result<bool, String> {
-    let prompt = Prompt {
+/// The prompt before Auto, the same in Settings and after Auto on an app's prompt.
+pub(super) fn auto_prompt() -> Prompt {
+    yes_or_no("Use Auto?", mode_line(ControlMode::Auto))
+}
+
+fn yes_or_no(title: &str, detail: &str) -> Prompt {
+    Prompt {
         title: title.to_string(),
         detail: detail.to_string(),
         answers: vec![Answer::Allow, Answer::Deny],
-    };
+    }
+}
+
+/// Asks the person on the system's own prompt.
+async fn confirmed(platform: Arc<dyn Platform>, prompt: Prompt) -> Result<bool, String> {
     let answer = tauri::async_runtime::spawn_blocking(move || {
         let guard = Guard::new(Arc::default(), Arc::default(), CONFIRM_TIME);
         platform.ask(&prompt, &guard)
@@ -78,7 +86,7 @@ async fn confirmed(platform: Arc<dyn Platform>, title: &str, detail: &str) -> Re
 fn mode_line(mode: ControlMode) -> &'static str {
     match mode {
         ControlMode::Ask => "Shodh asks once for each app.",
-        ControlMode::Auto => "Shodh won't ask, except before paying.",
+        ControlMode::Auto => "Asks before most payments. Pages and emails can mislead it.",
     }
 }
 
@@ -107,7 +115,12 @@ pub async fn set_desktop_control_enabled(
     let now = load(&app)?;
     if enabled && !now.enabled {
         let platform = platform(&control)?;
-        if !confirmed(platform, "Turn on desktop control?", mode_line(now.mode)).await? {
+        if !confirmed(
+            platform,
+            yes_or_no("Turn on desktop control?", mode_line(now.mode)),
+        )
+        .await?
+        {
             return Ok(status(load(&app)?, &control));
         }
     }
@@ -137,7 +150,7 @@ pub async fn set_desktop_control_mode(
 ) -> Result<ControlStatus, String> {
     if mode == ControlMode::Auto && load(&app)?.mode != ControlMode::Auto {
         let platform = platform(&control)?;
-        if !confirmed(platform, "Use Auto?", mode_line(mode)).await? {
+        if !confirmed(platform, auto_prompt()).await? {
             return Ok(status(load(&app)?, &control));
         }
     }

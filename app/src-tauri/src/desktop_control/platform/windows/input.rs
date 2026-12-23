@@ -1,8 +1,9 @@
 //! Real mouse and keyboard input, and noticing the person's own.
 //!
 //! What is sent here carries the system's injected mark, as every program's input
-//! does; the watch tells a person's hand from it by that mark alone. The watch
-//! keeps nothing: not which key, only that one was pressed.
+//! does, and a mark of Shodh's own. The watch takes input without the system's mark
+//! for the person's hand, and Esc for the person's word whoever sent it, unless it
+//! has Shodh's mark. It keeps nothing: a key is only compared with Esc.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,8 +28,8 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT,
     PM_NOREMOVE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_MOUSEMOVE, WM_QUIT,
-    WM_SYSKEYDOWN,
+    SM_YVIRTUALSCREEN, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONUP,
 };
 
 use crate::desktop_control::{ControlError, Direction, Key, StopFlag, StopReason};
@@ -36,6 +37,8 @@ use crate::screen_context::platform::windows::PhysicalPixels;
 
 // ── Sending ──────────────────────────────────────────────────────
 
+/// Shodh's mark on the input it sends ("Shdh").
+const OURS: usize = 0x5368_6468;
 /// One notch of a wheel.
 const WHEEL_NOTCH: i32 = 120;
 
@@ -55,6 +58,18 @@ fn send(inputs: &[INPUT]) -> Result<(), ControlError> {
     }
 }
 
+/// Sends `inputs`; when only a part of them got through, `release` lets go of what may
+/// still be held down.
+fn send_whole(inputs: &[INPUT], release: &[INPUT]) -> Result<(), ControlError> {
+    let sent = send(inputs);
+    if matches!(sent, Err(ControlError::Uncertain(_))) {
+        for held in release {
+            let _ = send(std::slice::from_ref(held));
+        }
+    }
+    sent
+}
+
 fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -64,7 +79,7 @@ fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OURS,
             },
         },
     }
@@ -84,11 +99,13 @@ fn chord(keys: &[VIRTUAL_KEY]) -> Result<(), ControlError> {
         }
     };
     let down = keys.iter().map(|key| key_input(*key, 0, extended(*key)));
-    let up = keys
+    let up: Vec<INPUT> = keys
         .iter()
         .rev()
-        .map(|key| key_input(*key, 0, extended(*key) | KEYEVENTF_KEYUP));
-    send(&down.chain(up).collect::<Vec<_>>())
+        .map(|key| key_input(*key, 0, extended(*key) | KEYEVENTF_KEYUP))
+        .collect();
+    let whole: Vec<INPUT> = down.chain(up.iter().copied()).collect();
+    send_whole(&whole, &up)
 }
 
 pub fn press_key(key: Key) -> Result<(), ControlError> {
@@ -152,7 +169,7 @@ fn mouse_input(at: POINT, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
                 mouseData: data as u32,
                 dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OURS,
             },
         },
     }
@@ -170,9 +187,9 @@ fn cursor() -> Option<POINT> {
 }
 
 /// Does `inputs` at a place, then puts the pointer back where the person left it.
-fn with_pointer_back(inputs: &[INPUT]) -> Result<(), ControlError> {
+fn with_pointer_back(inputs: &[INPUT], release: &[INPUT]) -> Result<(), ControlError> {
     let before = cursor();
-    let done = send(inputs);
+    let done = send_whole(inputs, release);
     if let Some(before) = before {
         // The click is handled first.
         std::thread::sleep(Duration::from_millis(40));
@@ -190,7 +207,8 @@ pub fn click(at: POINT) -> Result<(), ControlError> {
     } else {
         (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
     };
-    with_pointer_back(&[mouse_input(at, 0, down), mouse_input(at, 0, up)])
+    let up = mouse_input(at, 0, up);
+    with_pointer_back(&[mouse_input(at, 0, down), up], &[up])
 }
 
 pub fn wheel(at: POINT, direction: Direction) -> Result<(), ControlError> {
@@ -201,7 +219,7 @@ pub fn wheel(at: POINT, direction: Direction) -> Result<(), ControlError> {
         Direction::Left => (MOUSEEVENTF_HWHEEL, -3),
         Direction::Right => (MOUSEEVENTF_HWHEEL, 3),
     };
-    with_pointer_back(&[mouse_input(at, notches * WHEEL_NOTCH, flags)])
+    with_pointer_back(&[mouse_input(at, notches * WHEEL_NOTCH, flags)], &[])
 }
 
 // ── Watching ─────────────────────────────────────────────────────
@@ -210,15 +228,21 @@ pub fn wheel(at: POINT, direction: Direction) -> Result<(), ControlError> {
 const DRIFT: i32 = 40;
 /// Movement this long apart is not one movement.
 const STILL: Duration = Duration::from_secs(1);
-/// After a prompt closes, the hand that answered it is still moving.
+/// After a prompt closes, the hand that answered it is still moving. Only its
+/// movement is let be: a click or a key stops at once.
 const SETTLE: Duration = Duration::from_millis(700);
 
-/// What a hook saw: never which key.
+/// What a hook saw: of a key, only whether it is Esc.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Moved(i32, i32),
+    /// A button coming up: the end of a click that counted already, or of the one that
+    /// answered a prompt.
+    Released,
     /// A click, the wheel, a key going down.
     Used,
+    /// Esc going down, not sent by Shodh.
+    Esc,
 }
 
 /// Decides when what was seen is the person taking over.
@@ -250,9 +274,15 @@ impl Judge {
         }
     }
 
-    /// Whether the person took over with this; `injected` input is a program's.
+    /// Whether the person took over with this; `injected` input is a program's. Esc
+    /// always counts: with a prompt open, right after it, and from another program (a
+    /// screen reader, a remote control), as stopping is never the wrong side to err on.
     fn sees(&mut self, seen: Seen, injected: bool, now: Instant) -> bool {
-        if injected {
+        if seen == Seen::Esc {
+            self.stop.stop(StopReason::Person);
+            return true;
+        }
+        if injected || seen == Seen::Released {
             return false;
         }
         if self.paused.load(Ordering::SeqCst) {
@@ -260,14 +290,16 @@ impl Judge {
             self.anchor = None;
             return false;
         }
-        if self
-            .paused_at
-            .is_some_and(|at| now.duration_since(at) < SETTLE)
-        {
-            return false;
-        }
         let took_over = match seen {
-            Seen::Used => true,
+            Seen::Used | Seen::Esc => true,
+            Seen::Released => false,
+            Seen::Moved(..)
+                if self
+                    .paused_at
+                    .is_some_and(|at| now.duration_since(at) < SETTLE) =>
+            {
+                false
+            }
             Seen::Moved(x, y) => {
                 let resting = self
                     .moved_at
@@ -294,7 +326,8 @@ thread_local! {
     static JUDGE: RefCell<Option<Judge>> = const { RefCell::new(None) };
 }
 
-fn judged(seen: Seen, injected: bool) {
+/// Whether what was seen stops control.
+fn judged(seen: Seen, injected: bool) -> bool {
     #[cfg(test)]
     if injected {
         tests::INJECTED.fetch_add(1, Ordering::SeqCst);
@@ -310,6 +343,7 @@ fn judged(seen: Seen, injected: bool) {
         // SAFETY: a message to this thread's own queue, which ends the watch.
         let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) };
     }
+    took_over
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -317,10 +351,10 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
         // SAFETY: for HC_ACTION the system passes an MSLLHOOKSTRUCT.
         let event = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let injected = event.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0;
-        let seen = if wparam.0 as u32 == WM_MOUSEMOVE {
-            Seen::Moved(event.pt.x, event.pt.y)
-        } else {
-            Seen::Used
+        let seen = match wparam.0 as u32 {
+            WM_MOUSEMOVE => Seen::Moved(event.pt.x, event.pt.y),
+            WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => Seen::Released,
+            _ => Seen::Used,
         };
         judged(seen, injected);
     }
@@ -329,10 +363,19 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && [WM_KEYDOWN, WM_SYSKEYDOWN].contains(&(wparam.0 as u32)) {
-        // SAFETY: for HC_ACTION the system passes a KBDLLHOOKSTRUCT. Only its flags are read.
-        let flags = (*(lparam.0 as *const KBDLLHOOKSTRUCT)).flags;
-        let injected = flags.0 & (LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED.0) != 0;
-        judged(Seen::Used, injected);
+        // SAFETY: for HC_ACTION the system passes a KBDLLHOOKSTRUCT.
+        let event = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let injected = event.flags.0 & (LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED.0) != 0;
+        let esc = event.vkCode == u32::from(VK_ESCAPE.0);
+        let seen = if esc && !(injected && event.dwExtraInfo == OURS) {
+            Seen::Esc
+        } else {
+            Seen::Used
+        };
+        // The person's Esc was for Shodh: the app in front would close something with it.
+        if judged(seen, injected) && esc && !injected {
+            return LRESULT(1);
+        }
     }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }
@@ -460,34 +503,48 @@ pub(super) mod tests {
             .unwrap_or_else(|e| e.into_inner());
         let (watching, stop, _) = judge();
         JUDGE.with(|judge| *judge.borrow_mut() = Some(watching));
-        let key = |flags: u32, message: u32| {
+        let press = |key: VIRTUAL_KEY, extra: usize, flags: u32, message: u32| {
             let event = KBDLLHOOKSTRUCT {
+                vkCode: u32::from(key.0),
                 flags: KBDLLHOOKSTRUCT_FLAGS(flags),
+                dwExtraInfo: extra,
                 ..Default::default()
             };
             let at = LPARAM(std::ptr::addr_of!(event) as isize);
-            unsafe { keyboard_hook(HC_ACTION as i32, WPARAM(message as usize), at) };
+            unsafe { keyboard_hook(HC_ACTION as i32, WPARAM(message as usize), at) }.0
         };
+        let key = |flags: u32, message: u32| press(VK_A, 0, flags, message);
         key(LLKHF_INJECTED.0, WM_KEYDOWN);
         key(LLKHF_LOWER_IL_INJECTED.0, WM_KEYDOWN);
         key(0, WM_KEYUP);
-        assert_eq!(stop.reason(), None);
-        key(0, WM_KEYDOWN);
+        press(VK_ESCAPE, OURS, LLKHF_INJECTED.0, WM_KEYDOWN);
+        assert_eq!(stop.reason(), None, "Shodh's own Esc is not the person's");
+        assert_ne!(key(0, WM_KEYDOWN), 1, "the person's key reaches their app");
         assert_eq!(stop.reason(), Some(StopReason::Person));
+
+        // Esc from another program stops too; only the person's own is kept from the app.
+        for (flags, swallowed) in [(LLKHF_INJECTED.0, false), (0, true)] {
+            let (watching, stop, _) = judge();
+            JUDGE.with(|judge| *judge.borrow_mut() = Some(watching));
+            let kept = press(VK_ESCAPE, 0, flags, WM_KEYDOWN) == 1;
+            assert_eq!(stop.reason(), Some(StopReason::Person), "{flags}");
+            assert_eq!(kept, swallowed, "{flags}");
+        }
 
         let (watching, stop, _) = judge();
         JUDGE.with(|judge| *judge.borrow_mut() = Some(watching));
-        let click = |flags: u32| {
+        let click = |flags: u32, message: u32| {
             let event = MSLLHOOKSTRUCT {
                 flags,
                 ..Default::default()
             };
             let at = LPARAM(std::ptr::addr_of!(event) as isize);
-            unsafe { mouse_hook(HC_ACTION as i32, WPARAM(WM_LBUTTONDOWN as usize), at) };
+            unsafe { mouse_hook(HC_ACTION as i32, WPARAM(message as usize), at) };
         };
-        click(LLMHF_INJECTED);
+        click(LLMHF_INJECTED, WM_LBUTTONDOWN);
+        click(0, WM_LBUTTONUP);
         assert_eq!(stop.reason(), None);
-        click(0);
+        click(0, WM_LBUTTONDOWN);
         assert_eq!(stop.reason(), Some(StopReason::Person));
         JUDGE.with(|judge| *judge.borrow_mut() = None);
     }
@@ -532,12 +589,31 @@ pub(super) mod tests {
         paused.store(true, Ordering::SeqCst);
         assert!(!judge.sees(Seen::Used, false, at(0)));
         paused.store(false, Ordering::SeqCst);
-        assert!(
-            !judge.sees(Seen::Used, false, at(100)),
-            "the button coming up"
-        );
+        assert!(!judge.sees(Seen::Released, false, at(100)));
+        assert!(!judge.sees(Seen::Moved(10, 10), false, at(150)));
+        assert!(!judge.sees(Seen::Moved(300, 10), false, at(200)));
         assert_eq!(stop.reason(), None);
-        assert!(judge.sees(Seen::Used, false, at(900)));
+        assert!(judge.sees(Seen::Used, false, at(250)), "a new click or key");
+        assert_eq!(stop.reason(), Some(StopReason::Person));
+    }
+
+    #[test]
+    fn esc_always_stops() {
+        // Right after a prompt, well within the time its hand may still move.
+        let (_, stop, paused) = judge();
+        let start = Instant::now();
+        let mut after = Judge::beginning(stop.clone(), paused, start);
+        assert!(after.sees(Seen::Esc, false, start + Duration::from_millis(100)));
+        assert_eq!(stop.reason(), Some(StopReason::Person));
+        // While one is open, which may not have the keyboard.
+        let (mut during, stop, paused) = judge();
+        paused.store(true, Ordering::SeqCst);
+        assert!(during.sees(Seen::Esc, false, start));
+        assert_eq!(stop.reason(), Some(StopReason::Person));
+        // From another program.
+        let (mut other, stop, _) = judge();
+        assert!(other.sees(Seen::Esc, true, start));
+        assert_eq!(stop.reason(), Some(StopReason::Person));
     }
 
     #[test]

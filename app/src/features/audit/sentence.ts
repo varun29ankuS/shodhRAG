@@ -658,6 +658,7 @@ const CONTROL_DID: Record<string, string> = {
 /** How it ended, when it was not simply done. */
 const CONTROL_RESULTS: Record<string, string> = {
   no_change: 'nothing changed',
+  not_confirmed: 'not confirmed',
   stopped: 'stopped',
   declined: 'you said no',
   refused: 'never allowed',

@@ -1934,6 +1934,9 @@ impl Inner {
             if scope.private_context || scope.own_words.is_none() {
                 self.passages_in_run.mark_private();
             }
+            if scope.outside_context {
+                self.passages_in_run.mark_outside();
+            }
             // Addresses the user wrote stay theirs for the rest of the session:
             // `fetch_url` opens them without asking.
             if let Some(words) = scope.own_words.as_deref() {
@@ -2623,6 +2626,7 @@ impl OmpSession {
         let passages_in_run = Arc::new(RunPassages::new());
         if code.is_some() {
             passages_in_run.mark_private();
+            passages_in_run.mark_outside();
         }
         let inner = Arc::new(Inner {
             session_id: launch.session_id.clone(),

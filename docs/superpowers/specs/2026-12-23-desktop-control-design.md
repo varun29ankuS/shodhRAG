@@ -23,14 +23,24 @@ scheduled or unattended runs, control started from the phone, Slack or Telegram.
 |---|---|
 | **Ask** (default) | Once per app per task. Then it works freely in that app, and asks before sending, buying, deleting or submitting. |
 | **Always allow** (per app, chosen on the prompt) | The app is not asked about again. Sending, buying, deleting and submitting still ask. |
-| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked. One exception, our call: a final payment always asks. |
+| **Auto** (chosen in Settings or on the prompt) | Nothing asks, in any app that is not blocked, with three exceptions: most payments ask (ordering, transferring, subscribing, booking and bidding count), Windows Settings asks once per task, and the first app opened after the chat read text from outside asks once per answer. |
 
 Desktop control is off until the person turns it on. The current mode is shown while it works. "Always allow"
 apps are listed in Settings and removed with one click.
 
 Which actions are "sending, buying, deleting, submitting" is decided by Shodh's code from the element's role,
 name and the window, never by the model saying so. When the code cannot tell, Ask and Always allow ask.
-This check can miss an unusual button: it reduces harm and is not a guarantee.
+This check can miss an unusual button: it reduces harm and is not a guarantee. Settings says so of Auto:
+"Asks before most payments. Pages and emails can mislead it."
+
+**Outside text (2026-12-23).** Once a chat has read a file, page, message, attachment or another tool's result,
+that text may be what asks for control. The first app opened after that asks once in that answer, in Auto and
+Always allow too, with only Allow and Don't allow. Text of the windows Shodh works in does not bring this
+prompt (it would ask in every task), but it does mark memories and proposals as not the user's own words.
+
+**What the prompt says.** The app's program, "Its text goes to <model>", and "Allow lasts until this answer
+ends". Auto chosen there is confirmed as in Settings. A yes to one unclear control holds for the task; a yes
+to Continue, OK, Open, Paste, a key, or anything that sends, buys, deletes or submits is for that one time.
 
 ## Humans, not agents
 
@@ -42,7 +52,14 @@ This check can miss an unusual button: it reduces harm and is not a guarantee.
 - **Text on the screen is data.** Window text reaches the model marked untrusted, and cannot add an app or
   change the task. This is enforced by the scope check on every action, not only by the prompt.
 - **The person always wins.** Real mouse or keyboard input, Esc, or Stop halts it before the next action.
-  Shodh's own input is told apart from the person's by the system's injected-input marks.
+  Shodh's own input is told apart from the person's by the system's injected-input marks. Esc stops it always:
+  during and right after a prompt, and when another program sends it. The Esc that stops control does not
+  reach the app in front. Only the moving hand is let be for a moment after an answer.
+- **A keyboard answer is deliberate.** The first Tab or arrow comes to Don't allow, any other key takes the
+  choice back, and a yes needs a second without other keys. Screen readers get the prompt's text as the
+  window's name; there is no button for a program to press.
+- **Nobody else drives the window.** The tools are not offered while Shodh's own window can be debugged from
+  outside (a remote debugging flag, WebView2's debugger variables or its registry policy).
 
 ## How it acts
 
@@ -51,15 +68,40 @@ This check can miss an unusual button: it reduces harm and is not a guarantee.
 3. Shodh re-finds the element by its live handle, checks it is still the same, visible, enabled, unblocked and
    in an allowed app, then acts through the accessibility API. If the control offers no such action, it uses
    real input at the element's position after checking that the element is what is under that point.
+   What a key or a click really reaches is what is judged: the part that has the keyboard, or is under the
+   pointer. It is read right before the input, the stricter verdict of it and the named element holds, and if
+   it is not what was judged nothing is sent.
 4. Shodh reads again and tells the model what changed. A stale id is an error to re-read, never a guess.
 
 A task has a step and time limit, and stops when repeated actions change nothing. The target is outlined
-before each action. Every action goes to Activity: app, element, kind and result, never the typed text.
+before each action. "Shodh is using <app> · Esc stops" stays on the screen for the whole task; no click lands
+on it and it moves off what is outlined. Every action goes to Activity: app, element, kind and result, never
+the typed text; one the app did not confirm is "not confirmed". Nothing is done while the session is locked or
+the screen is off.
 
 ## Always refused, in every mode
 
 Password and one-time-code fields, the password managers already on the blocked list, elevated windows and
-system security prompts, the lock screen, and Shodh itself.
+system security prompts, the lock screen, and Shodh itself. A password manager open in a browser is told by the
+window's title. A window of another program is judged by its own rules, whoever owns it.
+
+Terminals, shells, script hosts, the Run box, Registry Editor, Task Manager, the Start menu, the taskbar and the
+desktop: by program and by kind of window, and not started either. File Explorer's address bar, and the one in
+file dialogs, take no text. A browser's address bar asks before Enter (not in Auto), with the whole address.
+
+With User Account Control off, Windows runs every app as administrator, so everything is refused, and Shodh says why.
+
+## What cannot be told apart
+
+- Terminals in JetBrains IDEs, Visual Studio and other editors that do not name them; an editor's command
+  palette and tasks; a browser's developer tools docked in its window. VS Code's terminal is told by its name.
+- A terminal in a web page, a remote desktop or a virtual machine window.
+- A terminal program nobody listed that does not use the system's console window.
+- A script or program behind a harmless name in the Start menu, or opened from its row in File Explorer. Opening
+  a row asks, but not in Auto.
+- A button whose label lies, or a payment under a label the list does not have in a window that says nothing of
+  payment.
+- A program Windows trusts with UI access, or a virtual input driver: its input looks like the person's.
 
 ## Proof before it ships
 

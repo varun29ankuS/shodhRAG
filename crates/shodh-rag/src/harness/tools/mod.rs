@@ -36,7 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::events::{AgentEvent, NeedCheck, PlanItem, RiskTier};
 use super::modes::{self, Gate, ToolClass};
 use super::omp::{render_label, StepMeta, INVALID_ARGUMENTS_SUMMARY};
-use super::profile::AgentProfile;
+use super::profile::{app_tools, AgentProfile};
 use super::protocol::{HostToolDefinition, OutboundFrame, ToolLoadMode, ToolResultPayload};
 use super::truncate_chars;
 use crate::audit::{
@@ -127,6 +127,12 @@ pub struct RunPassages {
     /// since the model's conversation keeps it ([`RunPassages::private_seen`]).
     /// Web passages are public and do not count.
     private: AtomicBool,
+    /// The session has had text from outside it (a file, a page, a message, another
+    /// program's answer), which may try to steer the model. Kept across runs, as the
+    /// model's conversation keeps the text ([`RunPassages::outside_seen`]).
+    outside: AtomicBool,
+    /// The session has been shown what another app's window says.
+    window: AtomicBool,
     /// The web addresses the session has met, kept across runs: what tells
     /// `fetch_url` an address came from the user or a tool, not the model.
     seen: Mutex<SeenUrls>,
@@ -184,6 +190,28 @@ impl RunPassages {
     /// Note that the session holds private content ([`Self::private_seen`]).
     pub fn mark_private(&self) {
         self.private.store(true, Ordering::SeqCst);
+    }
+
+    /// Note that the session holds text from outside it ([`Self::outside_seen`]).
+    pub fn mark_outside(&self) {
+        self.outside.store(true, Ordering::SeqCst);
+    }
+
+    /// Note that the session was shown what another app's window says.
+    pub fn mark_window(&self) {
+        self.window.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the session has had text from outside it in any run so far: a passage,
+    /// a web page, a tool result that is not the app's own words, or a message that
+    /// carried such text. [`Self::reset`] keeps it.
+    pub fn outside_seen(&self) -> bool {
+        self.outside.load(Ordering::SeqCst)
+    }
+
+    /// Whether the session was shown what another app's window says.
+    pub fn window_seen(&self) -> bool {
+        self.window.load(Ordering::SeqCst)
     }
 
     fn lock_seen(&self) -> std::sync::MutexGuard<'_, SeenUrls> {
@@ -296,6 +324,7 @@ impl RunPassages {
         let kept: String = text.chars().take(room).collect();
         opened.push((path.to_string(), kept));
         self.mark_private();
+        self.mark_outside();
     }
 
     /// Every passage of the run, by number.
@@ -310,10 +339,14 @@ impl RunPassages {
 
     /// Reserve `count` consecutive numbers and return the first (1-based).
     pub fn reserve(&self, count: u32) -> u32 {
+        if count > 0 {
+            self.mark_outside();
+        }
         self.issued.fetch_add(count, Ordering::SeqCst) + 1
     }
 
     pub fn record(&self, passage: CitedPassage) {
+        self.mark_outside();
         if !passage.web {
             self.mark_private();
         }
@@ -362,6 +395,7 @@ impl RunPassages {
             return;
         }
         self.mark_private();
+        self.mark_outside();
         let mut cited = self.lock();
         for passage in passages {
             cited.insert(passage.n, passage.clone());
@@ -508,6 +542,11 @@ pub struct RunScope {
     /// it, so it is off unless the app said so for this very message: never for a phone,
     /// a connector, an automation, a subagent, or a message the app composed.
     pub desktop_control: bool,
+    /// The sent message carries text from outside the conversation besides the user's
+    /// words (an attached picture's or a shared text, a connector's conversation, the
+    /// conversation replayed, a memory saved from other people's words): the session
+    /// counts as having seen it ([`RunPassages::outside_seen`]).
+    pub outside_context: bool,
 }
 
 /// A snippet an answer may use: the region of a page the user saved.
@@ -847,6 +886,29 @@ impl ToolContext {
     /// Note that this call put private content in front of the model.
     pub fn mark_private(&self) {
         self.passages.mark_private();
+    }
+
+    /// Note that this call put text from outside the conversation in front of the model.
+    pub fn mark_outside(&self) {
+        self.passages.mark_outside();
+    }
+
+    /// Note that this call showed the model what another app's window says.
+    pub fn mark_window(&self) {
+        self.passages.mark_window();
+    }
+
+    /// Whether the model has read text from outside the conversation, which may try to
+    /// steer it ([`RunPassages::outside_seen`], [`RunScope::outside_context`]). What the
+    /// windows of apps it worked in say is not in this: see [`Self::untrusted_content`].
+    pub fn outside_content(&self) -> bool {
+        self.passages.outside_seen() || self.scope.outside_context
+    }
+
+    /// [`Self::outside_content`], or the text of another app's window: anything the model
+    /// has read that is not the user's own words.
+    pub fn untrusted_content(&self) -> bool {
+        self.outside_content() || self.passages.window_seen()
     }
 
     /// Whether the session has had private content ([`RunPassages::private_seen`],
@@ -1713,6 +1775,10 @@ impl ToolRegistry {
         if !PUBLIC_RESULT_TOOLS.contains(&name) {
             ctx.mark_private();
         }
+        // Marked before it runs too: an error can carry the same text.
+        if !OWN_RESULT_TOOLS.contains(&name) {
+            ctx.mark_outside();
+        }
         tool.execute(args, ctx).await
     }
 }
@@ -1724,6 +1790,29 @@ const PUBLIC_RESULT_TOOLS: [&str; 4] = [
     web::FETCH_URL,
     web::SEARCH_PAPERS,
     plan::UPDATE_PLAN,
+];
+
+/// Tools whose results are only the app's own words: where it went in the app, what it
+/// saved, the model's own list. Every other tool's result, an unknown one's included,
+/// may hold text that tries to steer the model ([`ToolContext::outside_content`]). The
+/// desktop tools say themselves when a window was read ([`ToolContext::mark_window`]).
+const OWN_RESULT_TOOLS: [&str; 16] = [
+    plan::UPDATE_PLAN,
+    mode::SUGGEST_MODE,
+    desktop::DESKTOP_OPEN,
+    desktop::DESKTOP_READ,
+    desktop::DESKTOP_ACT,
+    app_tools::REMEMBER,
+    app_tools::FORGET,
+    app_tools::PROPOSE_ITEMS,
+    app_tools::CREATE_TASK,
+    app_tools::CREATE_EVENT,
+    app_tools::SHOW_CALENDAR,
+    app_tools::SHOW_TASKS,
+    app_tools::SHOW_SETTING,
+    app_tools::GET_SETTINGS,
+    app_tools::UPDATE_SETTING,
+    app_tools::SYSTEM_STATUS,
 ];
 
 /// Remove omp's top-level `i` (intent) argument before validation, so
@@ -3086,6 +3175,43 @@ mod tests {
             ctx.url_known(url),
             None
         ));
+    }
+
+    /// What a tool brings in from outside counts from then on, in later runs too; the
+    /// app's own words, a refused call and a window's text do not count as that.
+    #[tokio::test]
+    async fn outside_content_is_noted_and_kept() {
+        let (reg, _) = registry(RiskTier::Read);
+        let run = |tools: &'static [&'static str]| {
+            let (ctx, _rx) = ctx();
+            (ctx, profile(tools))
+        };
+        let gate = ApprovalGate::default();
+        let args = json!({ "target": "x" });
+        let (own, p) = run(&["probe"]);
+        assert!(!own.outside_content());
+        own.mark_window();
+        assert!(!own.outside_content(), "a window is told apart");
+        assert!(own.untrusted_content());
+        let refused = reg
+            .dispatch(call("probe", args.clone()), &profile(&[]), &gate, &own)
+            .await;
+        assert!(!refused.ok && !own.outside_content());
+        let out = reg.dispatch(call("probe", args), &p, &gate, &own).await;
+        assert!(out.ok && own.outside_content());
+        own.passages.reset();
+        assert!(own.outside_content(), "the conversation still holds it");
+
+        let (read, _) = run(&[]);
+        read.reserve_passages(1);
+        assert!(read.outside_content(), "a passage is from outside");
+        let carried = run(&[]).0.with_scope(Arc::new(RunScope {
+            outside_context: true,
+            ..RunScope::default()
+        }));
+        assert!(carried.outside_content());
+        assert!(OWN_RESULT_TOOLS.contains(&plan::UPDATE_PLAN));
+        assert!(!OWN_RESULT_TOOLS.contains(&app_tools::RECALL));
     }
 
     #[test]

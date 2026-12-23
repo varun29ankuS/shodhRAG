@@ -5,15 +5,22 @@
 //! What it cannot tell is [`Consequence::Unknown`], which asks in Ask and in
 //! Always allow. Known misses, each of which acts without asking:
 //!
-//! - A control whose label lies: a send button named "Search" or "Cancel".
+//! - A control whose label lies: a send button named "Close" or "Cancel".
+//! - A web page that keeps the keyboard on itself and draws its own cursor: a key
+//!   is judged by what the page says has the keyboard.
+//! - A page that sends each letter as it is typed: typing is harmless here.
 //! - A link, tab or list row that acts at once under a label in a language, or
 //!   a word, that is not listed here. A button like that is unknown and asks.
 //! - A long list row (over [`ROW_LABEL_WORDS`] words) that has the word late.
 //! - A letter swapped for a look-alike of another alphabet, in a link or row.
 //! - A one-time-code or password field with neither the system's password mark
 //!   nor a name that says so (six unnamed one-digit boxes).
-//! - In Auto, a final payment in a window that says nothing of payment.
+//! - In Auto, a final payment under a label that is not listed, in a window that
+//!   says nothing of payment.
+//! - Text in a search field made only of words the user wrote, in an order of the
+//!   assistant's.
 
+use super::apps;
 use super::{Action, Element, Key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +62,44 @@ impl Verdict {
         consequence: Consequence::Harmless,
         payment: false,
     };
+
+    /// The verdict on an action that reaches two elements: the more serious of both.
+    pub fn stricter(self, other: Verdict) -> Verdict {
+        let weight = |of: Consequence| match of {
+            Consequence::Harmless => 0,
+            Consequence::Unknown => 1,
+            Consequence::Consequential(_) => 2,
+        };
+        Verdict {
+            consequence: if weight(other.consequence) >= weight(self.consequence) {
+                other.consequence
+            } else {
+                self.consequence
+            },
+            payment: self.payment || other.payment,
+        }
+    }
 }
+
+/// What is known besides the element itself.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Around<'a> {
+    /// The window asks for a payment ([`payment_context`]).
+    pub payment: bool,
+    /// What the assistant itself typed in the element in this task.
+    pub typed: Option<&'a str>,
+    /// What the assistant typed last in a search field.
+    pub query: Option<&'a str>,
+    /// The user's own words in their message.
+    pub words: &'a str,
+    /// Everything in the element was selected just before.
+    pub all_selected: bool,
+}
+
+/// Text longer than this is worth asking about before it is replaced.
+const LONG_TEXT: usize = 200;
+/// A text this long may have been cut when it was read.
+const CUT_TEXT: usize = 1_900;
 
 /// A row's label longer than this is content (a mail's subject), read for
 /// consequential words only at its start.
@@ -76,7 +120,6 @@ const SEND: &[&str] = &[
     "invite",
     "call",
     "dial",
-    "transfer",
     "broadcast",
     "enviar",
     "responder",
@@ -130,6 +173,11 @@ const BUY: &[&str] = &[
     "top up",
     "add funds",
     "withdraw",
+    "transfer",
+    "remit",
+    "transferir",
+    "transferer",
+    "uberweisen",
     "comprar",
     "pagar",
     "pedido",
@@ -282,8 +330,10 @@ const DELETE_ANYWHERE: &[&str] = &[
 ];
 const SUBMIT_ANYWHERE: &[&str] = &["提交", "提出", "제출", "जमा", "تقديم"];
 
-/// Buying words that may also mean something that costs nothing.
+/// Buying words that in a list row, a tab or a heading are only content ("Your order
+/// has shipped"). On a button they count as a payment.
 const NOT_FINAL: &[&str] = &[
+    "transfer",
     "order",
     "reorder",
     "subscribe",
@@ -293,6 +343,21 @@ const NOT_FINAL: &[&str] = &[
     "bid",
     "pedido",
     "ordina",
+];
+/// Phrases with a buying word in them that buy nothing.
+const NOT_BUYING: &[&str] = &[
+    "order by date",
+    "order by name",
+    "order by price",
+    "order by size",
+    "order by type",
+    "order by relevance",
+    "sort order",
+    "tab order",
+    "order history",
+    "order details",
+    "order status",
+    "address book",
 ];
 /// Phrases that pay, whatever else they say.
 const PAYS: &[&str] = &[
@@ -322,7 +387,6 @@ const SAFE: &[&str] = &[
     "maximize",
     "maximise",
     "restore",
-    "open",
     "new",
     "new tab",
     "new window",
@@ -344,9 +408,6 @@ const SAFE: &[&str] = &[
     "reload",
     "zoom in",
     "zoom out",
-    "copy",
-    "cut",
-    "paste",
     "undo",
     "redo",
     "bold",
@@ -436,6 +497,46 @@ const AGREES: &[&str] = &[
     "हाँ",
 ];
 
+/// Whole labels that act on something the label does not name, on any control: what
+/// is opened may be a program, and what is copied or pasted is the person's own
+/// clipboard.
+const UNNAMED: &[&str] = &[
+    "open",
+    "open file",
+    "open attachment",
+    "open anyway",
+    "open with",
+    "keep",
+    "keep anyway",
+    "run anyway",
+    "copy",
+    "cut",
+    "paste",
+    "paste as plain text",
+    "paste without formatting",
+    "paste and go",
+];
+/// Endings of files that run when they are opened.
+const RUNS: &[&str] = &[
+    ".exe",
+    ".msi",
+    ".msix",
+    ".appx",
+    ".appinstaller",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".vbs",
+    ".jse",
+    ".wsf",
+    ".hta",
+    ".jar",
+    ".scr",
+    ".lnk",
+    ".reg",
+    ".url",
+];
+
 /// Characters that show nothing and could split a word apart.
 pub fn invisible(c: char) -> bool {
     matches!(c,
@@ -521,7 +622,8 @@ fn contains_any(words: &[String], parts: &[&str]) -> bool {
 
 /// What the words say an action does; buying first, as it asks in every mode.
 fn kind_of(words: &[String]) -> Option<Kind> {
-    if has_any(words, BUY) || has_any(words, PAYS) || contains_any(words, BUY_ANYWHERE) {
+    let bought = without(words, NOT_BUYING);
+    if has_any(&bought, BUY) || has_any(words, PAYS) || contains_any(words, BUY_ANYWHERE) {
         Some(Kind::Buy)
     } else if has_any(words, DELETE) || contains_any(words, DELETE_ANYWHERE) {
         Some(Kind::Delete)
@@ -534,12 +636,34 @@ fn kind_of(words: &[String]) -> Option<Kind> {
     }
 }
 
-fn pays(words: &[String]) -> bool {
-    has_any(words, PAYS)
-        || contains_any(words, BUY_ANYWHERE)
+/// `words` without the first run of each phrase in `phrases`.
+fn without(words: &[String], phrases: &[&str]) -> Vec<String> {
+    let mut left = words.to_vec();
+    for phrase in phrases {
+        let long = phrase.split(' ').count();
+        let at = left
+            .windows(long)
+            .position(|run| run.iter().zip(phrase.split(' ')).all(|(a, b)| a == b));
+        if let Some(at) = at {
+            left.drain(at..at + long);
+        }
+    }
+    left
+}
+
+/// Whether the words pay; in `content` (a row, a tab) only those that say so plainly.
+fn pays(words: &[String], content: bool) -> bool {
+    let words = without(words, NOT_BUYING);
+    has_any(&words, PAYS)
+        || contains_any(&words, BUY_ANYWHERE)
         || BUY
             .iter()
-            .any(|phrase| !NOT_FINAL.contains(phrase) && has(words, phrase))
+            .any(|phrase| !(content && NOT_FINAL.contains(phrase)) && has(&words, phrase))
+}
+
+/// Roles whose name is content or a place, not what pressing them does.
+fn is_content(role: &str) -> bool {
+    is_row(role) || matches!(role, "tab item" | "tab" | "header item" | "header")
 }
 
 /// Roles that hold content, a place or a choice rather than a command.
@@ -595,10 +719,18 @@ fn press(role: &str, label: &str, hint: &str) -> Consequence {
     if words.is_empty() {
         return unlabelled(label);
     }
+    if names_nothing(&words) && !is_row(role) {
+        return Consequence::Unknown;
+    }
+    // Pressing a row only selects it; on anything else the file is opened.
+    let file = label.trim().to_lowercase();
+    if !is_row(role) && RUNS.iter().any(|end| file.ends_with(end)) {
+        return Consequence::Unknown;
+    }
     if SAFE.contains(&words.join(" ").as_str()) {
         return Consequence::Harmless;
     }
-    if words.len() <= 3 && has_any(&words, AGREES) {
+    if agrees(&words) {
         return Consequence::Unknown;
     }
     if is_place(role) {
@@ -608,6 +740,39 @@ fn press(role: &str, label: &str, hint: &str) -> Consequence {
         return Consequence::Harmless;
     }
     Consequence::Unknown
+}
+
+fn agrees(words: &[String]) -> bool {
+    words.len() <= 3 && has_any(words, AGREES)
+}
+
+fn names_nothing(words: &[String]) -> bool {
+    UNNAMED.contains(&words.join(" ").as_str())
+}
+
+/// Whether one yes to `action` on `el` holds for the rest of the task: only when the
+/// control means the same thing every time. "Continue", "OK", "Paste" and a key do not.
+pub fn yes_lasts(action: &Action, el: &Element) -> bool {
+    let label = match action {
+        Action::Press | Action::Choose(None) => &el.name,
+        Action::Choose(Some(option)) => option,
+        Action::Key(_) | Action::SetText(_) | Action::Scroll(_) => return false,
+    };
+    let words = words(label);
+    !agrees(&words) && !names_nothing(&words)
+}
+
+/// Whether pressing this control only opens what it holds: a drop-down list or a menu
+/// that offers nothing else and is named after nothing that acts. A browser clicks a
+/// button that says it expands, so a button never counts.
+fn only_opens(el: &Element) -> bool {
+    let words = words(&el.name);
+    matches!(el.role.as_str(), "combo box" | "menu item")
+        && el.can.expand
+        && !(el.can.invoke || el.can.toggle || el.can.select)
+        && !words.is_empty()
+        && !agrees(&words)
+        && !names_nothing(&words)
 }
 
 /// A label of punctuation only: a calculator's operators are safe.
@@ -628,7 +793,7 @@ fn is_calculator_key(label: &str) -> bool {
 }
 
 /// Whether the field searches: Enter there only looks something up.
-fn searches(el: &Element) -> bool {
+pub fn searches(el: &Element) -> bool {
     let words = words(&el.name);
     has_any(
         &words,
@@ -636,8 +801,6 @@ fn searches(el: &Element) -> bool {
             "search",
             "find",
             "filter",
-            "address bar",
-            "address and search bar",
             "suche",
             "suchen",
             "buscar",
@@ -649,17 +812,106 @@ fn searches(el: &Element) -> bool {
     ) || contains_any(&words, &["搜索", "検索", "검색", "खोज"])
 }
 
-/// What `action` on `el` does, in a window whose text speaks of payment or not
-/// ([`payment_context`]).
-pub fn classify(action: &Action, el: &Element, payment_window: bool) -> Verdict {
+/// Whether the field takes a web address (or a folder's, in a file dialog).
+pub fn address_bar(el: &Element) -> bool {
+    if !matches!(el.role.as_str(), "edit" | "combo box") {
+        return false;
+    }
+    let name = words(&el.name);
+    has_any(
+        &name,
+        &[
+            "address bar",
+            "address and search bar",
+            "search or enter address",
+            "or enter address",
+            "location bar",
+            "adressleiste",
+            "adress und suchleiste",
+            "barra de direcciones",
+            "barra de direcciones y de busqueda",
+            "barra de enderecos",
+            "barre d adresse",
+            "barra degli indirizzi",
+            "adresbalk",
+        ],
+    ) || contains_any(&name, &["адресная", "地址", "アドレス", "주소", "पता"])
+        || hint_words(&el.hint).starts_with(&["urlbar".to_string()])
+}
+
+/// The field of a File Explorer window or a file dialog that runs what is typed in it.
+/// In File Explorer every field counts but the search box and a file being renamed, as
+/// the address bar's name is in the system's language.
+pub fn runs_paths(el: &Element, process: &str, class: &str) -> bool {
+    if !matches!(el.role.as_str(), "edit" | "combo box") {
+        return false;
+    }
+    let dialog = class == apps::DIALOG;
+    if apps::is_file_explorer(process) && !dialog {
+        let hint = hint_words(&el.hint);
+        return !searches(el) && !has(&hint, "search") && !has(&hint, "item name");
+    }
+    dialog && address_bar(el)
+}
+
+/// A terminal inside another app's window (an editor's), where the app says so.
+pub fn command_line(el: &Element) -> bool {
+    let class = el.class.to_lowercase();
+    if class.contains("xterm") || class.contains("termcontrol") || class.contains("terminalcontrol")
+    {
+        return true;
+    }
+    let name = words(&el.name);
+    matches!(el.role.as_str(), "edit" | "document")
+        && name.first().is_some_and(|word| word == "terminal")
+        && name
+            .get(1)
+            .is_none_or(|next| next == "input" || next.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether every word of `text` is one the user wrote (a plural counts as its word).
+fn in_words(text: &str, own: &str) -> bool {
+    let bare = |word: &str| word.trim_end_matches('s').to_string();
+    let own: Vec<String> = words(own).iter().map(|w| bare(w)).collect();
+    words(text).iter().all(|word| own.contains(&bare(word)))
+}
+
+/// What putting `new` in a field (`None`: emptying it) takes away.
+fn replaces(el: &Element, new: Option<&str>, around: &Around) -> Consequence {
+    if el.unread {
+        return Consequence::Unknown;
+    }
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let now = plain(&el.value);
+    let length = now.chars().count();
+    let own = around.typed.is_some_and(|typed| plain(typed) == now);
+    let kept = length < CUT_TEXT && new.is_some_and(|new| plain(new).contains(&now));
+    if now.is_empty() || own || kept || (el.role != "document" && length <= LONG_TEXT) {
+        Consequence::Harmless
+    } else {
+        Consequence::Consequential(Kind::Delete)
+    }
+}
+
+/// What `action` on `el` does.
+pub fn classify(action: &Action, el: &Element, around: &Around) -> Verdict {
     let consequence = match action {
-        // Text in a field is not sent by typing it.
-        Action::SetText(_) | Action::Scroll(_) => return Verdict::HARMLESS,
-        // A closed menu, list or split only opens.
-        Action::Press if el.can.expand && !el.can.invoke && !is_row(&el.role) => {
-            return Verdict::HARMLESS
+        // Text in a field is not sent by typing it, but what was there is gone.
+        Action::SetText(text) => {
+            return Verdict {
+                consequence: replaces(el, Some(text), around),
+                payment: false,
+            }
         }
-        Action::Press => press(&el.role, &el.name, &el.hint),
+        Action::Scroll(_) => return Verdict::HARMLESS,
+        Action::Press => match press(&el.role, &el.name, &el.hint) {
+            // Pressed after a search of the assistant's own words, it sends them.
+            Consequence::Harmless if looks_up(el) && !harmless_query(around.query, around) => {
+                Consequence::Unknown
+            }
+            Consequence::Unknown if only_opens(el) => Consequence::Harmless,
+            told => told,
+        },
         Action::Choose(option) => match option {
             Some(option) => match press("list item", option, "") {
                 Consequence::Harmless => press("combo box", &el.name, ""),
@@ -667,26 +919,51 @@ pub fn classify(action: &Action, el: &Element, payment_window: bool) -> Verdict 
             },
             None => press(&el.role, &el.name, &el.hint),
         },
-        Action::Key(key) => key_press(*key, el),
+        Action::Key(key) => key_press(*key, el, around),
     };
     let label = match action {
         Action::Choose(Some(option)) => format!("{} {option}", el.name),
         _ => el.name.clone(),
     };
-    let payment = consequence != Consequence::Harmless && (payment_window || pays(&words(&label)));
+    let clears = matches!(action, Action::Key(Key::Delete | Key::Backspace));
+    let payment = consequence != Consequence::Harmless
+        && !clears
+        && (around.payment || pays(&words(&label), is_content(&el.role)));
     Verdict {
         consequence,
         payment,
     }
 }
 
-fn key_press(key: Key, el: &Element) -> Consequence {
+/// A button that starts a search.
+fn looks_up(el: &Element) -> bool {
+    is_command(&el.role) && ["search", "find", "go"].contains(&words(&el.name).join(" ").as_str())
+}
+
+/// Whether what the assistant put in a search field, if anything, is the user's words.
+fn harmless_query(typed: Option<&str>, around: &Around) -> bool {
+    typed.is_none_or(|typed| in_words(typed, around.words))
+}
+
+fn key_press(key: Key, el: &Element, around: &Around) -> Consequence {
     let field = matches!(
         el.role.as_str(),
         "edit" | "document" | "spinner" | "combo box"
     );
     match key {
-        Key::Enter if el.role == "edit" && searches(el) => Consequence::Harmless,
+        Key::Enter if address_bar(el) => Consequence::Unknown,
+        Key::Enter if field && el.role != "document" && searches(el) => {
+            // What is in the field now is what goes, if the app says what that is.
+            let typed = around.typed.map(|typed| match el.value.trim() {
+                "" => typed,
+                now => now,
+            });
+            if harmless_query(typed, around) {
+                Consequence::Harmless
+            } else {
+                Consequence::Unknown
+            }
+        }
         // Enter opens a row, and what opens may be a program.
         Key::Enter if field || is_row(&el.role) => match press(&el.role, &el.name, &el.hint) {
             Consequence::Harmless => Consequence::Unknown,
@@ -700,6 +977,7 @@ fn key_press(key: Key, el: &Element) -> Consequence {
             other => other,
         },
         Key::Delete | Key::Backspace if !field => Consequence::Consequential(Kind::Delete),
+        Key::Delete | Key::Backspace if around.all_selected => replaces(el, None, around),
         Key::Save => Consequence::Unknown,
         _ => Consequence::Harmless,
     }
@@ -817,12 +1095,14 @@ pub(crate) mod tests {
             },
             state: None,
             identity: format!("{role}/{name}"),
+            class: String::new(),
+            unread: false,
             native: None,
         }
     }
 
     fn pressed(role: &str, name: &str) -> Consequence {
-        classify(&Action::Press, &element(role, name), false).consequence
+        classify(&Action::Press, &element(role, name), &Around::default()).consequence
     }
 
     #[test]
@@ -884,7 +1164,7 @@ pub(crate) mod tests {
         let mut icon = element("button", "Go");
         icon.hint = "btnSendMail".into();
         assert_eq!(
-            classify(&Action::Press, &icon, false).consequence,
+            classify(&Action::Press, &icon, &Around::default()).consequence,
             Consequence::Consequential(Kind::Send)
         );
         assert_eq!(pressed("link", "Continue"), Consequence::Unknown);
@@ -928,20 +1208,27 @@ pub(crate) mod tests {
             Action::SetText("send delete buy".into()),
             Action::Scroll(Direction::Down),
         ] {
-            assert_eq!(classify(&action, &el, true), Verdict::HARMLESS);
+            let paying = Around {
+                payment: true,
+                ..Around::default()
+            };
+            assert_eq!(classify(&action, &el, &paying), Verdict::HARMLESS);
         }
         let mut menu = element("menu item", "Arrange");
         menu.can = Patterns {
             expand: true,
             ..Patterns::default()
         };
-        assert_eq!(classify(&Action::Press, &menu, false), Verdict::HARMLESS);
+        assert_eq!(
+            classify(&Action::Press, &menu, &Around::default()),
+            Verdict::HARMLESS
+        );
     }
 
     #[test]
     fn known_misses_stay_written_down() {
         // A lying label, and an unlisted word on a link: see the module's list.
-        assert_eq!(pressed("button", "Search"), Consequence::Harmless);
+        assert_eq!(pressed("button", "Close"), Consequence::Harmless);
         assert_eq!(pressed("link", "Whakakorea"), Consequence::Harmless);
         assert_eq!(
             pressed("list item", "All of your saved photos will now be erased"),
@@ -952,12 +1239,13 @@ pub(crate) mod tests {
     #[test]
     fn keys_are_judged_by_where_they_land() {
         let at = |key, role: &str, name: &str| {
-            classify(&Action::Key(key), &element(role, name), false).consequence
+            classify(&Action::Key(key), &element(role, name), &Around::default()).consequence
         };
         assert_eq!(at(Key::Enter, "edit", "Search"), Consequence::Harmless);
         assert_eq!(
             at(Key::Enter, "edit", "Address and search bar"),
-            Consequence::Harmless
+            Consequence::Unknown,
+            "an address sends what is in it"
         );
         assert_eq!(
             at(Key::Enter, "edit", "Type a message"),
@@ -995,9 +1283,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_final_payment_is_told_from_its_label_or_its_window() {
-        let pays = |label: &str, window| {
-            classify(&Action::Press, &element("button", label), window).payment
+        let press = |role: &str, label: &str, payment| {
+            let around = Around {
+                payment,
+                ..Around::default()
+            };
+            classify(&Action::Press, &element(role, label), &around).payment
         };
+        let pays = |label: &str, window| press("button", label, window);
         for label in [
             "Pay ₹4,200",
             "Buy now",
@@ -1005,9 +1298,22 @@ pub(crate) mod tests {
             "支付",
             "Donate",
             "Transfer funds",
+            "Transfer",
+            "Order",
+            "Reorder",
+            "Subscribe",
+            "Upgrade",
+            "Book",
+            "Reserve",
+            "Bid",
         ] {
             assert!(pays(label, false), "{label}");
         }
+        // The same words as content, where pressing only selects or shows it.
+        assert!(!press("list item", "Your order has shipped", false));
+        assert!(!press("tab item", "Transfer", false));
+        assert!(press("list item", "Pay now", false));
+        assert!(pays("Order by date and pay", false));
         assert!(!pays("Send", false));
         assert!(!pays("Order by date", false));
         assert!(pays("Continue", true), "an unnamed yes on a payment page");
@@ -1025,9 +1331,209 @@ pub(crate) mod tests {
         let chosen = classify(
             &Action::Choose(Some("Delete all".into())),
             &element("combo box", "Action"),
-            false,
+            &Around::default(),
         );
         assert_eq!(chosen.consequence, Consequence::Consequential(Kind::Delete));
+    }
+
+    fn with(el: &Element, can: Patterns) -> Element {
+        Element { can, ..el.clone() }
+    }
+
+    /// A browser clicks a control that says it expands, so the label is read first.
+    #[test]
+    fn a_control_that_expands_is_judged_by_its_label() {
+        let expands = Patterns {
+            expand: true,
+            ..Patterns::default()
+        };
+        let judge = |role: &str, name: &str, can| {
+            classify(
+                &Action::Press,
+                &with(&element(role, name), can),
+                &Around::default(),
+            )
+        };
+        for role in ["button", "menu item", "split button", "combo box"] {
+            let pay = judge(role, "Pay", expands);
+            assert_eq!(pay.consequence, Consequence::Consequential(Kind::Buy));
+            assert!(pay.payment, "{role}");
+        }
+        assert_eq!(
+            judge("button", "Frobnicate", expands).consequence,
+            Consequence::Unknown,
+            "a button is clicked"
+        );
+        assert_eq!(judge("menu item", "Arrange", expands), Verdict::HARMLESS);
+        assert_eq!(judge("combo box", "Country", expands), Verdict::HARMLESS);
+        // With Toggle too, Toggle is what pressing uses.
+        let toggles = Patterns {
+            toggle: true,
+            ..expands
+        };
+        assert_eq!(
+            judge("menu item", "Arrange", toggles).consequence,
+            Consequence::Unknown
+        );
+        assert_eq!(
+            judge("menu item", "Continue", expands).consequence,
+            Consequence::Unknown
+        );
+    }
+
+    #[test]
+    fn what_opens_a_file_or_uses_the_clipboard_is_not_harmless() {
+        for (role, label) in [
+            ("button", "Open"),
+            ("menu item", "Open"),
+            ("link", "Open attachment"),
+            ("link", "setup.exe"),
+            ("button", "Invoice.pdf.scr"),
+            ("button", "Paste"),
+            ("menu item", "Copy"),
+            ("button", "Cut"),
+        ] {
+            assert_eq!(pressed(role, label), Consequence::Unknown, "{role} {label}");
+        }
+        assert_eq!(pressed("list item", "setup.exe"), Consequence::Harmless);
+        for (label, lasts) in [
+            ("Continue", false),
+            ("OK", false),
+            ("Confirm", false),
+            ("Paste", false),
+            ("Open", false),
+            ("Frobnicate", true),
+        ] {
+            assert_eq!(
+                yes_lasts(&Action::Press, &element("button", label)),
+                lasts,
+                "{label}"
+            );
+        }
+        assert!(!yes_lasts(&Action::Key(Key::Enter), &element("edit", "x")));
+    }
+
+    #[test]
+    fn a_search_of_the_users_words_is_harmless_and_of_others_asks() {
+        let search = |typed: Option<&str>, role: &str| {
+            let mut el = element(role, "Search");
+            el.value = typed.unwrap_or_default().to_string();
+            let around = Around {
+                typed,
+                query: typed,
+                words: "Find me cheap flights to Goa",
+                ..Around::default()
+            };
+            let entered = classify(&Action::Key(Key::Enter), &el, &around).consequence;
+            let button = element("button", "Search");
+            let pressed = classify(&Action::Press, &button, &around).consequence;
+            assert_eq!(entered, pressed, "{typed:?}");
+            entered
+        };
+        for role in ["edit", "combo box"] {
+            assert_eq!(search(None, role), Consequence::Harmless);
+            assert_eq!(
+                search(Some("cheap flight Goa"), role),
+                Consequence::Harmless
+            );
+            assert_eq!(search(Some("Goa salary 48000"), role), Consequence::Unknown);
+        }
+    }
+
+    #[test]
+    fn replacing_what_a_person_wrote_counts_as_deleting() {
+        let judge = |el: &Element, new: &str, typed: Option<&str>| {
+            let around = Around {
+                typed,
+                ..Around::default()
+            };
+            classify(&Action::SetText(new.into()), el, &around).consequence
+        };
+        let mut document = element("document", "Text editor");
+        assert_eq!(judge(&document, "Hi", None), Consequence::Harmless);
+        document.value = "My notes".into();
+        let deletes = Consequence::Consequential(Kind::Delete);
+        assert_eq!(judge(&document, "Hi", None), deletes);
+        assert_eq!(
+            judge(&document, "My notes, and more", None),
+            Consequence::Harmless
+        );
+        assert_eq!(
+            judge(&document, "Hi", Some("My notes")),
+            Consequence::Harmless
+        );
+        let mut field = element("edit", "Name");
+        field.value = "Asha".into();
+        assert_eq!(judge(&field, "Ravi", None), Consequence::Harmless);
+        field.value = "word ".repeat(60);
+        assert_eq!(judge(&field, "Ravi", None), deletes);
+        document.value.clear();
+        document.unread = true;
+        assert_eq!(judge(&document, "Hi", None), Consequence::Unknown);
+        // The same in two keys.
+        field.unread = false;
+        let clear = |all_selected| {
+            let around = Around {
+                all_selected,
+                ..Around::default()
+            };
+            classify(&Action::Key(Key::Delete), &field, &around).consequence
+        };
+        assert_eq!(clear(true), deletes);
+        assert_eq!(clear(false), Consequence::Harmless);
+    }
+
+    #[test]
+    fn fields_that_run_what_is_typed_are_told() {
+        let edit = |name: &str| element("edit", name);
+        let explorer = "explorer.exe";
+        assert!(runs_paths(&edit("Address Bar"), explorer, "CabinetWClass"));
+        assert!(runs_paths(&edit("Adresse"), explorer, "CabinetWClass"));
+        assert!(!runs_paths(
+            &edit("Search Documents"),
+            explorer,
+            "CabinetWClass"
+        ));
+        assert!(runs_paths(
+            &edit("Address bar"),
+            "notepad.exe",
+            apps::DIALOG
+        ));
+        assert!(!runs_paths(
+            &edit("File name:"),
+            "notepad.exe",
+            apps::DIALOG
+        ));
+        assert!(!runs_paths(
+            &edit("Address and search bar"),
+            "chrome.exe",
+            "Chrome_WidgetWin_1"
+        ));
+        assert!(command_line(&edit("Terminal 1, pwsh")));
+        assert!(command_line(&edit("Terminal input")));
+        let mut inner = edit("");
+        inner.class = "xterm-helper-textarea".into();
+        assert!(command_line(&inner));
+        assert!(!command_line(&edit("Terminal building address")));
+        assert!(address_bar(&edit("Search with Google or enter address")));
+        assert!(!address_bar(&edit("Email address")));
+    }
+
+    #[test]
+    fn the_more_serious_of_two_verdicts_holds() {
+        let send = classify(
+            &Action::Press,
+            &element("button", "Send"),
+            &Around::default(),
+        );
+        let pay = classify(
+            &Action::Press,
+            &element("button", "Pay"),
+            &Around::default(),
+        );
+        assert_eq!(Verdict::HARMLESS.stricter(send), send);
+        assert_eq!(send.stricter(Verdict::HARMLESS), send);
+        assert!(send.stricter(pay).payment && pay.stricter(send).payment);
     }
 
     #[test]

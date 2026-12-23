@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CONTROL_STATE_EVENT, modeInForce, parseControlState, parseControlStatus, shownState } from '../src/features/desktopControl/controlModel.ts';
+import { CONTROL_STATE_EVENT, activeState, modeInForce, parseControlState, parseControlStatus, shownState } from '../src/features/desktopControl/controlModel.ts';
 
 const state = { conversationId: 'c1', app: 'Notepad', step: 'Scrolling', mode: 'ask', always: false, phase: 'working' } as const;
 const status = { supported: true, enabled: true, mode: 'auto', allowedApps: [{ key: 'c:\\n.exe', name: 'Notepad' }] } as const;
@@ -27,6 +27,14 @@ test('the bar shows a task until it ends, a stopped one too', () => {
   assert.equal(shownState(state)?.phase, 'working');
   assert.equal(shownState({ ...state, phase: 'stopped' })?.phase, 'stopped');
   assert.equal(shownState({ ...state, phase: 'ended' }), null);
+});
+
+test('a window that opens late shows the task that is already working', () => {
+  assert.deepEqual(activeState({ ...status, active: state }), state);
+  assert.equal(activeState({ ...status, active: { ...state, phase: 'ended' } }), null);
+  for (const none of [null, {}, status, { ...status, active: null }, { ...status, active: 'on' }]) {
+    assert.equal(activeState(none), null, JSON.stringify(none));
+  }
 });
 
 test('the mode shown is the one that holds in this app', () => {

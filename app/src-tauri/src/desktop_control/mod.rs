@@ -7,6 +7,7 @@
 //!
 //! - [`session`] runs one task: which app it may touch, what has to be asked,
 //!   whether the element is still the one that was read, the limits, Stop.
+//! - [`apps`] says which apps and windows are never controlled in any mode.
 //! - [`classify`] decides from an element's role, name and window whether an
 //!   action sends, buys, deletes or submits, and which fields are never touched.
 //! - [`platform`] is the system behind a trait: reading, acting, the prompt only
@@ -21,6 +22,7 @@
 // The core compiles on every system; only one with a platform uses all of it.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+pub mod apps;
 pub mod classify;
 pub mod commands;
 pub mod platform;
@@ -48,6 +50,9 @@ pub struct ControlWindow {
     /// without its version). What "Always allow" remembers; never the name the
     /// app gives itself.
     pub key: String,
+    /// The window's class, as its program registered it; [`apps::RUN_BOX`] for the
+    /// Run box.
+    pub class: String,
     /// The app runs as administrator, or its rights cannot be read.
     pub elevated: bool,
     /// A system security prompt, or the lock screen.
@@ -89,6 +94,10 @@ pub struct Element {
     pub can: Patterns,
     /// "checked", "selected", "expanded"…, when the control has such a state.
     pub state: Option<&'static str>,
+    /// The class its app gave it (a page's own class names, in a browser).
+    pub class: String,
+    /// It holds text that could not be read, so `value` says nothing of it.
+    pub unread: bool,
     /// The system's identity of the live element: equal means the same element.
     pub identity: String,
     pub native: Option<platform::NativeElement>,
@@ -100,6 +109,9 @@ pub struct Live {
     pub element: Element,
     /// Another window lies over it.
     pub covered: bool,
+    /// The top-level window it is in, when that is not the one being worked in: a
+    /// dialog or a menu of its own.
+    pub window: Option<Box<ControlWindow>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

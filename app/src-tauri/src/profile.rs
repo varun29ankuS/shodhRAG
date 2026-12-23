@@ -207,6 +207,90 @@ pub(crate) fn process_browser_args() -> &'static str {
     })
 }
 
+/// Browser flags that let another program drive this window's page.
+const DEBUGGING_FLAGS: [&str; 2] = ["--remote-debugging", "--remote-allow-origins"];
+
+/// Whether `args` open the browser to another program.
+fn opens_debugging(args: &str) -> bool {
+    let args = args.to_lowercase();
+    DEBUGGING_FLAGS.iter().any(|flag| args.contains(flag))
+}
+
+/// Whether another program can drive this process's windows through the browser's
+/// debugging port or pipe: by a flag of this process ([`process_browser_args`], which
+/// has [`WEBVIEW_ARGS_ENV`] in it), by WebView2's own debugger variables, or by the
+/// flags WebView2 takes from the registry. What such a program types looks typed by
+/// the person, so desktop control is not offered then. Worked out once: the browser
+/// keeps the flags it started with.
+pub(crate) fn remote_debugging() -> bool {
+    static DEBUGGED: OnceLock<bool> = OnceLock::new();
+    *DEBUGGED.get_or_init(|| {
+        opens_debugging(process_browser_args())
+            || [
+                "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+                "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+            ]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+            || registry_browser_args()
+                .iter()
+                .any(|args| opens_debugging(args))
+    })
+}
+
+/// The browser flags WebView2 takes from the registry for this program.
+#[cfg(windows)]
+fn registry_browser_args() -> Vec<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+    let own: Vec<u16> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut found = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for name in [w!("*"), PCWSTR(own.as_ptr())] {
+            let mut text = [0u16; 2_048];
+            let mut bytes = std::mem::size_of_val(&text) as u32;
+            // SAFETY: the names are nul-terminated and outlive the call; the buffer goes
+            // with its size in bytes.
+            let read = unsafe {
+                RegGetValueW(
+                    root,
+                    w!("Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments"),
+                    name,
+                    RRF_RT_REG_SZ,
+                    None,
+                    Some(text.as_mut_ptr().cast()),
+                    Some(&mut bytes),
+                )
+            };
+            if read.is_ok() {
+                let units = (bytes as usize / 2).min(text.len());
+                found.push(
+                    String::from_utf16_lossy(&text[..units])
+                        .trim_end_matches('\0')
+                        .to_string(),
+                );
+            }
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn registry_browser_args() -> Vec<String> {
+    Vec::new()
+}
+
 /// Whether `tag` is a plain locale name (`en`, `en-IN`, `zh-Hant-TW`): ASCII
 /// letters, digits and hyphens, starting with a letter and not ending with a
 /// hyphen. Anything else (an empty name, a Windows sort suffix such as
@@ -327,6 +411,24 @@ pub fn child_webview_defaults<R: Runtime>(builder: WebviewBuilder<R>) -> Webview
 mod tests {
     use super::*;
     use std::ffi::OsString;
+
+    /// Desktop control is not offered to a window another program can type in.
+    #[test]
+    fn a_debugging_flag_is_noticed_wherever_it_stands() {
+        assert!(!opens_debugging(&webview_browser_args(
+            None,
+            Some("--lang=en-IN")
+        )));
+        for flag in [
+            "--remote-debugging-port=9339",
+            "--Remote-Debugging-Port=0",
+            "--remote-debugging-pipe",
+            "--remote-allow-origins=*",
+        ] {
+            let args = webview_browser_args(Some(OsStr::new(flag)), None);
+            assert!(opens_debugging(&args), "{flag}");
+        }
+    }
 
     #[test]
     fn webrtc_may_use_no_direct_udp_in_any_window() {

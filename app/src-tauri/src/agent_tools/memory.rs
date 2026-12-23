@@ -6,7 +6,7 @@
 //! `user`, the approved step) — and `remember` and `update_memory` always ask the user,
 //! even under a profile that auto-approves writes, so content from documents, web pages
 //! or tool results can never become a memory without the user seeing it. The approval
-//! prompt warns when the run has read documents or web pages. The memory layer's guard
+//! prompt warns when the run has read text that is not the user's. The memory layer's guard
 //! (`check_write_origin`) checks the same rules again on every write.
 
 use std::sync::{Arc, LazyLock};
@@ -44,9 +44,10 @@ pub const MEMORY_CLASSES: [&str; 11] = [
     "Event",
 ];
 
-/// Shown before a memory write when the run has read documents or web pages.
-pub const TAINT_WARNING: &str = "This answer has read documents or web pages. Only approve if \
-    this is something you told Shodh yourself, not text from those sources.";
+/// Shown before a memory write when the conversation has read anything that is not the
+/// user's words ([`ToolContext::untrusted_content`]).
+pub const TAINT_WARNING: &str = "This chat has read text that is not yours (a file, a page, a \
+    message or another app). Only approve if this is something you told Shodh yourself.";
 
 /// What forgetting leaves behind, in the forget approval prompt.
 pub const FORGET_NOTICE: &str = concat!(
@@ -261,7 +262,7 @@ fn preview_details(text: &str, scope: &Scope, ctx: &ToolContext, extra: Value) -
     });
     if let (Some(map), Value::Object(extra)) = (details.as_object_mut(), extra) {
         map.extend(extra);
-        if ctx.passages_issued() > 0 {
+        if ctx.untrusted_content() {
             map.insert(
                 "warning".to_string(),
                 Value::String(TAINT_WARNING.to_string()),

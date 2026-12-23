@@ -3,7 +3,8 @@
 //! checked here, on every action, in this order: not stopped, control still on,
 //! within the limits, the window's app allowed and never one of those always
 //! refused, the element the one that was read and in plain sight, and what the
-//! action does asked about when the mode says so.
+//! action does asked about when the mode says so. A key is judged by what has the
+//! keyboard and a click by what is under it, not only by the element named.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,10 +15,14 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use shodh_rag::harness::tools::desktop::WINDOW_UNTRUSTED_NOTICE;
 
-use super::classify::{classify, payment_context, secret_field, Consequence, Verdict};
+use super::apps::{self, AppRule};
+use super::classify::{
+    address_bar, classify, command_line, payment_context, runs_paths, searches, secret_field,
+    yes_lasts, Around, Consequence, Verdict,
+};
 use super::platform::{self, Platform};
 use super::{
-    shown, Action, Answer, ControlError, ControlWindow, Element, Guard, Prompt, StopFlag,
+    shown, Action, Answer, ControlError, ControlWindow, Element, Guard, Key, Prompt, StopFlag,
     StopReason,
 };
 use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
@@ -41,6 +46,8 @@ const MOVED: f64 = 4.0;
 /// What one read gives the model at most.
 const MAX_ELEMENTS: usize = 250;
 const MAX_CHARS: usize = 14_000;
+/// The longest address a prompt shows; a longer one is not opened.
+const MAX_ADDRESS: usize = 500;
 /// More changed lines than this, and the whole window is listed again.
 const MAX_CHANGES: usize = 60;
 
@@ -102,6 +109,8 @@ pub trait Host: Send + Sync {
     /// Saves an answer a person gave on a prompt.
     fn allow_always(&self, app: AllowedApp) -> Result<(), String>;
     fn set_auto(&self) -> Result<(), String>;
+    /// Where the text of the windows it works in goes, in one line.
+    fn text_goes_to(&self) -> String;
     fn changed(&self, state: &ControlState);
     /// Adds a line to Activity.
     fn record(&self, payload: Value);
@@ -112,6 +121,18 @@ pub trait Host: Send + Sync {
 pub struct Outcome {
     pub text: String,
     pub summary: String,
+    /// False when the app did not say whether the action was done.
+    pub confirmed: bool,
+}
+
+impl Outcome {
+    fn new(text: String, summary: String) -> Self {
+        Self {
+            text,
+            summary,
+            confirmed: true,
+        }
+    }
 }
 
 struct Work {
@@ -120,6 +141,20 @@ struct Work {
     /// Apps allowed, and refused, for this task (their keys).
     allowed: HashSet<String>,
     refused: HashSet<String>,
+    /// Apps worked in without a question, as the settings allow them.
+    entered: HashSet<String>,
+    /// The model had read text from outside the chat before the latest call, and the
+    /// person was asked about an app since.
+    outside: bool,
+    outside_asked: bool,
+    /// The user's own words in the message this task began with.
+    words: String,
+    /// What was typed for the assistant in this task, by element, and last in a search
+    /// field. Never leaves this process.
+    typed: HashMap<String, String>,
+    query: Option<String>,
+    /// The element whose whole text the last action selected.
+    all_selected: Option<String>,
     /// Actions the code could not classify that the person allowed on that very
     /// element, and those they refused.
     yes: HashSet<String>,
@@ -130,7 +165,6 @@ struct Work {
     elements: Vec<(String, Element)>,
     /// Elements the latest read left out.
     left_out: usize,
-    payment: bool,
     steps: u32,
     unchanged: u32,
     started: Instant,
@@ -182,8 +216,42 @@ fn question(action: &Action, el: &Element, app: &str) -> String {
         Action::Key(key) => format!("Press {} in {} in {app}?", key.name(), label(el)),
         Action::Choose(Some(option)) => format!("Choose “{}” in {app}?", shown(option, 60)),
         Action::Choose(None) => format!("Choose {} in {app}?", label(el)),
+        Action::SetText(_) => format!("Replace the text of {} in {app}?", label(el)),
         _ => format!("Press {} in {app}?", label(el)),
     }
+}
+
+/// Whether two looks at what an action reaches saw the same: for Enter, the same text
+/// in it too, as that is what goes.
+fn same_target(action: &Action, was: &Element, is: &Element) -> bool {
+    was.identity == is.identity
+        && was.role == is.role
+        && was.name == is.name
+        && (*action != Action::Key(Key::Enter) || was.value == is.value)
+}
+
+/// Why this action on this element is never done, in any mode.
+fn never(action: &Action, el: &Element, w: &ControlWindow) -> Option<String> {
+    if let Some(secret) = secret_field(el) {
+        return Some(format!(
+            "That is a {secret} field, which only the user fills in."
+        ));
+    }
+    if command_line(el) {
+        return Some("That is a terminal, which is never controlled.".to_string());
+    }
+    let runs = matches!(
+        action,
+        Action::SetText(_) | Action::Choose(_) | Action::Key(Key::Enter)
+    );
+    if runs && runs_paths(el, &w.front.process, &w.class) {
+        return Some(
+            "That field can run commands, so nothing is typed or opened in it. Open folders by \
+             their place in the list."
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// Whether an action asks in this mode.
@@ -213,6 +281,10 @@ fn line(id: &str, el: &Element) -> String {
     let name = shown(&el.name, 120);
     if !name.is_empty() {
         out.push_str(&format!(" {}", quoted(&name)));
+    }
+    if command_line(el) {
+        out.push_str(" (a terminal: never controlled)");
+        return out;
     }
     if let Some(secret) = secret_field(el) {
         out.push_str(&format!(" ({secret}: only the user fills it in)"));
@@ -260,13 +332,19 @@ impl Session {
                 title: String::new(),
                 allowed: HashSet::new(),
                 refused: HashSet::new(),
+                entered: HashSet::new(),
+                outside: false,
+                outside_asked: false,
+                words: String::new(),
+                typed: HashMap::new(),
+                query: None,
+                all_selected: None,
                 yes: HashSet::new(),
                 no: HashSet::new(),
                 ids: HashMap::new(),
                 next_id: 1,
                 elements: Vec::new(),
                 left_out: 0,
-                payment: false,
                 steps: 0,
                 unchanged: 0,
                 started: Instant::now(),
@@ -304,6 +382,22 @@ impl Session {
         lock(&self.view).clone()
     }
 
+    /// What the call that follows comes with: the user's own words, and whether the
+    /// model has read text from outside the chat, which may be what asks for it.
+    pub fn told(&self, words: &str, outside: bool) {
+        let mut work = lock(&self.work);
+        if work.words != words {
+            work.words = words.to_string();
+        }
+        work.outside |= outside;
+    }
+
+    /// Takes away everything the task shows on the screen.
+    fn clear_screen(&self) {
+        self.platform.outline(None);
+        self.platform.label(None);
+    }
+
     fn show(&self, change: impl FnOnce(&mut ControlState)) {
         let state = {
             let mut view = lock(&self.view);
@@ -324,7 +418,7 @@ impl Session {
         self.stop.stop(reason);
         let watch = lock(&self.watch).take();
         drop(watch);
-        self.platform.outline(None);
+        self.clear_screen();
         self.show(|view| {
             if reason == StopReason::Ended {
                 view.phase = Phase::Ended;
@@ -344,6 +438,7 @@ impl Session {
     fn begin(&self, work: &mut Work, guard: &Guard) -> Result<(), ControlError> {
         guard.check()?;
         self.rules()?;
+        self.someone_there()?;
         let worked = work.started.elapsed().saturating_sub(work.waited);
         let limit = if work.unchanged >= SAME_LIMIT {
             "Nothing changed after the last three actions, so control stopped. Tell the user what is left."
@@ -358,9 +453,19 @@ impl Session {
         // Nothing more will be done, so nothing more is watched.
         let watch = lock(&self.watch).take();
         drop(watch);
-        self.platform.outline(None);
+        self.clear_screen();
         self.show(|view| view.phase = Phase::Stopped);
         Err(ControlError::Limit(limit.to_string()))
+    }
+
+    /// Nothing is done on a screen nobody can see.
+    fn someone_there(&self) -> Result<(), ControlError> {
+        match self.platform.away() {
+            Some(why) => Err(ControlError::Failed(format!(
+                "{why}, so nothing was done. Tell the user what is left."
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Why `w` is never controlled, in any mode; its title when it may be.
@@ -373,6 +478,17 @@ impl Session {
         if w.system {
             return refused(
                 "System security prompts and the lock screen are never controlled.".to_string(),
+            );
+        }
+        if let AppRule::Never(why) = apps::rule(&w.front.process, &w.class, "") {
+            return refused(why.to_string());
+        }
+        if w.elevated && self.platform.runs_elevated() {
+            return refused(
+                "Windows runs every app as administrator here (User Account Control is off), so \
+                 desktop control cannot be used on this computer. The user can turn User Account \
+                 Control on in Windows."
+                    .to_string(),
             );
         }
         if w.elevated {
@@ -389,6 +505,14 @@ impl Session {
             return refused(format!("{app} is blocked, so it is never controlled."));
         }
         let title = self.platform.title(w)?;
+        if let AppRule::Never(why) = apps::rule(&w.front.process, &w.class, &title) {
+            return refused(why.to_string());
+        }
+        if let Some(manager) = apps::manager_in_title(&w.front.process, &title) {
+            return refused(format!(
+                "{app} shows {manager}, so it is not controlled now."
+            ));
+        }
         match block_reason(&w.front.app, &title, &rules.blocked) {
             Some(ReadOutcome::PrivateWindow { .. }) => {
                 refused("Private windows are never controlled.".to_string())
@@ -440,38 +564,88 @@ impl Session {
         Ok(())
     }
 
-    fn app_prompt(title: String, process: &str) -> Prompt {
-        Prompt {
-            title,
-            detail: format!("{} · until this answer ends", shown(process, 60)),
-            answers: vec![Answer::Allow, Answer::Always, Answer::Auto, Answer::Deny],
+    /// Asks once about an app, and keeps the answer. `narrow`: only yes for this answer
+    /// or no, whatever the settings are. Auto is asked again as it is in Settings; a no
+    /// to that brings the question back without it.
+    fn ask_app(
+        &self,
+        work: &mut Work,
+        app: &str,
+        title: &str,
+        process: &str,
+        narrow: bool,
+        guard: &mut Guard,
+    ) -> Result<Answer, ControlError> {
+        let mut lines = vec![
+            shown(process, 60),
+            self.host.text_goes_to(),
+            "Allow lasts until this answer ends.".to_string(),
+        ];
+        if work.outside {
+            lines.insert(
+                1,
+                "This chat has read files, pages or messages.".to_string(),
+            );
         }
+        let mut prompt = Prompt {
+            title: title.to_string(),
+            detail: lines.join("\n"),
+            answers: if narrow {
+                vec![Answer::Allow, Answer::Deny]
+            } else {
+                vec![Answer::Allow, Answer::Always, Answer::Auto, Answer::Deny]
+            },
+        };
+        let answer = loop {
+            let answer = self.ask(work, &prompt, guard)?;
+            if answer != Answer::Auto
+                || self.ask(work, &super::commands::auto_prompt(), guard)? == Answer::Allow
+            {
+                break answer;
+            }
+            prompt.answers.retain(|offered| *offered != Answer::Auto);
+        };
+        self.host
+            .record(json!({"action": "permission", "app": app, "answer": answer.as_str()}));
+        work.outside_asked |= work.outside;
+        Ok(answer)
+    }
+
+    /// Whether opening an app now needs a yes the settings cannot give: the model has
+    /// read text from outside the chat, and nobody was asked in this answer since.
+    fn must_ask(work: &Work) -> bool {
+        work.outside && !work.outside_asked
     }
 
     /// Whether the task may work in `w`'s app: already allowed, or asked now,
-    /// once.
+    /// once. `entering`: it is being opened, not worked in already.
     fn admit(
         &self,
         work: &mut Work,
         rules: &Rules,
         w: &ControlWindow,
+        entering: bool,
         guard: &mut Guard,
     ) -> Result<(), ControlError> {
         let app = shown(&w.front.app, 60);
-        if rules.control.mode == ControlMode::Auto
-            || rules.control.allowed_apps.iter().any(|a| a.key == w.key)
-            || work.allowed.contains(&w.key)
-        {
-            return Ok(());
-        }
         let declined = || ControlError::Declined(format!("{app} stays off limits for this task"));
         if work.refused.contains(&w.key) {
             return Err(declined());
         }
-        let prompt = Self::app_prompt(format!("Let Shodh control {app}?"), &w.front.process);
-        let answer = self.ask(work, &prompt, guard)?;
-        self.host
-            .record(json!({"action": "permission", "app": app, "answer": answer.as_str()}));
+        if work.allowed.contains(&w.key) {
+            return Ok(());
+        }
+        let known = rules.control.mode == ControlMode::Auto
+            || rules.control.allowed_apps.iter().any(|a| a.key == w.key);
+        let every_task = apps::rule(&w.front.process, &w.class, "") == AppRule::EachTask;
+        let misled = entering && Self::must_ask(work) && !work.entered.contains(&w.key);
+        if known && !every_task && !misled {
+            work.entered.insert(w.key.clone());
+            return Ok(());
+        }
+        let title = format!("Let Shodh control {app}?");
+        let narrow = known || every_task;
+        let answer = self.ask_app(work, &app, &title, &w.front.process, narrow, guard)?;
         if answer == Answer::Deny {
             work.refused.insert(w.key.clone());
             return Err(declined());
@@ -496,7 +670,7 @@ impl Session {
                 self.paused.clone(),
                 Box::new(move || {
                     if let Some(session) = me.upgrade() {
-                        session.platform.outline(None);
+                        session.clear_screen();
                         session.show(|view| view.phase = Phase::Stopped);
                     }
                 }),
@@ -552,7 +726,9 @@ impl Session {
             (None, None) => self.start(work, &rules, name, &windows, guard)?,
         };
         let title = self.refuse(&rules, &window)?;
-        self.admit(work, &rules, &window, guard)?;
+        self.admit(work, &rules, &window, true, guard)?;
+        // From the yes on, the person's input stops it.
+        self.watch()?;
         let app = shown(&window.front.app, 60);
         self.show(|view| {
             view.app = app.clone();
@@ -561,8 +737,14 @@ impl Session {
         self.show_mode(&window)?;
         guard.check()?;
         self.platform.bring_front(&window)?;
-        self.watch()?;
         guard.check()?;
+        self.platform
+            .label(Some(&format!("Shodh is using {app} · Esc stops")));
+        // Stopped just then: what it took away does not come back.
+        if let Err(stopped) = guard.check() {
+            self.platform.label(None);
+            return Err(stopped);
+        }
         // A minimised window has its real place only once it is back.
         work.window = Some(self.platform.describe(&window)?);
         work.title = title;
@@ -598,6 +780,10 @@ impl Session {
             )));
         };
         let title = shown(&app.name, 60);
+        let rule = apps::start_rule(&app.name, &app.id);
+        if let AppRule::Never(why) = rule {
+            return Err(ControlError::Refused(why.to_string()));
+        }
         if app_matches(&app.name, "Shodh") {
             return Err(ControlError::Refused(
                 "Shodh never controls its own windows.".to_string(),
@@ -614,19 +800,18 @@ impl Session {
                 .control
                 .allowed_apps
                 .iter()
-                .any(|a| a.name.eq_ignore_ascii_case(&app.name))
-            || work.allowed.contains(&started);
+                .any(|a| a.name.eq_ignore_ascii_case(&app.name));
+        let every_task = rule == AppRule::EachTask;
         let mut answer = None;
-        if !known {
+        if !work.allowed.contains(&started) && (!known || every_task || Self::must_ask(work)) {
             if work.refused.contains(&started) {
                 return Err(ControlError::Declined(format!(
                     "{title} is not to be opened"
                 )));
             }
-            let prompt = Self::app_prompt(format!("Open and control {title}?"), &app.name);
-            let given = self.ask(work, &prompt, guard)?;
-            self.host
-                .record(json!({"action": "permission", "app": title, "answer": given.as_str()}));
+            let question = format!("Open and control {title}?");
+            let narrow = known || every_task;
+            let given = self.ask_app(work, &title, &question, &app.name, narrow, guard)?;
             if given == Answer::Deny {
                 work.refused.insert(started);
                 return Err(ControlError::Declined(format!(
@@ -640,6 +825,7 @@ impl Session {
             view.app = title.clone();
             view.step = format!("Opening {title}");
         });
+        self.watch()?;
         guard.check()?;
         self.platform.launch(&app)?;
         let launched = Instant::now();
@@ -699,7 +885,7 @@ impl Session {
             ));
         }
         work.title = self.refuse(&rules, &now)?;
-        self.admit(work, &rules, &now, guard)?;
+        self.admit(work, &rules, &now, false, guard)?;
         self.show_mode(&now)?;
         Ok(now)
     }
@@ -727,7 +913,6 @@ impl Session {
                 el.value.clear();
             }
         }
-        work.payment = payment_context(&work.title, &read);
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut chars = 0;
         work.elements.clear();
@@ -787,10 +972,7 @@ impl Session {
                 work.left_out
             ));
         }
-        Outcome {
-            text,
-            summary: format!("{app}: {} elements", work.elements.len()),
-        }
+        Outcome::new(text, format!("{app}: {} elements", work.elements.len()))
     }
 
     /// Reads the window again.
@@ -862,12 +1044,16 @@ impl Session {
             )));
         };
         let (window, live) = self.ready(work, read, guard)?;
-        let verdict = classify(action, &live, work.payment);
+        // As it was read too: a password shown in plain letters is still one.
+        if let Some(why) = never(action, read, &window) {
+            return Err(ControlError::Refused(why));
+        }
+        let (verdict, target) = self.judge(work, &window, &live, action, guard)?;
         let app = shown(&window.front.app, 60);
         if asks(self.rules()?.control.mode, verdict) {
-            self.ask_action(work, &app, &window.key, &live, action, verdict, guard)?;
+            self.ask_action(work, &app, &window.key, &target, action, verdict, guard)?;
         }
-        let step = doing(action, &live);
+        let step = doing(action, &target);
         self.show(|view| {
             view.app = app.clone();
             view.step = step.clone();
@@ -876,19 +1062,124 @@ impl Session {
         guard.sleep(self.pace.outline)?;
         // The person may have taken a while: everything is checked again.
         let (window, live) = self.ready(work, read, guard)?;
-        if classify(action, &live, work.payment) != verdict {
+        let (again, now) = self.judge(work, &window, &live, action, guard)?;
+        if again != verdict || !same_target(action, &target, &now) {
             return Err(ControlError::Stale("That element changed.".to_string()));
         }
         guard.check()?;
-        let said = match self.platform.act(&window, &live, action, guard) {
-            Ok(()) => format!("Done: {}.", lower_first(&step)),
-            Err(ControlError::Uncertain(why)) => {
-                format!("{why} Check what follows before going on.")
-            }
+        let landing = (now.identity != live.identity).then_some(&now);
+        let done = self.platform.act(&window, &live, landing, action, guard);
+        work.all_selected = None;
+        let (said, confirmed) = match done {
+            Ok(()) => (format!("Done: {}.", lower_first(&step)), true),
+            Err(ControlError::Uncertain(why)) => (
+                format!("Not confirmed: {why} Check what follows before going on."),
+                false,
+            ),
             Err(e) => return Err(e),
         };
+        match action {
+            Action::SetText(text) => {
+                if searches(&live) {
+                    work.query = Some(text.clone());
+                }
+                work.typed.insert(now.identity.clone(), text.clone());
+                work.typed.insert(live.identity.clone(), text.clone());
+            }
+            Action::Key(Key::SelectAll) => work.all_selected = Some(now.identity.clone()),
+            _ => {}
+        }
         self.platform.outline(None);
-        self.after(work, &window, &said, guard)
+        let after = self.after(work, &window, &said, guard)?;
+        Ok(Outcome { confirmed, ..after })
+    }
+
+    /// What `action` on `live` does and what it really reaches: `live`, or the part of it
+    /// that has the keyboard or is under the pointer. The more serious of the two holds,
+    /// and what is never touched is refused on both.
+    fn judge(
+        &self,
+        work: &Work,
+        window: &ControlWindow,
+        live: &Element,
+        action: &Action,
+        guard: &Guard,
+    ) -> Result<(Verdict, Element), ControlError> {
+        let refuse = |el: &Element| match never(action, el, window) {
+            Some(why) => Err(ControlError::Refused(why)),
+            None => Ok(()),
+        };
+        // Before the keyboard is put anywhere.
+        refuse(live)?;
+        let landing = self.platform.landing(window, live, action, guard)?;
+        if let Some(at) = &landing {
+            refuse(at)?;
+        }
+        let verdict = |payment: bool| {
+            let of = |el: &Element| {
+                let around = Around {
+                    payment,
+                    typed: work.typed.get(&el.identity).map(String::as_str),
+                    query: work.query.as_deref(),
+                    words: &work.words,
+                    all_selected: work.all_selected.as_ref() == Some(&el.identity),
+                };
+                classify(action, el, &around)
+            };
+            match &landing {
+                Some(at) => of(live).stricter(of(at)),
+                None => of(live),
+            }
+        };
+        let mut told = verdict(false);
+        // The page may have turned into a checkout since it was read.
+        if told.consequence != Consequence::Harmless && !told.payment {
+            let title = self.platform.title(window)?;
+            if payment_context(&title, &self.platform.read(window)?) {
+                told = verdict(true);
+            }
+        }
+        Ok((told, landing.unwrap_or_else(|| live.clone())))
+    }
+
+    /// The question about one action that may send, buy, delete or submit. What a
+    /// browser is sent to is shown whole, or not opened.
+    fn action_prompt(
+        work: &Work,
+        app: &str,
+        el: &Element,
+        action: &Action,
+        verdict: Verdict,
+    ) -> Result<Prompt, ControlError> {
+        let entered = *action == Action::Key(Key::Enter);
+        let text = el.value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let typed = work.typed.contains_key(&el.identity);
+        let mut title = question(action, el, app);
+        let detail = if entered && address_bar(el) && !text.is_empty() {
+            if shown(&text, MAX_ADDRESS) != text {
+                return Err(ControlError::Refused(
+                    "That address cannot be shown whole to the user, so it is not opened."
+                        .to_string(),
+                ));
+            }
+            title = format!("Go to this address in {app}?");
+            text
+        } else {
+            match verdict.consequence {
+                _ if verdict.payment => "This may be a final payment.".to_string(),
+                Consequence::Consequential(kind) => kind.line().to_string(),
+                _ if entered && searches(el) && !text.is_empty() => {
+                    format!("Searches for: {}", shown(&text, MAX_ADDRESS))
+                }
+                _ if entered && typed => "This may send it.".to_string(),
+                _ => "Shodh can't tell what this does.".to_string(),
+            }
+        };
+        Ok(Prompt {
+            title,
+            detail,
+            answers: vec![Answer::Allow, Answer::Deny],
+        })
     }
 
     /// Asks about one action that may send, buy, delete or submit.
@@ -903,31 +1194,24 @@ impl Session {
         verdict: Verdict,
         guard: &mut Guard,
     ) -> Result<(), ControlError> {
-        let title = question(action, el, app);
-        let same = format!("{key}\u{1}{}\u{1}{title}", el.identity);
+        let prompt = Self::action_prompt(work, app, el, action, verdict)?;
+        let same = format!(
+            "{key}\u{1}{}\u{1}{}\u{1}{}",
+            el.identity, prompt.title, prompt.detail
+        );
         let declined =
             || ControlError::Declined(format!("not {}", lower_first(&doing(action, el))));
         if work.no.contains(&same) {
             return Err(declined());
         }
-        // A yes to a control nobody could classify holds for that control. A key is not
-        // one: Enter sends whatever the field holds by then.
+        // A yes to a control nobody could classify holds for that control, unless its
+        // label only agrees to whatever the window asks by then.
         let lasts = verdict.consequence == Consequence::Unknown
             && !verdict.payment
-            && !matches!(action, Action::Key(_));
+            && yes_lasts(action, el);
         if lasts && work.yes.contains(&same) {
             return Ok(());
         }
-        let detail = match verdict.consequence {
-            _ if verdict.payment => "This may be a final payment.",
-            Consequence::Consequential(kind) => kind.line(),
-            _ => "Shodh can't tell what this does.",
-        };
-        let prompt = Prompt {
-            title,
-            detail: detail.to_string(),
-            answers: vec![Answer::Allow, Answer::Deny],
-        };
         let answer = self.ask(work, &prompt, guard)?;
         self.host.record(json!({
             "action": "ask",
@@ -955,6 +1239,7 @@ impl Session {
         guard: &mut Guard,
     ) -> Result<(ControlWindow, Element), ControlError> {
         guard.check()?;
+        self.someone_there()?;
         let origin = work.window.as_ref().map(|w| w.front.bounds);
         let window = self.window_now(work, guard)?;
         if !self.platform.is_front(&window) {
@@ -962,14 +1247,15 @@ impl Session {
             self.platform.bring_front(&window)?;
         }
         let live = self.platform.locate(&window, read)?;
+        // An element of a dialog obeys the rules of the dialog's own window and app.
+        if let Some(own) = live.window.as_deref() {
+            let rules = self.rules()?;
+            self.refuse(&rules, own)?;
+            self.admit(work, &rules, own, false, guard)?;
+        }
         let el = live.element;
         if el.identity != read.identity || el.role != read.role || el.name != read.name {
             return Err(ControlError::Stale("That element changed.".to_string()));
-        }
-        if let Some(secret) = secret_field(&el).or_else(|| secret_field(read)) {
-            return Err(ControlError::Refused(format!(
-                "That is a {secret} field, which only the user fills in."
-            )));
         }
         if el.is_offscreen || el.bounds.is_empty() {
             return Err(ControlError::Stale(
@@ -1017,10 +1303,10 @@ impl Session {
         for attempt in 0..2 {
             // What was done is done: a task stopped now still says so.
             if guard.sleep(self.pace.settle * (attempt + 1)).is_err() {
-                return Ok(Outcome {
-                    text: format!("{said} Then control stopped, so the window was not read again."),
-                    summary: said,
-                });
+                return Ok(Outcome::new(
+                    format!("{said} Then control stopped, so the window was not read again."),
+                    said,
+                ));
             }
             work.window = Some(window.clone());
             followed = false;
@@ -1042,18 +1328,15 @@ impl Session {
                     Err(_) => {
                         work.window = None;
                         work.unchanged = 0;
-                        return Ok(Outcome {
-                            text: format!("{said} The window closed."),
-                            summary: said,
-                        });
+                        return Ok(Outcome::new(format!("{said} The window closed."), said));
                     }
                 }
             }
             if let Err(e) = self.read_now(work) {
-                return Ok(Outcome {
-                    text: format!("{said} The window could not be read after it: {e}"),
-                    summary: said,
-                });
+                return Ok(Outcome::new(
+                    format!("{said} The window could not be read after it: {e}"),
+                    said,
+                ));
             }
             same = !followed && unchanged(&before, &work.elements);
             if !same {
@@ -1067,10 +1350,10 @@ impl Session {
         }
         if same {
             work.unchanged += 1;
-            return Ok(Outcome {
-                text: format!("{said} Nothing changed in the window."),
-                summary: format!("{said} Nothing changed."),
-            });
+            return Ok(Outcome::new(
+                format!("{said} Nothing changed in the window."),
+                format!("{said} Nothing changed."),
+            ));
         }
         work.unchanged = 0;
         let old: HashMap<&str, &Element> =
@@ -1101,10 +1384,7 @@ impl Session {
         } else {
             text.push_str(&format!("\nNew or changed:\n{}", fenced(&changed)));
         }
-        Ok(Outcome {
-            text,
-            summary: said,
-        })
+        Ok(Outcome::new(text, said))
     }
 }
 
@@ -1137,6 +1417,7 @@ fn lower_first(text: &str) -> String {
 /// The result as Activity records it.
 fn result_word(result: &Result<Outcome, ControlError>) -> &'static str {
     match result {
+        Ok(outcome) if !outcome.confirmed => "not_confirmed",
         Ok(outcome) if outcome.summary.ends_with("Nothing changed.") => "no_change",
         Ok(_) => "done",
         Err(ControlError::Stopped(_)) => "stopped",
@@ -1144,7 +1425,8 @@ fn result_word(result: &Result<Outcome, ControlError>) -> &'static str {
         Err(ControlError::Refused(_) | ControlError::Off) => "refused",
         Err(ControlError::Stale(_)) => "stale",
         Err(ControlError::Limit(_)) => "limit",
-        Err(ControlError::Failed(_) | ControlError::Uncertain(_)) => "failed",
+        Err(ControlError::Uncertain(_)) => "not_confirmed",
+        Err(ControlError::Failed(_)) => "failed",
     }
 }
 

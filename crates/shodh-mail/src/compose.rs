@@ -101,6 +101,20 @@ impl std::fmt::Debug for Ready {
     }
 }
 
+impl Ready {
+    /// The bytes for the mailbox's Drafts folder: the message, and who gets a blind copy,
+    /// which a message that is sent never says and a draft would otherwise lose.
+    pub fn for_drafts(&self) -> Vec<u8> {
+        if self.shown.bcc.is_empty() {
+            return self.bytes.clone();
+        }
+        let addresses: Vec<&str> = self.shown.bcc.iter().map(|p| p.address.as_str()).collect();
+        let mut bytes = format!("Bcc: {}\r\n", addresses.join(",\r\n ")).into_bytes();
+        bytes.extend_from_slice(&self.bytes);
+        bytes
+    }
+}
+
 impl Outgoing {
     /// Clean the subject and text (what cannot be seen is taken out, so that what is shown is
     /// what is sent) and refuse what cannot be sent.
@@ -492,5 +506,27 @@ mod tests {
         assert_eq!(file_name("..\\..\\C:\\secret\\a.pdf"), "a.pdf");
         assert_eq!(file_name("/etc/passwd"), "passwd");
         assert_eq!(file_name("  "), "attachment");
+    }
+
+    #[test]
+    fn a_draft_keeps_its_blind_copies_and_a_sent_message_never_says_them() {
+        let from = parse_recipient("ravi@example.com").unwrap();
+        let draft = Outgoing {
+            to: vec![parse_recipient("asha@example.com").unwrap()],
+            bcc: vec![
+                parse_recipient("meera@example.com").unwrap(),
+                parse_recipient("Dev <dev@example.com>").unwrap(),
+            ],
+            text: "x".into(),
+            ..Outgoing::default()
+        };
+        let ready = build(&from, &draft, Vec::new()).unwrap();
+        let sent = String::from_utf8(ready.bytes.clone()).unwrap();
+        assert!(!sent.contains("meera") && !sent.to_ascii_lowercase().contains("bcc"));
+        let kept = String::from_utf8(ready.for_drafts()).unwrap();
+        assert_eq!(
+            kept,
+            format!("Bcc: meera@example.com,\r\n dev@example.com\r\n{sent}")
+        );
     }
 }

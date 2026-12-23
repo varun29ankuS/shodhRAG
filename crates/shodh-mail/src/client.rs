@@ -145,7 +145,7 @@ impl MailClient {
     /// Put a finished message into the mailbox's Drafts.
     pub async fn save_draft(&self, message: &Ready) -> Result<()> {
         let mut lease = self.lease().await?;
-        lease.mailbox.save_draft(&message.bytes).await?;
+        lease.mailbox.save_draft(&message.for_drafts()).await?;
         lease.done();
         Ok(())
     }

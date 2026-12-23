@@ -91,6 +91,7 @@ hex = "0.4"
 base64 = "0.21"
 
 # Typed statements (memory, records, graph) are validated against the ontology.
+shodh-mail = { path = "../shodh-mail" }
 shodh-ontology = { path = "../shodh-ontology" }
 semver = "1"
 

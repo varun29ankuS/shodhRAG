@@ -586,6 +586,9 @@ pub struct AppSettings {
     pub indexing: IndexingPrefs,
     /// Automations: the model their runs use (see [`AutomationPrefs`]). User-only.
     pub automations: AutomationPrefs,
+    /// The workspaces other AI apps on this computer may search, and whether they may
+    /// ([`crate::library_share`]). User-only.
+    pub library_sharing: crate::library_share::LibrarySharingPrefs,
     /// The UI has copied its earlier local-storage preferences here.
     pub seeded: bool,
     /// Learning from conversations was moved, once, from Ask (the earlier default) to
@@ -766,7 +769,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 32] = [
+pub const AGENT_DENIED: [(&str, &str); 33] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -799,6 +802,7 @@ pub const AGENT_DENIED: [(&str, &str); 32] = [
     ("connectors", "Connectors decide which documents people outside this computer (in Slack or Telegram) can get answers from, whose Telegram account is the user's, how many model calls they may spend, and which GitHub repositories Shodh may read, push to or merge in; only the user may change that."),
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
+    ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
 ];
 
 /// Why `key` is withheld from the agent, if it is.
@@ -814,10 +818,12 @@ pub fn denied_reason(key: &str) -> Option<&'static str> {
 /// damaged. The latest change may be missing, and it may have been turning
 /// Local-only mode on, so Local-only mode is on until the user sees it in
 /// Settings (failing closed, like every reader of an unreadable policy).
+/// Library sharing is off for the same reason, until the user turns it on again.
 /// Keys found in the environment are not copied into the credential store
 /// again: a key the user removed stays removed.
 fn recovered(mut settings: AppSettings) -> AppSettings {
     settings.policy.local_only = true;
+    settings.library_sharing.enabled = false;
     settings.models.env_keys_migrated = true;
     settings
 }
@@ -1003,6 +1009,7 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::connectors::telegram::settings_changed(app, settings);
     crate::connectors::github::settings_changed(app, settings);
     crate::phone_link::settings_changed(app, settings);
+    crate::library_share::settings_changed(app);
     // Local-only mode switched on closes connections to MCP servers on other
     // computers and a preview that may reach the internet.
     crate::mcp_commands::settings_changed(app, settings);

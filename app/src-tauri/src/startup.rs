@@ -51,6 +51,8 @@ pub fn startup_ready(app: tauri::AppHandle, timings: StartupTimings) {
     );
     // The launch test's embedded-preview probe, on its own profile only (launch_probe.rs).
     crate::launch_probe::start(&app);
+    // Library sharing listens only from here on, and only when it is on.
+    crate::library_share::window_ready(&app);
 }
 
 #[cfg(test)]

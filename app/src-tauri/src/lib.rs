@@ -19,6 +19,7 @@ mod inbox_commands;
 mod indexing_control;
 mod launch_probe;
 mod library_profile;
+mod library_share;
 mod llm_bootstrap;
 mod llm_commands;
 mod log_file;
@@ -167,6 +168,8 @@ fn setup_error(context: &str, error: impl std::fmt::Display) -> Box<dyn std::err
     tracing::error!("{}", message);
     message.into()
 }
+
+pub use library_share::{endpoint_of as library_endpoint_of, run_bridge as run_library_bridge};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -731,6 +734,9 @@ pub fn run() {
             // off); pairing in Settings, Phone starts it.
             phone_link::manage(app.handle());
             phone_link::start_saved(app.handle());
+            // The library shared with other AI apps: listens once the window is up, and
+            // only while it is on.
+            library_share::manage(app.handle());
             pdf_export::manage(app.handle());
 
             // Quiet update checks (off in Local-only mode or when the user
@@ -1035,6 +1041,9 @@ pub fn run() {
             phone_link::phone_device_remove,
             phone_link::phone_stay_available,
             phone_link::phone_stay_available_set,
+            // The library shared with other AI apps (Settings → Tools & connections)
+            library_share::library_sharing_status,
+            library_share::set_library_sharing,
             github::github_status,
             github::github_sign_in_start,
             github::github_sign_in_cancel,

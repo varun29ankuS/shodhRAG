@@ -358,12 +358,14 @@ async fn answer(
         return Err(Answer::refused("Shodh has no such tool."));
     }
     let engine = host.engine();
-    let shared = Shared::load(&engine.read().await, scope)
-        .await
-        .map_err(|e| {
-            tracing::warn!(target: LOG, error = %e, "the shared documents could not be listed");
-            Answer::failed()
-        })?;
+    let loaded = {
+        let index = engine.read().await;
+        Shared::load(&index, scope).await
+    };
+    let shared = loaded.map_err(|e| {
+        tracing::warn!(target: LOG, error = %e, "the shared documents could not be listed");
+        Answer::failed()
+    })?;
     match known_tool(tool) {
         SEARCH_LIBRARY => search(&engine, &shared, arguments(args)?).await,
         READ_DOCUMENT => read(&engine, &shared, arguments(args)?).await,

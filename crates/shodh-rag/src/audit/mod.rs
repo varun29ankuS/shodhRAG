@@ -126,10 +126,13 @@ pub enum AuditEventType {
     /// A paired phone called the desktop (or paired, or was removed): the
     /// phone's name, the command and how it ended, never its arguments.
     PhoneLink,
+    /// Another AI app on this computer asked for the shared library: its name for
+    /// itself, the tool and how it ended, never the question or a path.
+    LibraryRequest,
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 17] = [
+    pub const ALL: [AuditEventType; 18] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -147,6 +150,7 @@ impl AuditEventType {
         AuditEventType::CitationCorrected,
         AuditEventType::ScopeChange,
         AuditEventType::PhoneLink,
+        AuditEventType::LibraryRequest,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -168,6 +172,7 @@ impl AuditEventType {
             AuditEventType::CitationCorrected => "citation_corrected",
             AuditEventType::ScopeChange => "scope_change",
             AuditEventType::PhoneLink => "phone_link",
+            AuditEventType::LibraryRequest => "library_request",
         }
     }
 }
@@ -414,6 +419,10 @@ mod tests {
         assert_eq!(
             "phone_link".parse::<AuditEventType>().unwrap(),
             AuditEventType::PhoneLink
+        );
+        assert_eq!(
+            "library_request".parse::<AuditEventType>().unwrap(),
+            AuditEventType::LibraryRequest
         );
     }
 

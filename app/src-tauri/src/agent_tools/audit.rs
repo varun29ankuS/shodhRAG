@@ -255,6 +255,20 @@ pub(crate) fn summarize(row: &AuditRow) -> String {
                 s(p, "outcome")
             ),
         },
+        "library_request" => match p.get("reason").and_then(Value::as_str) {
+            Some(reason) => format!(
+                "Another app ({}): {} {} ({reason})",
+                s(p, "client"),
+                s(p, "tool"),
+                s(p, "outcome")
+            ),
+            None => format!(
+                "Another app ({}): {} {}",
+                s(p, "client"),
+                s(p, "tool"),
+                s(p, "outcome")
+            ),
+        },
         other => other.to_string(),
     };
     truncate(text.trim(), MAX_SUMMARY_CHARS)

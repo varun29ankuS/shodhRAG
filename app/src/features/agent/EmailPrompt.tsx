@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Mail, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { formatNumber } from '../../i18n/format';
@@ -73,22 +73,18 @@ export function EmailPrompt({
   mail,
   onYes,
   onNo,
+  promptRef,
   compact = false,
 }: {
   /** `null`: the message could not be shown whole, so there is no yes. */
   mail: EmailPreview | null;
   onYes: (() => void) | null;
   onNo: () => void;
+  /** The prompt's element: `ApprovalPrompt` brings its start into view. */
+  promptRef: React.Ref<HTMLDivElement>;
   compact?: boolean;
 }) {
-  const promptRef = useRef<HTMLDivElement>(null);
   const noRef = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    // The dock may still be scrolled to the end of the prompt before: a message starts at
-    // its beginning.
-    const dock = promptRef.current?.parentElement;
-    if (dock) dock.scrollTop = 0;
-  }, []);
   useEffect(() => {
     const active = document.activeElement;
     const typing = active !== null && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || (active as HTMLElement).isContentEditable);

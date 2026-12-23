@@ -45,7 +45,7 @@ The tool is `email_send { draft_id }`. The model cannot pass text to it.
    While the end of a long message has not been on screen, the button reads "Show more". A yes counts only 700 ms
    after the prompt came or the one before it was answered (`approvalGuard`, every approval's), and 700 ms after the
    end of this message was first on screen; a held key never counts. A no counts at once. Tested in a real browser:
-   `app/tests-browser/approvals.test.mjs`.
+   `app/tests-browser/emailApprovals.test.mjs`.
 5. **Those bytes** and that envelope go to the server. A kept message is used once, for the same call, within the
    prompt's time; it is dropped as soon as the prompt is declined, expires or is closed.
 6. **The draft says it may have been sent before the first byte leaves**, on disk; if that cannot be written, nothing

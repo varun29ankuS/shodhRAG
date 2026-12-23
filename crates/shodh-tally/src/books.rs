@@ -138,7 +138,7 @@ pub fn ledger_named<'a>(ledgers: &'a [Ledger], text: &str) -> Named<'a> {
     let found = ledgers_with(ledgers, text);
     match found.as_slice() {
         [] => Named::Nothing,
-        [one] => Named::One(*one),
+        [one] => Named::One(one),
         _ => Named::Several(found),
     }
 }

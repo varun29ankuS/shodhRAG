@@ -234,7 +234,7 @@ fn grouped(whole: &str, western: bool) -> String {
     for (index, digit) in whole.chars().enumerate() {
         let left = count - index;
         let comma = if western {
-            left % 3 == 0
+            left.is_multiple_of(3)
         } else {
             left == 3 || (left > 3 && left % 2 == 1)
         };

@@ -232,15 +232,22 @@ test('two changes: Enter answers one, in the prompt and in the message field', a
   assert.match(await at.focused(), /^Approve/);
 });
 
+/** Whether the top of the email prompt is inside what scrolls it. */
+const startIsShown = page => page.evaluate(() => {
+  const top = element => element.getBoundingClientRect().top;
+  return top(document.querySelector('[data-testid=email-prompt]')) >= top(document.querySelector('[data-testid=approval-dock]')) - 1;
+});
+
 test('a long email: no yes before its end was on screen for the wait, each message anew', async t => {
   const prompts = [email('one', 120), email('two', 120)];
   const at = await waitingAt(t, prompts, { long: true });
   for (const prompt of prompts) {
     await at.arrived(prompt);
     const more = at.page.getByRole('button', { name: 'Show more' });
-    assert.equal(await at.yes(prompt).count(), 0, 'no yes before the end');
     // Long after the prompt came: only its end counts.
     await at.page.waitForTimeout(LATER);
+    assert.equal(await at.yes(prompt).count(), 0, 'a yes before the end was on screen');
+    assert.ok(await startIsShown(at.page), 'the message does not start at its beginning');
     let place;
     for (let i = 0; await more.count() > 0; i += 1) {
       assert.ok(i < 100, 'the end is never reached');

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, Mail, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { formatNumber } from '../../i18n/format';
@@ -44,16 +44,20 @@ function People({ label, people }: { label: string; people: EmailPerson[] }) {
   );
 }
 
+/** What scrolls `element`, when something does. */
+function scrollerOf(element: HTMLElement | null): HTMLElement | null {
+  for (let box = element?.parentElement ?? null; box; box = box.parentElement) {
+    const { overflowY } = getComputedStyle(box);
+    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) return box;
+  }
+  return null;
+}
+
 /** Scrolls what holds `end` on by a little less than what it shows, so no line is skipped. */
 function showMore(end: HTMLElement | null, covered: number): void {
-  for (let box = end?.parentElement; box; box = box.parentElement) {
-    const { overflowY } = getComputedStyle(box);
-    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) {
-      box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
-      return;
-    }
-  }
-  end?.scrollIntoView({ block: 'end' });
+  const box = scrollerOf(end);
+  if (box) box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
+  else end?.scrollIntoView({ block: 'end' });
 }
 
 function fileSize(bytes: number): string {
@@ -81,7 +85,15 @@ export function EmailPrompt({
   onNo: () => void;
   compact?: boolean;
 }) {
+  const promptRef = useRef<HTMLDivElement>(null);
   const noRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // What holds the prompts may still be scrolled to the end of the one before: a message
+    // starts at its beginning.
+    const box = scrollerOf(promptRef.current);
+    if (!box || !promptRef.current) return;
+    box.scrollTop += Math.min(0, promptRef.current.getBoundingClientRect().top - box.getBoundingClientRect().top);
+  }, []);
   useEffect(() => {
     const active = document.activeElement;
     const typing = active !== null && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || (active as HTMLElement).isContentEditable);
@@ -115,6 +127,7 @@ export function EmailPrompt({
     : sends ? tr('ask.emailPrompt.send') : tr('ask.emailPrompt.saveDraft');
   return (
     <div
+      ref={promptRef}
       role="group"
       aria-label={title}
       data-testid={EMAIL_PROMPT}

@@ -158,6 +158,7 @@ export default function LibrarySharing() {
         onChange={enabled => void save(enabled, status.workspaces)}
       />
       {loadError && <p role="alert" className="m-0 text-small text-shodh-error">{loadError}</p>}
+      {state === 'starting' && <p role="status" className="m-0 text-small text-shodh-text-muted">{tr('settings.librarySharing.starting')}</p>}
       {state === 'error' && (
         <Callout tone="error" role="alert">
           <p className="m-0 break-words">{tr('settings.librarySharing.notWorking', { why: status.error ?? '' })}</p>

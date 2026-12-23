@@ -144,6 +144,7 @@ export const en = {
   "settings.librarySharing.otherAppsMaySend": "Other AI apps can search the workspaces you pick, and may send passages to a cloud model.",
   "settings.librarySharing.runInTerminal": "Run in a terminal.",
   "settings.librarySharing.sharedWorkspaces": "Shared workspaces",
+  "settings.librarySharing.starting": "Starting…",
   "settings.memorySettings.addedInSettings": "Added in Settings",
   "settings.memorySettings.askInAConversationFor": "Say “Remember that …” in a chat. Shodh saves it only if you approve.",
   "settings.memorySettings.cancel": "Cancel",

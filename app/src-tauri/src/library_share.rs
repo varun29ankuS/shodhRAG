@@ -544,6 +544,10 @@ pub async fn set_library_sharing(
         ));
     }
     crate::app_settings::broadcast(&app, &settings);
+    // The person clicked in the window, so it is up.
+    app.state::<LibraryShareState>()
+        .ready
+        .store(true, Ordering::SeqCst);
     sync(&app).await;
     status(&app).await
 }

@@ -614,6 +614,11 @@ jobs:
       - name: Built-in model tests (shodh-rag)
         run: cargo test --package shodh-rag --lib local_models
 
+      # Mail over Security.framework: a certificate for another name, a server that
+      # refuses STARTTLS and what a refused sign-in is called (Tests: SChannel).
+      - name: Email tests (shodh-mail)
+        run: cargo test --package shodh-mail
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

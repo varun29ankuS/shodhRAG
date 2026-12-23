@@ -180,6 +180,16 @@ impl SharedDocument {
         }
         map
     }
+
+    /// The name of the document as an in-app `passage` of it spells it. On Windows that
+    /// can be the index's lower-case spelling, which our own name may improve on; every
+    /// tool must name a document the same way, or its citations would not match.
+    fn name_in<'a>(&'a self, passage: &'a Value) -> &'a str {
+        passage["file"]
+            .as_str()
+            .filter(|file| *file != last_part(&self.source))
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Everything another app can reach now.
@@ -458,8 +468,7 @@ async fn search(
         .iter()
         .filter_map(|passage| {
             let document = shared.by_source(passage["path"].as_str()?)?;
-            // The in-app name has the file's own case.
-            let name = passage["file"].as_str().unwrap_or(&document.name);
+            let name = document.name_in(passage);
             let mut fields = document.describe();
             fields.insert("document".into(), json!(name));
             passage_fields(&mut fields, name, passage);
@@ -516,10 +525,14 @@ async fn read(
     if !detail["next_start"].is_null() {
         body.insert("next_offset".into(), detail["next_start"].clone());
     }
-    let passages: Vec<Value> = passages_of(Some(detail))
+    let read = passages_of(Some(detail));
+    if let Some(first) = read.first() {
+        body.insert("document".into(), json!(document.name_in(first)));
+    }
+    let passages: Vec<Value> = read
         .iter()
         .map(|passage| {
-            let name = passage["file"].as_str().unwrap_or(&document.name);
+            let name = document.name_in(passage);
             let mut fields = Map::new();
             passage_fields(&mut fields, name, passage);
             Value::Object(fields)
@@ -572,6 +585,31 @@ fn list(shared: &Shared, args: &ListArgs) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_has_one_name_whichever_tool_names_it() {
+        let document = SharedDocument {
+            id: "d1".into(),
+            source: "c:/papers/harbour.pdf".into(),
+            name: "Harbour.pdf".into(),
+            folder: None,
+            title: None,
+        };
+        // Search spells it as the file does; a read may only have the index's spelling.
+        assert_eq!(
+            document.name_in(&json!({ "file": "Harbour.pdf" })),
+            "Harbour.pdf"
+        );
+        assert_eq!(
+            document.name_in(&json!({ "file": "harbour.pdf" })),
+            "Harbour.pdf"
+        );
+        assert_eq!(
+            document.name_in(&json!({ "file": "HARBOUR.pdf" })),
+            "HARBOUR.pdf"
+        );
+        assert_eq!(document.name_in(&json!({})), "Harbour.pdf");
+    }
 
     fn row(id: &str, space: &str, source: &str) -> DocumentSourceRow {
         DocumentSourceRow {

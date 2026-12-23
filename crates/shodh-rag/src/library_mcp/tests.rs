@@ -359,6 +359,7 @@ async fn another_app_gets_a_passage_with_its_page_and_nothing_unshared() {
     assert!(!read.is_error, "{}", read.text);
     let read = body(&read.text);
     assert_eq!(read["location"], "page 2");
+    assert_eq!(read["document"], "Harbour.pdf");
     assert_eq!(read["passages"][0]["page"], "2");
     assert_eq!(read["passages"][0]["cite_as"], "Harbour.pdf, p. 2");
     let text = read["passages"][0]["text"].as_str().unwrap();

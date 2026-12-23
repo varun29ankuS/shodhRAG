@@ -14,10 +14,10 @@
 //!   its own (its own data folder and arguments): while the internet switch
 //!   is off its traffic goes to a dead proxy and WebRTC may use no direct
 //!   UDP, so nothing it sends leaves the computer, WebRTC included
-//!   ([`browser_args`]);
-//! - on Windows it denies every permission request (camera, microphone,
-//!   location and the rest) and reports a crashed page; macOS's webview
-//!   exposes neither, so there the page guard removes media capture and the
+//!   ([`browser_args`]); on Linux its web engine gets the same dead proxy;
+//! - on Windows and Linux it denies every permission request (camera,
+//!   microphone, location and the rest), and on Windows it also reports a
+//!   crashed page; macOS's webview exposes neither, so there the page guard removes media capture and the
 //!   preview's text says what remains ([`preview::GUARD_SCRIPT`]);
 //! - the WebRTC and media guard runs before every frame's own scripts;
 //! - devtools only in debug builds.
@@ -63,6 +63,10 @@ const BOUNDS_FILE: &str = "preview-window.json";
 /// process would send goes to this closed local port, so it fails at once.
 pub const DEAD_PROXY: &str = "--proxy-server=127.0.0.1:9";
 
+/// [`DEAD_PROXY`]'s address, as Linux's web engine takes it.
+#[cfg(target_os = "linux")]
+const DEAD_PROXY_URL: &str = "http://127.0.0.1:9";
+
 /// The window's size the first time, in logical pixels.
 const FIRST_SIZE: (f64, f64) = (1000.0, 760.0);
 
@@ -99,6 +103,23 @@ pub enum PreviewState {
 pub enum Place {
     Window,
     Embedded,
+}
+
+/// Whether a page can be placed over the main window's own. On Linux wry adds
+/// a child webview to the window's box of widgets, below the main page, and
+/// ignores the position and size it is given.
+pub const EMBEDS: bool = !cfg!(target_os = "linux");
+
+impl Place {
+    /// Where a preview asked for here can show: its own window where pages
+    /// cannot be embedded ([`EMBEDS`]).
+    pub fn available(self) -> Self {
+        if EMBEDS {
+            self
+        } else {
+            Self::Window
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -356,6 +377,23 @@ pub struct Opening<'a> {
     pub place: Place,
 }
 
+/// The locks of Linux's web engine (WebKitGTK), which takes no browser
+/// arguments: every permission request is denied, and while the internet
+/// switch is off all its traffic goes to [`DEAD_PROXY_URL`]. A preview is
+/// private, so the engine's proxy setting is its own and never the main
+/// window's.
+#[cfg(target_os = "linux")]
+macro_rules! lock_linux {
+    ($builder:expr, $opening:expr) => {{
+        let builder = $builder
+            .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny);
+        match Url::parse(DEAD_PROXY_URL) {
+            Ok(closed) if !$opening.network => builder.proxy_url(closed),
+            _ => builder,
+        }
+    }};
+}
+
 /// Every lock a preview webview gets, written once for both builder types
 /// (the preview window's `WebviewWindowBuilder` and the embedded preview's
 /// `WebviewBuilder`, which have the same method names; only the webview type
@@ -377,7 +415,10 @@ macro_rules! locked {
         let on_new_window = (app.clone(), label.clone(), blocked.clone());
         let on_download = (app.clone(), label.clone(), blocked);
         let on_load = (app.clone(), label, loaded);
-        $builder
+        let builder = $builder;
+        #[cfg(target_os = "linux")]
+        let builder = lock_linux!(builder, opening);
+        builder
             // Its own browser process (Windows), arguments and private profile.
             .additional_browser_args(&browser_args(
                 crate::profile::process_browser_args(),

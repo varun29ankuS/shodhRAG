@@ -5,7 +5,7 @@ import { notify } from '../../lib/notify';
 import { agentApi, toAgentError } from '../agent/agentApi';
 import type { BuildTrustStatus, CodeSettings } from '../agent/agentApi';
 import { INPUT, LABEL, OUTLINE_BUTTON, SECTION_TITLE, TEXTAREA } from './ui';
-import { desktopPlatform } from '../../lib/startupText';
+import { THIS_PLATFORM } from '../../lib/startupText';
 import { COMMAND_LIMITS, commandLimitHint, commandSandboxText, parseCommandLimit } from './commandLimits';
 import type { CommandLimitKey } from './commandLimits';
 import { InfoPopover } from '../../components/ui/InfoPopover';
@@ -108,7 +108,7 @@ function BuildTrustPanel({ workspaceId }: { workspaceId: string }) {
 }
 
 /** The command sandbox on this system, in words. */
-const SANDBOX_TEXT = commandSandboxText(desktopPlatform(typeof navigator !== 'undefined' ? navigator.platform : ''));
+const SANDBOX_TEXT = commandSandboxText(THIS_PLATFORM);
 
 type LimitTexts = Record<CommandLimitKey, string>;
 

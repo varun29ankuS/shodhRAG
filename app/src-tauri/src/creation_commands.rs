@@ -387,6 +387,8 @@ pub(crate) async fn show_preview(
     dark: bool,
     place: Place,
 ) -> CreationResult<PreviewInfo> {
+    // Linux cannot place a page over the main window's own.
+    let place = place.available();
     let id = checked_id(id)?.to_string();
     let data_dir = data_dir(app)?;
     if let Some(reason) = network_refusal(network, || crate::app_settings::local_only_at(&data_dir))

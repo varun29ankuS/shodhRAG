@@ -1,6 +1,8 @@
 mod answer_check_commands;
 mod api_key_store;
 mod app_settings;
+#[cfg(target_os = "linux")]
+mod appimage;
 mod audit_commands;
 mod background;
 mod connect_commands;
@@ -170,6 +172,9 @@ fn setup_error(context: &str, error: impl std::fmt::Display) -> Box<dyn std::err
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the first thread: it changes the process's environment.
+    #[cfg(target_os = "linux")]
+    appimage::restore_environment();
     // Shodh's own lines from INFO, the libraries' internals from WARN (`log_filter`);
     // `RUST_LOG` replaces that for a developer's session.
     tracing_subscriber::fmt()
@@ -255,6 +260,7 @@ pub fn run() {
                 Ok(path) => tracing::info!("Shodh {} log: {:?}", app.package_info().version, path),
                 Err(e) => tracing::warn!("The log file could not be opened: {}", e),
             }
+            updater::log_install_kind();
             // The main window is created here rather than from the config, so
             // its WebView storage follows the profile. Logged on both sides so
             // a startup that never shows a window says which side it stopped on.

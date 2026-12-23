@@ -1,0 +1,37 @@
+name: Linux build dependencies
+description: >
+  What a Linux build of the app needs beyond the runner image: the GTK,
+  WebKitGTK, tray, D-Bus and OpenSSL headers from the distribution, and a
+  pinned, checksum-verified protoc from the official release (LanceDB's
+  protobuf definitions are compiled at build time; the distribution's protoc
+  would change with the runner image). The same protoc version as
+  scripts/ci/install-protoc.ps1.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the system libraries
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -o Acquire::Retries=3
+        sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+          build-essential cmake file libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev \
+          librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config xdg-utils
+
+    - name: Install protoc
+      shell: bash
+      env:
+        VERSION: '36.2'
+        SHA256: 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
+      run: |
+        set -euo pipefail
+        root="$RUNNER_TEMP/protoc-$VERSION"
+        zip="$root.zip"
+        curl -fsSL --retry 4 --retry-all-errors --max-time 120 -o "$zip" \
+          "https://github.com/protocolbuffers/protobuf/releases/download/v${VERSION}/protoc-${VERSION}-linux-x86_64.zip"
+        echo "${SHA256}  ${zip}" | sha256sum --check --strict
+        unzip -q "$zip" -d "$root"
+        "$root/bin/protoc" --version | grep -F "$VERSION"
+        echo "$root/bin" >> "$GITHUB_PATH"
+        echo "PROTOC=$root/bin/protoc" >> "$GITHUB_ENV"

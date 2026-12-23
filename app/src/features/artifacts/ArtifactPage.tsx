@@ -21,7 +21,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import { relativeTime } from '../../utils/time';
-import { IS_MAC } from '../../components/ui/Kbd';
+import { THIS_PLATFORM } from '../../lib/startupText';
 import { showInFolder } from '../library/fileActions';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { isLive } from '../agent/reducer';
@@ -339,7 +339,7 @@ export function ArtifactPage({ selection, onBack, onOpenChat, onChange, onDelete
   );
 
   // The internet switch, compact: what it means is its tooltip and its description.
-  const networkText = previewNetworkText(network, IS_MAC);
+  const networkText = previewNetworkText(network, THIS_PLATFORM);
   const networkControl = (
     <label title={networkText} className="h-8 px-2 shrink-0 inline-flex items-center gap-1.5 rounded-lg text-small text-shodh-text-secondary whitespace-nowrap hover:bg-shodh-raised">
       <input

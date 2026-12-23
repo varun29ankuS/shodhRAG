@@ -23,4 +23,7 @@ test('only Windows is told about Windows and Task Manager', () => {
     assert.match(text.label, /when you log in/);
   }
   assert.match(startupText('macos').description, /Login Items/);
+  // Some Linux desktops show no tray: the way back is opening Shodh again.
+  assert.doesNotMatch(startupText('linux').description, /tray/);
+  assert.match(startupText('linux').description, /Open Shodh again/);
 });

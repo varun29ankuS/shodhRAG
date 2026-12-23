@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "category": "Productivity",
+    "homepage": "https://github.com/varun29ankuS/shodhRAG",
+    "shortDescription": "Ask your documents, with sources",
+    "longDescription": "Shodh reads your documents on this computer and answers questions about them with cited passages.",
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "depends": [
+          "libc6 (>= 2.39)",
+          "libstdc++6",
+          "libgcc-s1",
+          "libgomp1",
+          "libssl3",
+          "libdbus-1-3",
+          "libgtk-3-0",
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1",
+          "xdg-utils"
+        ]
+      }
+    }
+  }
+}

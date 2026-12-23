@@ -9,6 +9,8 @@
 //! they take the index lock, and the pause is kept across restarts. Agent
 //! answers and reminders are not paused.
 
+mod tray_host;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -63,8 +65,9 @@ const RESUME_LABEL: &str = "Resume indexing";
 pub struct BackgroundState {
     /// Quit was chosen: let the main window close.
     quitting: AtomicBool,
-    /// The tray icon exists. Without it a hidden window could not be
-    /// brought back, so closing then quits as usual.
+    /// The tray icon exists. Without it, or on a Linux desktop that shows no
+    /// tray icons ([`tray_host::present`]), a hidden window could not be
+    /// brought back from there, so closing then quits as usual.
     tray_ready: AtomicBool,
     /// Whether indexing is paused: the switch the engine's indexing state
     /// shares ([`shodh_rag::indexing::PauseSwitch`]).
@@ -106,6 +109,11 @@ impl BackgroundState {
                 tracing::warn!(error = %e, "could not relabel the tray pause item");
             }
         }
+    }
+
+    /// Whether the user can see the tray icon now.
+    fn tray_available(&self) -> bool {
+        self.tray_ready.load(Ordering::SeqCst) && tray_host::present()
     }
 
     /// Wait while indexing is paused. Call before taking the index lock for
@@ -222,7 +230,7 @@ pub fn started_in_background() -> bool {
 /// Where closing the main window takes it: the tray (with the settings
 /// store and settings, to explain it the first time), or closed.
 fn close_to_tray(app: &AppHandle, state: &BackgroundState) -> Option<(SettingsStore, AppSettings)> {
-    if !state.tray_ready.load(Ordering::SeqCst) {
+    if !state.tray_available() {
         return None;
     }
     let store = match crate::profile::app_data_dir(app) {
@@ -304,6 +312,8 @@ pub struct BackgroundStatus {
     /// Task Manager), not from the settings file.
     pub start_with_windows: bool,
     pub paused: bool,
+    /// Whether this desktop shows the tray icon; without it, closing quits.
+    pub tray_available: bool,
     /// See [`crate::app_settings::BackgroundPrefs::agent_idle_minutes`].
     pub agent_idle_minutes: u32,
 }
@@ -323,6 +333,7 @@ fn status(app: &AppHandle, settings: &AppSettings) -> BackgroundStatus {
         close_to_tray: settings.background.close_to_tray,
         start_with_windows,
         paused: app.state::<BackgroundState>().is_paused(),
+        tray_available: app.state::<BackgroundState>().tray_available(),
         agent_idle_minutes: settings.background.agent_idle_minutes,
     }
 }

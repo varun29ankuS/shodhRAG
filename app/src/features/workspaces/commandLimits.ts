@@ -34,7 +34,7 @@ export function commandSandboxText(platform: CommandPlatform): string {
   if (platform === 'windows') {
     return "Not available on Windows yet: commands run with your account's access, after your approval, with time and memory limits and without your API keys.";
   }
-  return 'Not available: commands do not run on this system.';
+  return "Active: commands have no network, can change only the project folder (its .git folder and hooks included) and the conversation's scratch folder, and cannot read the rest of your home folder or Shodh's data. They can still read files outside your home folder, such as other drives, and change the permissions and dates of your files. Needs Linux 6.2 or newer with Landlock on: without it, commands do not run.";
 }
 
 /** A limit typed by the user, read as a whole number in its range. */

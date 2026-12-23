@@ -124,6 +124,7 @@ test("the Linux launch job starts both packages on the glibc floor's Ubuntu and 
   const launch = code(job('launch-linux').block);
   const build = code(job('build').block);
   assert.match(launch, /^ {8}runner: \[ubuntu-24\.04, ubuntu-26\.04\]$/m);
+  assert.match(launch, /^ {8}package: \[deb, appimage\]$/m);
   assert.match(launch, /^ +launch deb \/usr\/bin\/Shodh Deb$/m);
   assert.match(launch, /^ +launch appimage "\$image" Itself$/m);
   // The lines it waits for are the app's own.

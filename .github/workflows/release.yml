@@ -859,8 +859,9 @@ jobs:
             fi
           done < <(find "$work/squashfs-root" -type f -name '*.so*')
           # The tray's library is loaded while the app runs, so ldd never misses it.
-          dpkg-deb --field "${debs[0]}" Depends | grep -q libayatana-appindicator3-1 || { echo "::error::The .deb does not depend on the tray library"; exit 1; }
-          find "$work/squashfs-root" -name 'lib*appindicator3.so*' | grep -q . || { echo "::error::The AppImage has no tray library"; exit 1; }
+          grep -q libayatana-appindicator3-1 <<<"$(dpkg-deb --field "${debs[0]}" Depends)" || { echo "::error::The .deb does not depend on the tray library"; exit 1; }
+          test -n "$(find "$work/squashfs-root" -name 'lib*appindicator3.so*')" || { echo "::error::The AppImage has no tray library"; exit 1; }
+          test -x "$work/squashfs-root/usr/bin/xdg-open" || { echo "::error::The AppImage has no xdg-open launcher"; exit 1; }
           models=$(find "$work" -name '*.onnx' -o -name '*.gguf' -o -name '*.safetensors')
           [ -z "$models" ] || { echo "::error::The packages contain model files: $models"; exit 1; }
           rm -rf "$work"
@@ -2296,7 +2297,7 @@ jobs:
   # itself. The embedded-preview probe does not run here: on Linux a preview
   # opens in its own window (creations/preview_window.rs).
   launch-linux:
-    name: Launch (${{ matrix.runner }})
+    name: Launch (${{ matrix.package }}, ${{ matrix.runner }})
     needs: [plan, desktop-sign]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success'
@@ -2305,6 +2306,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-26.04]
+        package: [deb, appimage]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     permissions:
@@ -2318,6 +2320,7 @@ jobs:
           path: ${{ runner.temp }}/linux
 
       - name: The .deb installs on clean systems with every library it needs
+        if: matrix.package == 'deb'
         run: |
           set -euo pipefail
           deb="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
@@ -2344,7 +2347,31 @@ jobs:
           sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
             dbus-daemon imagemagick openbox wmctrl x11-utils xvfb
 
-      - name: Start each package with an empty home, photograph it, close it
+      - name: Install the .deb
+        if: matrix.package == 'deb'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 "$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
+
+      # An AppImage takes the graphics driver's libraries from the system
+      # (docs.appimage.org, "excludelist"): every desktop has them, a runner
+      # does not. Nothing else: its web engine has to be its own copy.
+      - name: Install a desktop's graphics libraries for the AppImage
+        if: matrix.package == 'appimage'
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+            libcom-err2 libdrm2 libegl1 libexpat1 libfontconfig1 libfreetype6 libfribidi0 libgbm1 \
+            libgl1 libgmp10 libgpg-error0 libharfbuzz0b libwayland-client0 libx11-6 libx11-xcb1 \
+            libxcb1 zlib1g
+          if grep -q 'libwebkit2gtk-4\.1' <<<"$(ldconfig -p)"; then
+            echo "::error::This runner has WebKitGTK: the AppImage's own copy would go untested"
+            exit 1
+          fi
+
+      - name: Start it with an empty home, photograph it, close it
+        env:
+          PACKAGE: ${{ matrix.package }}
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/launch-evidence"
@@ -2354,6 +2381,26 @@ jobs:
           for _ in $(seq 50); do if xdpyinfo >/dev/null 2>&1; then break; fi; sleep 0.2; done
           xdpyinfo >/dev/null
           openbox >"$evidence/openbox.log" 2>&1 &
+
+          # The AppImage's xdg-open comes first on the app's PATH and starts the
+          # system's (here one that prints its environment) without the
+          # AppImage's own files in it.
+          opens_links_with_the_systems_libraries() {
+            local app path library own system="$RUNNER_TEMP/system-bin"
+            app=$(pgrep -o -x Shodh) || return 1
+            path=$(tr '\0' '\n' <"/proc/$app/environ" | sed -n 's/^PATH=//p')
+            library=$(tr '\0' '\n' <"/proc/$app/environ" | sed -n 's/^LD_LIBRARY_PATH=//p')
+            own=$(env PATH="$path" /bin/sh -c 'command -v xdg-open') || return 1
+            echo "xdg-open: $own"
+            case "$own" in /tmp/.mount_*) ;; *) return 1 ;; esac
+            mkdir -p "$system"
+            printf '%s\n' '#!/bin/sh' env "echo \"opened \$1\"" > "$system/xdg-open"
+            chmod +x "$system/xdg-open"
+            env -i PATH="${own%/*}:$system:/usr/bin:/bin" LD_LIBRARY_PATH="$library" "$own" https://example.com \
+              >"$evidence/appimage-xdg-open.txt" || return 1
+            grep -qx 'opened https://example.com' "$evidence/appimage-xdg-open.txt" || return 1
+            ! grep -F '/.mount_' "$evidence/appimage-xdg-open.txt"
+          }
 
           launch() {
             local kind="$1" program="$2" want="$3"
@@ -2387,6 +2434,7 @@ jobs:
             grep -qF "Updates: $want" "$log" || fail "it does not know it is a $kind ($(grep -F 'Updates: ' "$log" || echo 'no line'))"
             sleep 5
             wmctrl -l | tee "$evidence/$kind-windows.txt"
+            if [ "$kind" = appimage ]; then opens_links_with_the_systems_libraries || fail "its xdg-open is missing or keeps the AppImage's libraries"; fi
             import -window root "$shot"
             # A blank window (a web page that never painted) has a handful of colours.
             local colours
@@ -2406,28 +2454,24 @@ jobs:
             status=0
             wait "$pid" || status=$?
             [ "$status" -eq 0 ] || fail "it exited with $status"
-            tail -n 1 "$log" | grep -qF 'Shodh quit: connectors and agent sessions stopped' || fail "the log does not end with a clean quit"
+            grep -qF 'Shodh quit: connectors and agent sessions stopped' <<<"$(tail -n 1 "$log")" || fail "the log does not end with a clean quit"
             cp "$log" "$evidence/$kind.log"
             echo "- $kind on ${ImageOS:-this runner}: ready, stayed up, quit cleanly when its window closed" >> "$GITHUB_STEP_SUMMARY"
           }
 
-          # The AppImage first, while the web engine the .deb depends on is not
-          # installed: it has to run on its own copy.
-          if ldconfig -p | grep -q 'libwebkit2gtk-4\.1'; then
-            echo "::error::This runner has WebKitGTK: the AppImage's own copy would go untested"
-            exit 1
+          if [ "$PACKAGE" = deb ]; then
+            launch deb /usr/bin/Shodh Deb
+          else
+            image="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.AppImage"
+            chmod +x "$image"
+            launch appimage "$image" Itself
           fi
-          image="$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.AppImage"
-          chmod +x "$image"
-          launch appimage "$image" Itself
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 "$RUNNER_TEMP/linux/Shodh_${VERSION}_amd64.deb"
-          launch deb /usr/bin/Shodh Deb
 
       - name: Upload the screenshots and the app's logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: linux-launch-evidence-${{ matrix.runner }}
+          name: linux-launch-evidence-${{ matrix.package }}-${{ matrix.runner }}
           path: ${{ runner.temp }}/launch-evidence
           retention-days: 14
           if-no-files-found: warn

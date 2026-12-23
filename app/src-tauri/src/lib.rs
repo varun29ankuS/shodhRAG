@@ -1,8 +1,6 @@
 mod answer_check_commands;
 mod api_key_store;
 mod app_settings;
-#[cfg(target_os = "linux")]
-mod appimage;
 mod audit_commands;
 mod background;
 mod connect_commands;
@@ -172,9 +170,6 @@ fn setup_error(context: &str, error: impl std::fmt::Display) -> Box<dyn std::err
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Before the first thread: it changes the process's environment.
-    #[cfg(target_os = "linux")]
-    appimage::restore_environment();
     // Shodh's own lines from INFO, the libraries' internals from WARN (`log_filter`);
     // `RUST_LOG` replaces that for a developer's session.
     tracing_subscriber::fmt()

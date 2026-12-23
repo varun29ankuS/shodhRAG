@@ -6,6 +6,11 @@
     "shortDescription": "Ask your documents, with sources",
     "longDescription": "Shodh reads your documents on this computer and answers questions about them with cited passages.",
     "linux": {
+      "appimage": {
+        "files": {
+          "/usr/bin/xdg-open": "linux/xdg-open"
+        }
+      },
       "deb": {
         "section": "utils",
         "depends": [

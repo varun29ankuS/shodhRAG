@@ -3206,6 +3206,7 @@ fn hardening(hooks: &Path) -> [String; 3] {
 pub(crate) fn git(folder: &Path) -> Result<Command, String> {
     let hooks = empty_hooks_dir()?;
     let mut command = Command::new("git");
+    crate::appimage::for_system_program(&mut command);
     command.arg("-C").arg(folder);
     for setting in hardening(&hooks) {
         command.arg("-c").arg(setting);
@@ -3246,6 +3247,7 @@ fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 /// program). Used only for `git config` reads.
 fn config_git(folder: &Path) -> Command {
     let mut command = Command::new("git");
+    crate::appimage::for_system_program(&mut command);
     command
         .arg("-C")
         .arg(folder)

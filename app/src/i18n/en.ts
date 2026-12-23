@@ -317,7 +317,7 @@ export const en = {
   "settings.toolsSettings.folderSCouldNotBe": " folder(s) could not be read and are skipped.",
   "settings.toolsSettings.fromCursorOrClaudeDesktop": " from Cursor or Claude Desktop, or just its servers",
   "settings.toolsSettings.howToAddAServer": "How to add a server",
-  "settings.toolsSettings.httpsGithubComOrC": "https://github.com/… or C:\\Skills\\my-skill",
+  "settings.toolsSettings.httpsGithubComOrC": "https://… or C:\\my-skill",
   "settings.toolsSettings.in": " in ",
   "settings.toolsSettings.installFromAFolderOr": "Install from a folder or an https git URL",
   "settings.toolsSettings.instructionsTheAssistantLoadsWhen": "Instructions the assistant loads when a task fits.",

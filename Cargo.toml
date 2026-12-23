@@ -6,6 +6,7 @@ members = [
     "crates/shodh-eval",
     "crates/sandbox-probe",
     "crates/shodh-link",
+    "crates/shodh-tally",
     "app/src-tauri",
 ]
 

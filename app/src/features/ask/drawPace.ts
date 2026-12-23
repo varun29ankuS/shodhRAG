@@ -1,8 +1,9 @@
 /**
- * How often a running answer is drawn. Each drawing reads the whole answer again,
- * so it takes longer as the answer grows (about 60 ms at 10,000 characters on a
- * laptop). Drawn on every frame, a long answer leaves no time for clicks and typing.
- * After a slow drawing the answer rests as long as the drawing took.
+ * How often a running answer is drawn. A drawing reads only the blocks still being
+ * written again (`answerPieces`), but one long list or table, or an answer that uses link
+ * definitions, is read whole and takes longer as it grows. Drawn on every frame, that
+ * leaves no time for clicks and typing. After a slow drawing the answer rests as long as
+ * the drawing took.
  */
 
 /** A drawing within two frames of a 60 Hz screen is not felt: no rest. */

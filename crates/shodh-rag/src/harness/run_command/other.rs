@@ -1,6 +1,6 @@
-//! Systems other than Windows and macOS: commands are refused. Shodh's
-//! process limits ([`super::win`], [`super::mac`]) exist for those two only,
-//! and a command never runs without them.
+//! Systems other than Windows, macOS and Linux: commands are refused. Shodh's
+//! process limits ([`super::win`], [`super::mac`], [`super::linux`]) exist for
+//! those only, and a command never runs without them.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,7 @@ use super::{CommandSpec, Killer};
 
 /// Why commands do not run here.
 const UNSUPPORTED: &str =
-    "Commands run only on Windows and macOS, where Shodh can limit and stop them.";
+    "Commands run only on Windows, macOS and Linux, where Shodh can limit and stop them.";
 
 /// No shell: commands are refused on this system.
 pub fn locate_shell() -> Result<PathBuf, String> {

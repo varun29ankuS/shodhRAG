@@ -6,25 +6,28 @@
 //! [`CommandExecutor`]. The production executor, [`ContainedExecutor`], runs
 //! each command in a fresh process that Shodh owns:
 //! - `bash -c <command>`: Git for Windows' bash on Windows ([`locate_shell`];
-//!   refused when it is missing, never another shell), `/bin/bash` on macOS;
+//!   refused when it is missing, never another shell), `/bin/bash` on macOS
+//!   and Linux;
 //! - in the code folder, stdin closed, with an environment built from scratch
 //!   ([`command_env`]): no provider key, token or Shodh secret, and `HOME` and
 //!   the temporary folders in a private per-conversation scratch folder
 //!   ([`scratch_dir`]);
 //! - inside limits ([`CommandLimits`]): a Job Object on Windows, a process
-//!   group with a CPU-time limit and a memory watchdog on macOS (the platform
-//!   modules), a wall-clock limit and an output cap on both;
-//! - on macOS, in macOS's sandbox (Seatbelt, `seatbelt.rs`), rendered from
-//!   the command's policy (`policy.rs`): no network, changes only in the code
-//!   folder and the scratch folder, nothing of the rest of the home, the
-//!   keychains or Shodh's data read. Windows has no sandbox yet, and the
+//!   group with a CPU-time limit and a memory watchdog on macOS and Linux
+//!   (the platform modules), a wall-clock limit and an output cap on all;
+//! - on macOS and Linux, in a sandbox of the system's (macOS: Seatbelt,
+//!   `seatbelt.rs`; Linux: Landlock and seccomp, `landlock.rs` and
+//!   `seccomp.rs`), rendered from the command's policy (`policy.rs`): no
+//!   network, changes only in the code folder and the scratch folder, nothing
+//!   of the rest of the home, the keychains or Shodh's data read. Windows has
+//!   no sandbox yet, and the
 //!   approval prompt and the live panel say so ([`sandbox_text`]);
 //! - and when it ends (by itself, at its time limit, on Stop, or when the call
 //!   is cancelled), every process it started is stopped.
 //!
 //! `spawn_contained` in the platform module is the one place a process is
-//! created. It fails closed like the rest of this module: on macOS a command
-//! whose sandbox cannot be set up is refused, never run without it.
+//! created. It fails closed like the rest of this module: on macOS and Linux a
+//! command whose sandbox cannot be set up is refused, never run without it.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -42,11 +45,22 @@ use super::events::{CommandState, RiskTier};
 use super::protocol::{HostToolDefinition, ToolLoadMode};
 use super::truncate_chars;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "linux")]
+mod landlock;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod policy;
 #[cfg(target_os = "macos")]
 mod seatbelt;
+#[cfg(target_os = "linux")]
+mod seccomp;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as platform;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
@@ -55,9 +69,9 @@ use mac as platform;
 mod win;
 #[cfg(windows)]
 use win as platform;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod other;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 use other as platform;
 
 #[cfg(test)]
@@ -103,7 +117,7 @@ const LIVE_CHUNK_BYTES: usize = 16 * 1024;
 /// How long the output pipes are read after every process was stopped.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
-/// Environment variable that marks every process of one run (macOS finds
+/// Environment variable that marks every process of one run (macOS and Linux find
 /// processes that left the process tree by it).
 pub const RUN_ID_ENV: &str = "SHODH_RUN_COMMAND_ID";
 
@@ -114,7 +128,13 @@ const SANDBOX_FOR_MODEL: &str = "Commands run in macOS's sandbox: they have no n
      only the code folder (its .git folder included) and the scratch folder, and cannot read \
      the rest of the user's home folder, the keychain or Shodh's data; files outside the home \
      folder stay readable.";
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+const SANDBOX_FOR_MODEL: &str = "Commands run in a sandbox: they have no network access (no \
+     downloads, package installs or connections, localhost included) and cannot open a Unix \
+     socket (no Docker, no services), can change only the code folder (its .git folder \
+     included) and the scratch folder, and cannot read the rest of the user's home folder or \
+     Shodh's data; files outside the home folder stay readable. sudo does not work.";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const SANDBOX_FOR_MODEL: &str = "Network access is not guaranteed.";
 
 /// What the model is told the tool does.
@@ -387,7 +407,14 @@ impl CommandLimits {
             memory_words(self.memory_mb()),
             self.max_processes
         );
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        let enforced = format!(
+            "Memory {} for all its processes and {} processes at once (the command is \
+             stopped beyond either), lower CPU priority (no CPU cap on Linux).",
+            memory_words(self.memory_mb()),
+            self.max_processes
+        );
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let enforced = "None: commands do not run on this system.".to_string();
         format!("{enforced} {STOPPED_AT_END}")
     }
@@ -400,6 +427,25 @@ pub const SANDBOX_MAC: &str = "Sandboxed: no network, only this project folder (
      rest of your home folder, your keychain or Shodh's data. It can still read files outside \
      your home folder, such as other drives.";
 
+/// [`SANDBOX_LINUX`], then `$more`.
+macro_rules! sandbox_linux {
+    ($more:literal) => {
+        concat!(
+            "Sandboxed: no network, only this project folder (with its .git folder and hooks) \
+             and this conversation's scratch folder can change. It cannot read the rest of your \
+             home folder or Shodh's data. It can still read files outside your home folder, such \
+             as other drives, and change the permissions and dates of your files.",
+            $more
+        )
+    };
+}
+
+/// What they say on Linux: what `landlock.rs` and `seccomp.rs` enforce.
+pub const SANDBOX_LINUX: &str = sandbox_linux!("");
+
+/// What they say on Linux where [`commands_can_signal`].
+pub const SANDBOX_LINUX_SIGNALS: &str = sandbox_linux!(" It can stop your other programs.");
+
 /// What they say on Windows, which has no sandbox yet.
 pub const SANDBOX_WINDOWS: &str = "Not sandboxed on Windows yet — runs with your account's \
      access, after your approval, with time/memory limits and without your API keys.";
@@ -407,19 +453,36 @@ pub const SANDBOX_WINDOWS: &str = "Not sandboxed on Windows yet — runs with yo
 /// What they say where commands do not run.
 pub const SANDBOX_NONE: &str = "Not sandboxed: commands do not run on this system.";
 
-/// Whether commands run in an operating-system sandbox on this system (macOS today:
-/// [`SANDBOX_MAC`]). Anything that holds back because commands are not contained (the
+/// Whether commands run in an operating-system sandbox on this system (macOS:
+/// [`SANDBOX_MAC`]; Linux: [`SANDBOX_LINUX`], where a kernel that cannot enforce it runs no
+/// command at all). Anything that holds back because commands are not contained (the
 /// GitHub connector's writes from Code mode) keys on this, so it lifts when a system's
 /// sandbox ships.
 pub fn commands_sandboxed() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
+/// Whether a sandboxed command can still signal, and so stop, the user's other
+/// programs on this computer: Linux before 6.12, whose Landlock does not keep
+/// signals in.
+#[cfg(target_os = "linux")]
+pub fn commands_can_signal() -> bool {
+    landlock::abi().is_some_and(|abi| (landlock::OLDEST_ABI..landlock::SIGNALS_ABI).contains(&abi))
+}
+#[cfg(not(target_os = "linux"))]
+pub fn commands_can_signal() -> bool {
+    false
 }
 
 /// What the approval prompt and the live panel say about the sandbox
 /// commands run in on this system.
 pub fn sandbox_text() -> &'static str {
-    if commands_sandboxed() {
+    if cfg!(target_os = "macos") {
         SANDBOX_MAC
+    } else if commands_can_signal() {
+        SANDBOX_LINUX_SIGNALS
+    } else if cfg!(target_os = "linux") {
+        SANDBOX_LINUX
     } else if cfg!(windows) {
         SANDBOX_WINDOWS
     } else {
@@ -427,10 +490,10 @@ pub fn sandbox_text() -> &'static str {
     }
 }
 
-/// Why a failed command may have failed because of macOS's sandbox, in
+/// Why a failed command may have failed because of the system's sandbox, in
 /// plain words, from what it printed: no network, or a file outside the
 /// folders it may use. `None` when nothing in the output points at it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn failure_hint(output: &str) -> Option<&'static str> {
     const NETWORK: &[&str] = &[
         "could not resolve host",
@@ -458,19 +521,35 @@ pub fn failure_hint(output: &str) -> Option<&'static str> {
         );
     }
     if FILES.iter().any(|needle| lowered.contains(needle)) {
-        return Some(
+        return Some(if cfg!(target_os = "linux") {
+            "This may be Shodh's sandbox: commands can change only the project folder and this \
+             conversation's scratch folder, and cannot read the rest of your home folder or \
+             Shodh's data."
+        } else {
             "This may be Shodh's sandbox: commands can change only the project folder and this \
              conversation's scratch folder, and cannot read the rest of your home folder, your \
-             keychain or Shodh's data.",
-        );
+             keychain or Shodh's data."
+        });
     }
     None
 }
 
 /// What every command prompt says about processes left at the end.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
      except programs it has the system start for it (scheduled tasks, services, launch agents, \
      apps).";
+/// On macOS a process that left the command's group and tree is found by its
+/// environment ([`RUN_ID_ENV`]), so one that cleared it is not (`mac.rs`).
+#[cfg(target_os = "macos")]
+pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
+     except programs it has the system start for it (scheduled tasks, services, launch agents, \
+     apps) and any that detach and clear their environment.";
+/// The same on Linux (`linux.rs`), where the sandbox has no way to ask the
+/// system to start a program.
+#[cfg(target_os = "linux")]
+pub const STOPPED_AT_END: &str = "Every process the command starts is stopped when it ends, \
+     except any that detach and clear their environment.";
 
 fn duration_words(time: Duration) -> String {
     let secs = time.as_secs();
@@ -1429,7 +1508,7 @@ pub async fn run_bounded(
     let mut env = command_env(
         &spec.scratch,
         &control.command_id,
-        |name| std::env::var(name).ok(),
+        crate::appimage::system_var,
         home.as_deref(),
     );
     for (name, value) in env.iter_mut() {
@@ -1444,8 +1523,8 @@ pub async fn run_bounded(
                 .map(|(name, value)| (name.to_string(), value.to_string())),
         );
     }
-    // The sandbox's profile reads the file system and runs `sandbox-exec`
-    // once: off the async workers.
+    // Preparing the sandbox reads the file system (and runs `sandbox-exec`
+    // once on macOS): off the async workers.
     let prepared = {
         let (shell, spec, env, boundary) =
             (shell.clone(), spec.clone(), env.clone(), boundary.clone());
@@ -1597,15 +1676,14 @@ pub async fn run_bounded(
             notes.insert(0, reason);
             (CommandState::Refused, None)
         }
-        (state, _) => {
-            if state == CommandState::Done && exit_code != Some(0) {
-                if let Some(hint) = failure_hint(&output) {
-                    notes.push(hint.to_string());
-                }
-            }
-            (state, exit_code)
-        }
+        (state, _) => (state, exit_code),
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if state == CommandState::Done && exit_code != Some(0) {
+        if let Some(hint) = failure_hint(&output) {
+            notes.push(hint.to_string());
+        }
+    }
     CommandOutcome {
         state,
         exit_code,

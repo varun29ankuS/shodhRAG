@@ -30,6 +30,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::agent_session_commands::{inside_code_folder, workspace_code_folder};
 use crate::code_review_commands::{conversation_base, unreadable_reason};
 use crate::creations::{creations_root, valid_id, CreationStore};
+use crate::profile::documents_dir;
 use crate::workspace_commands::WorkspaceState;
 
 /// Checks kept for the pane (the newest).
@@ -352,12 +353,6 @@ fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     crate::profile::app_data_dir(app).map_err(|e| format!("App data directory unavailable: {e}"))
 }
 
-fn documents(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path()
-        .document_dir()
-        .map_err(|e| format!("The Documents folder is unavailable ({e})"))
-}
-
 /// Keep `check` and tell the badges.
 pub fn keep_and_announce(app: &AppHandle, check: &StoredDesignCheck) {
     app.state::<DesignCheckState>().keep(check.clone());
@@ -395,7 +390,7 @@ async fn subject_of(
 ) -> Result<(Subject, Option<String>), String> {
     let path = path.unwrap_or_else(|| ".".to_string());
     if let Some(id) = creation_id.map(|id| id.trim().to_string()) {
-        let (data, docs) = (data_dir(app)?, documents(app)?);
+        let (data, docs) = (data_dir(app)?, documents_dir(app)?);
         let (subject, conversation) =
             tokio::task::spawn_blocking(move || creation_subject(&data, &docs, &id, &path))
                 .await
@@ -517,7 +512,7 @@ pub async fn design_check_fix_applies(
     };
     let root = match (&check.creation_id, &check.workspace_id) {
         (Some(id), _) => {
-            let (data, docs, id) = (data_dir(&app)?, documents(&app)?, id.clone());
+            let (data, docs, id) = (data_dir(&app)?, documents_dir(&app)?, id.clone());
             tokio::task::spawn_blocking(move || creation_subject(&data, &docs, &id, "."))
                 .await
                 .map_err(|e| format!("Reading the creation did not finish: {e}"))??

@@ -91,7 +91,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - OCR runs in a child process at below-normal priority on half the cores, so the computer stays responsive. Progress reads "Reading scanned pages: 12 of 240".
 - OCR results are cached per file, so an unchanged scan is not read twice.
 - When OCR cannot read some pages, it keeps the rest and names the pages it missed. When it reads nothing, it says why.
-- On Windows, Windows OCR is the fallback while the PP-OCRv6 model is missing. macOS uses PP-OCRv6 only.
+- On Windows, Windows OCR is the fallback while the PP-OCRv6 model is missing. macOS and Linux use PP-OCRv6 only.
 
 ## Search and retrieval
 
@@ -131,7 +131,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - **Activity** shows usage and the audit log of questions, tool calls, approvals, retrievals, answers and setting changes. The log can be filtered and exported (JSONL, CSV), and it has a retention setting. Retention deletes only events older than the window, even after the system clock jumps.
   - Each event is hash-chained to the one before it.
   - **Verify integrity** reports the first event that was edited, deleted or reordered.
-- **Desktop notifications** on Windows and macOS for reminders, approvals that wait for you, finished work (answers, indexing, extracted results) and problems (failed indexing or sync, a failed background model call, a data file that had to be recovered).
+- **Desktop notifications** for reminders, approvals that wait for you, finished work (answers, indexing, extracted results) and problems (failed indexing or sync, a failed background model call, a data file that had to be recovered).
   - They appear only while the Shodh window is not in front. They name titles and counts, never document or answer text.
   - **Settings → Notifications** has a switch per category, **Send a test notification**, and **Open system notification settings**.
   - Routine folder syncs stay quiet, including the one-time update of an existing library after an upgrade; indexing you start, and new failures, are announced.
@@ -148,7 +148,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
   - File tools are confined to that folder: Shodh checks the path the tool will actually open and refuses ambiguous ones. Files that can run programs (`.git`, editor tasks, hooks, CI workflows, `package.json` and similar) are never changed without asking, and `.git` cannot be edited. Shell commands cannot be confined by path, so each one needs approval unless you allow it exactly.
   - Each workspace has a mode: **Ask** (asks before every change), **Accept edits**, **Plan** or **Auto**.
   - In a git repository, changes go on a branch of their own and can be discarded.
-  - On macOS, commands run in macOS's sandbox. On Windows they run with your account's access, after your approval (see [Known limitations](#known-limitations)).
+  - On macOS and Linux, commands run in a sandbox. On Windows they run with your account's access, after your approval (see [Known limitations](#known-limitations)).
 
 ## Recall: your coding sessions
 
@@ -179,8 +179,8 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 - **Web access:** the assistant's web access can be turned off on its own.
 - **API keys** are kept in the OS credential store. A removed key is never sent again: answers running on it stop and say so.
 - **Crash-safe data:** conversations, settings, the calendar and app state are written through a temporary file, keeping the previous version as a backup. A damaged file falls back to its backup and is set aside, never overwritten.
-- **Background:** Shodh can keep running in the tray and start when you log in (**Settings → General**). On macOS, clicking the Dock icon brings the window back.
-- **Updates:** Shodh checks for updates a few minutes after start and then once a day. An update is downloaded and installed only when you choose to. Updates are signed, and one whose signature does not verify is refused. You can turn the check off in **Settings → Privacy**, and it never runs in Local-only mode.
+- **Background:** Shodh can keep running in the tray and start when you log in (**Settings → General**). On macOS, clicking the Dock icon brings the window back. On a Linux desktop that shows no tray icons, closing the window quits Shodh.
+- **Updates:** Shodh checks for updates a few minutes after start and then once a day. An update is downloaded and installed only when you choose to (a Linux `.deb` links to the download page instead). Updates are signed, and one whose signature does not verify is refused. You can turn the check off in **Settings → Privacy**, and it never runs in Local-only mode.
 
 ## Data and privacy: what leaves your computer
 
@@ -206,14 +206,30 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 - **Unsigned installers:** the Windows installer and the macOS app are not signed with a publisher certificate, so the system warns before the first launch (the [README](../README.md#download) has the steps).
 - **No Intel Mac build:** macOS builds are for Apple silicon only.
-- **Unencrypted storage:** released builds do not encrypt the local index (LanceDB, Tantivy) or the app database (`shodh.db`). The app database can use SQLCipher only as a build option that released builds do not use. Use OS full-disk encryption (BitLocker or FileVault).
+- **Unencrypted storage:** released builds do not encrypt the local index (LanceDB, Tantivy) or the app database (`shodh.db`). The app database can use SQLCipher only as a build option that released builds do not use. Use OS full-disk encryption (BitLocker, FileVault or LUKS).
 - **Audit chain without a key:** the hash chain shows edited, deleted or reordered events. Someone who can write to `shodh.db` could still rebuild the whole chain.
 - **Agent runtime egress:** the pinned runtime's catalog fetch cannot be turned off (see [ADR 0001](adr/0001-agent-harness-omp.md)).
-- **Code mode commands on Windows run as you:** on Windows, approved shell commands run with your user account's permissions, without a sandbox (with time and memory limits, and without Shodh's API keys in their environment). On macOS they run in macOS's sandbox: no network, changes only in the project folder (its `.git` folder included) and the conversation's scratch folder, and nothing of the rest of your home folder, your keychain or Shodh's data is read. Files outside your home folder, such as other drives, stay readable there.
-- **Provider keys in Code mode:** Shodh does not pass API keys or tokens to commands. On Windows a command runs as you, so it could still reach a key through your account (for example the credential store); on macOS the sandbox closes the keychain and Shodh's data.
+- **Code mode commands on Windows run as you:** on Windows, approved shell commands run with your user account's permissions, without a sandbox (with time and memory limits, and without Shodh's API keys in their environment). On macOS they run in macOS's sandbox: no network, changes only in the project folder (its `.git` folder included) and the conversation's scratch folder, and nothing of the rest of your home folder, your keychain or Shodh's data is read. Files outside your home folder, such as other drives, stay readable there. Linux: [below](#linux).
+- **Provider keys in Code mode:** Shodh does not pass API keys or tokens to commands. On Windows a command runs as you, so it could still reach a key through your account (for example the credential store); on macOS and Linux the sandbox closes the keychain or keyring and Shodh's data.
 - **Chunking:** Word, PowerPoint, HTML and plain text are chunked with sliding windows, not by their structure.
 - **Answer quality:** no answer-quality baseline is published; only retrieval is measured in CI (below).
 - **No local bot servers or Google Drive sync:** the old WhatsApp, Telegram and Discord bot backends and the Google Drive connector have been removed; they ran unauthenticated local HTTP servers. Today's Slack and Telegram connectors open no port: each connects out from this computer.
+
+### Linux
+
+- **Systems:** x64 with glibc 2.39 or later: Ubuntu 24.04, Debian 13 and newer. Ubuntu 22.04 and Debian 12 are too old. CI starts both packages on Ubuntu 24.04 and 26.04, and installs the `.deb` on clean Ubuntu 24.04 and Debian 13. Other distributions, such as Fedora 40 or newer, should run the AppImage but are not tested.
+- **Code mode commands** run in a sandbox the kernel enforces (Landlock and seccomp), and need Linux 6.2 or later with Landlock on. Without it, commands are refused, never run outside it.
+  - No network, no connection to a local service (Docker, an SSH agent) and no `sudo`. Commands change only the project folder and the conversation's scratch folder, and read nothing of the rest of your home folder or Shodh's data.
+  - Files outside your home folder stay readable. A command can also change the permissions and dates of your files, and before Linux 6.12 it can stop your other programs.
+  - A project folder that contains credentials (such as `~/.config`) is refused.
+  - Python's `multiprocessing` locks do not work, because `/dev/shm` is closed. System V shared memory, semaphores and message queues and POSIX message queues are refused too (`fakeroot` and a local PostgreSQL server need them).
+  - The memory limit counts what a command's processes have mapped. Memory a command writes to a `memfd` without mapping it is not counted.
+  - What a command starts is stopped when it ends, except a process that detaches and clears its environment. It stays in the sandbox and under the CPU-time limit.
+- **API keys, connector sign-ins and phone pairing** are saved in the desktop's keyring (GNOME Keyring or KWallet), and cannot be saved without one. For a model, set the provider's environment variable, such as `OPENROUTER_API_KEY`, before starting Shodh.
+- **Artifacts previews** open in their own window, not beside the conversation.
+- **Not on Linux:** search on the graphics card, the table-structure model, saving a PDF directly (the print dialog does it), and keeping the computer available for the phone.
+- **Tray:** GNOME shows tray icons only with an extension (Ubuntu includes it).
+- **A blank window** with some NVIDIA drivers is a WebKitGTK problem. Start Shodh with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 
 ## Retrieval quality
 
@@ -275,7 +291,7 @@ Run one instance per folder. WebView storage is separated on Windows, Linux and 
 - Platform build tools:
   - **Windows:** [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) and `protoc` (`choco install protoc`).
   - **macOS:** `xcode-select --install`
-  - **Linux** (not built in CI): `sudo apt install build-essential libssl-dev libwebkit2gtk-4.1-dev protobuf-compiler`
+  - **Linux** (Ubuntu 24.04 or later): `sudo apt install build-essential cmake file libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config protobuf-compiler xdg-utils`
 - **Search models** (about 650 MB with the OCR model): on first run the app shows **Set up search** in Ask and Library and downloads the pinned, SHA-256-verified files itself.
   - Debug builds install them into `models/` at the root of the checkout; release builds use `<app data>/models`.
   - Setting `MODEL_PATH` overrides the location (and the install target).

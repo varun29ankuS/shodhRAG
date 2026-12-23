@@ -10320,6 +10320,7 @@ dependencies = [
  "hex",
  "image",
  "keyring",
+ "libc",
  "notify",
  "objc2",
  "objc2-app-kit",
@@ -10363,6 +10364,7 @@ dependencies = [
  "webview2-com",
  "windows 0.58.0",
  "windows-core 0.62.2",
+ "zbus 5.14.0",
  "zip",
 ]
 

@@ -13,6 +13,7 @@ const offered = (id: string, more: Partial<OfferedModel> = {}): OfferedModel => 
 });
 const status = (more: Partial<BuiltInStatus> = {}): BuiltInStatus => ({
   supported: true,
+  engineInstalled: true,
   recommended: 'small',
   models: [offered('small'), offered('large', { fits: false })],
   own: [],
@@ -57,6 +58,20 @@ test('every step of getting a model ready is a state of its own', () => {
     { kind: 'failed', reason: 'Out of memory' },
   ]);
   assert.deepEqual(states.map(v => v.busy), [true, true, true, true, false, false, false]);
+});
+
+test('the agent runtime comes with the model, as a step of its own', () => {
+  const view = cardView(status(), request({ using: 'small', runtime: { bytes: 1, total: 4 } }));
+  assert.deepEqual(view.main?.state, { kind: 'runtime', bytes: 1, total: 4 });
+  assert.equal(view.busy, true);
+});
+
+test('without its engine the chosen model is not ready: it asks to download it', () => {
+  const models = [offered('small', { onDisk: yes }), offered('large')];
+  assert.deepEqual(cardView(status({ models, chosen: 'small', engineInstalled: false })).main?.state, { kind: 'engineMissing' });
+  const own = [{ id: 'own-1', name: 'Mine', path: 'D:/mine.gguf', found: true }];
+  assert.deepEqual(cardView(status({ own, chosen: 'own-1', engineInstalled: false })).main?.state, { kind: 'engineMissing' });
+  assert.deepEqual(cardView(status({ models, engineInstalled: false })).main?.state, { kind: 'downloaded' });
 });
 
 test('a stopped download goes on from where it was', () => {

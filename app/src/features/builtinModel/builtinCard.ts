@@ -38,6 +38,8 @@ export type RunState =
 
 export interface BuiltInStatus {
   supported: boolean;
+  /** The model engine is in place: without it (a new version, a file taken away) no model starts. */
+  engineInstalled: boolean;
   recommended: string | null;
   models: OfferedModel[];
   own: OwnModel[];
@@ -51,13 +53,15 @@ export interface BuiltInStatus {
 export interface BuiltInRequest {
   /** The model being set up now. */
   using: string | null;
+  /** The agent runtime's download, which comes first when it is missing. */
+  runtime: { bytes: number; total: number } | null;
   /** Its download is being stopped. */
   stopping: boolean;
   /** Why the last request failed, and the model it was for (none: a picked file). */
   failure: { model: string | null; reason: string } | null;
 }
 
-export const NO_REQUEST: BuiltInRequest = { using: null, stopping: false, failure: null };
+export const NO_REQUEST: BuiltInRequest = { using: null, runtime: null, stopping: false, failure: null };
 
 /** One model's state, as its row or the card shows it. */
 export type ModelState =
@@ -65,9 +69,13 @@ export type ModelState =
   /** An interrupted download: it goes on from here. */
   | { kind: 'partial'; bytes: number }
   | { kind: 'downloaded' }
+  /** The model that answers, without the engine it runs in. */
+  | { kind: 'engineMissing' }
   /** An own file that is no longer where it was. */
   | { kind: 'missing' }
   | { kind: 'downloading'; progress: DownloadProgress | null; stopping: boolean }
+  /** The agent runtime, which gives the model its tools, is downloading. */
+  | { kind: 'runtime'; bytes: number; total: number }
   | { kind: 'starting' }
   /** It answers; `processor` is null while it is unloaded (it starts with the next question). */
   | { kind: 'ready'; processor: 'graphics' | 'cpu' | null }
@@ -98,12 +106,14 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
   if (download && (download.model ?? request.using) === id) {
     return { kind: 'downloading', progress: download.progress, stopping: request.stopping };
   }
+  if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime };
   if ((run.kind === 'starting' && run.model === id) || request.using === id) return { kind: 'starting' };
   if (request.failure?.model === id) return { kind: 'failed', reason: request.failure.reason };
   if (run.kind === 'failed' && run.model === id) return { kind: 'failed', reason: run.reason };
   if (!found) return { kind: 'missing' };
   if (disk.kind === 'part') return { kind: 'partial', bytes: disk.bytes };
   if (disk.kind === 'no') return { kind: 'absent' };
+  if (status.chosen === id && !status.engineInstalled) return { kind: 'engineMissing' };
   if (status.chosen === id) return { kind: 'ready', processor: run.kind === 'ready' && run.model === id ? run.processor : null };
   return { kind: 'downloaded' };
 }
@@ -133,7 +143,7 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
   ];
   const inState = (...kinds: ModelState['kind'][]) => entries.find(e => kinds.includes(e.state.kind));
   const main =
-    inState('downloading') ??
+    inState('downloading', 'runtime') ??
     inState('starting') ??
     inState('failed') ??
     entries.find(e => e.id === status.chosen) ??
@@ -154,7 +164,7 @@ export function gigabytes(bytes: number, format: (n: number) => string): string 
 }
 
 /** How far a download is, 0 to 100. */
-export function percent(progress: DownloadProgress | null): number {
+export function percent(progress: { bytes: number; total: number } | null): number {
   if (!progress || progress.total <= 0) return 0;
   return Math.min(100, Math.max(0, Math.floor((progress.bytes / progress.total) * 100)));
 }

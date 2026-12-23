@@ -6,6 +6,8 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { RUNTIME_PROGRESS_EVENT, agentApi } from '../agent/agentApi';
+import type { RuntimeProgress } from '../agent/agentApi';
 import { announceModelChange } from '../modelPicker/modelApi';
 import type { BuiltInRequest, BuiltInStatus, DownloadProgress } from './builtinCard';
 import { NO_REQUEST } from './builtinCard';
@@ -36,7 +38,11 @@ const subscribe = (tell: () => void) => {
   return () => void listeners.delete(tell);
 };
 
-const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** The reason in an error: a string, an `Error`, or the agent commands' `{ code, message }`. */
+function text(error: unknown): string {
+  const message = typeof error === 'object' && error !== null ? (error as { message?: unknown }).message : null;
+  return typeof message === 'string' ? message : String(error);
+}
 
 async function reload(): Promise<void> {
   // Only the last read counts: an earlier one may answer after it.
@@ -49,11 +55,17 @@ async function reload(): Promise<void> {
   }
 }
 
-/** Download what is missing, start the model and make it answer. */
-async function use(id: string): Promise<void> {
+/**
+ * Download what is missing, start the model and make it answer. The agent runtime comes
+ * first: without it no model can answer with tools. `onRuntime` hears that it is there.
+ */
+async function use(id: string, onRuntime: () => void): Promise<void> {
   if (state.request.using !== null) return;
-  set({ request: { using: id, stopping: false, failure: null } });
+  set({ request: { ...NO_REQUEST, using: id } });
   try {
+    await agentApi.installRuntime();
+    onRuntime();
+    set({ request: { ...state.request, runtime: null } });
     await invoke<BuiltInStatus>('builtin_model_use', { id });
     await reload();
     set({ request: NO_REQUEST });
@@ -62,7 +74,7 @@ async function use(id: string): Promise<void> {
     // A download the person stopped did not fail.
     const failure = state.request.stopping ? null : { model: id, reason: text(error) };
     await reload();
-    set({ request: { using: null, stopping: false, failure } });
+    set({ request: { ...NO_REQUEST, failure } });
   }
 }
 
@@ -92,7 +104,7 @@ async function remove(id: string): Promise<void> {
 }
 
 /** Add a GGUF file and make it answer. */
-async function addFile(path: string): Promise<void> {
+async function addFile(path: string, onRuntime: () => void): Promise<void> {
   let id: string;
   try {
     id = await invoke<string>('builtin_model_add_file', { path });
@@ -101,7 +113,7 @@ async function addFile(path: string): Promise<void> {
     return;
   }
   await reload();
-  await use(id);
+  await use(id, onRuntime);
 }
 
 export const builtInModels = { reload, use, stopDownload, remove, addFile };
@@ -125,6 +137,12 @@ export function useBuiltInModels(): BuiltInState {
       listen<DownloadProgress>(PROGRESS_EVENT, event => {
         const { status } = state;
         if (status?.download) set({ status: { ...status, download: { ...status.download, progress: event.payload } } });
+      }).then(keep),
+      listen<RuntimeProgress>(RUNTIME_PROGRESS_EVENT, event => {
+        const { downloaded, total } = event.payload;
+        if (state.request.using !== null && !state.status?.download) {
+          set({ request: { ...state.request, runtime: { bytes: downloaded, total: total ?? 0 } } });
+        }
       }).then(keep),
     ]).catch(error => console.error('Built-in model listener failed:', error));
     void reload();

@@ -116,6 +116,8 @@ pub struct DownloadView {
 pub struct BuiltInStatus {
     /// There is an engine for this kind of computer.
     pub supported: bool,
+    /// That engine is in place, in the version this Shodh uses.
+    pub engine_installed: bool,
     /// The model to suggest; `None` when the computer has too little memory.
     pub recommended: Option<&'static str>,
     pub models: Vec<OfferedModel>,
@@ -155,6 +157,7 @@ fn read_status(
     let computer = computer::detect();
     BuiltInStatus {
         supported: catalog::server_archive().is_some(),
+        engine_installed: models.engine_installed(),
         recommended: computer
             .as_ref()
             .and_then(catalog::recommended)
@@ -381,6 +384,7 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
     }
     Some(BuiltInStatus {
         supported: true,
+        engine_installed: true,
         recommended: Some(model.id),
         models: catalog::MODELS
             .iter()
@@ -429,6 +433,7 @@ mod tests {
         assert_eq!(status["run"], json!({ "kind": "stopped" }));
         assert_eq!(status["download"], serde_json::Value::Null);
         assert_eq!(status["own"], json!([]));
+        assert_eq!(status["engineInstalled"], json!(false));
         let first = &status["models"][0];
         assert_eq!(first["onDisk"], json!({ "kind": "no" }));
         for field in [

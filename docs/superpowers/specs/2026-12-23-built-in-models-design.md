@@ -36,7 +36,9 @@ Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 G
 ## Parts later work reuses
 
 - `process.rs`: a server program as a child process: started without Shodh's settings and secrets, a key per launch, ended with Shodh. It knows nothing of llama.cpp. `server.rs` is the `llama-server` adapter: arguments, log, port, readiness, idle unloading.
-- `catalog::ModelFile` (repository, revision, file, SHA-256, size) is what the store downloads and keeps, in `models/<owner>--<repo>/<sha256>/`. The suggested list is one source of `ModelEntry` values; `LocalModels::download` takes any.
+- `catalog::ModelFile` (repository, revision, file, SHA-256, size) is what the store downloads and keeps, in `models/<owner>--<repo>/<first 16 characters of the SHA-256>/`. The revision is where it is fetched from, not part of the folder: a newer revision with the same file is not fetched again. The suggested list is one source of `ModelEntry` values; `LocalModels::download` takes any.
+- Still llama.cpp's own: `install.rs` (which files are unpacked, `runtime/llama-<build>`), and in `server.rs` finding the port in the log and unloading when idle, which `llama-server` does itself. A second engine brings its own.
+- Model ids are looked up in the suggested list and the person's own files (`LocalModels::model`, `usable`, `installed_name`, `remove`). A model hub adds its saved list there.
 - `catalog::fits(size, context, computer)` answers for any model.
 
 ## Security
@@ -51,7 +53,7 @@ Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 G
 
 ## States
 
-`builtin_model_status` is the whole state; the card (`features/builtinModel`) draws one of: not downloaded, partly downloaded, downloading, starting, ready, failed (reason and **Try again**), file missing. Nothing runs at app start.
+The click installs the agent runtime too when it is missing: without it no model can use tools. `builtin_model_status` is the whole state; the card (`features/builtinModel`) draws one of: not downloaded, partly downloaded, downloading, getting the agent runtime, starting, ready, engine missing, failed (reason and **Try again**), file missing. Nothing runs at app start.
 
 ## Proof
 

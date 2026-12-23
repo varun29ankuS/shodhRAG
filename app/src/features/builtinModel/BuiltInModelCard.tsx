@@ -7,6 +7,7 @@ import { notify } from '../../lib/notify';
 import { tr } from '../../i18n/tr';
 import { formatNumber } from '../../i18n/format';
 import { BUTTON, FOCUS_RING, PRIMARY_BUTTON } from '../modelPicker/controls';
+import { useRuntimeSetup } from '../setup/RuntimeSetupContext';
 import { builtInModels, useBuiltInModels } from './builtinApi';
 import type { BuiltInStatus, ModelEntry, ModelState } from './builtinCard';
 import { cardView, gigabytes, percent } from './builtinCard';
@@ -20,6 +21,7 @@ const size = (bytes: number) => gigabytes(bytes, formatNumber);
 function actionLabel(state: ModelState): string | null {
   switch (state.kind) {
     case 'absent':
+    case 'engineMissing':
       return tr('settings.builtInModel.download');
     case 'partial':
       return tr('settings.builtInModel.resume');
@@ -34,11 +36,11 @@ function actionLabel(state: ModelState): string | null {
 
 /** Whether the model can be deleted (an own file: taken off the list) in this state. */
 function removable(entry: ModelEntry): boolean {
-  if (entry.state.kind === 'downloading' || entry.state.kind === 'starting') return false;
+  if (entry.state.kind === 'downloading' || entry.state.kind === 'runtime' || entry.state.kind === 'starting') return false;
   return entry.own !== null || entry.offered?.onDisk.kind !== 'no';
 }
 
-async function pickOwnFile() {
+async function pickOwnFile(onRuntime: () => void) {
   let path: unknown;
   try {
     path = await pickFile({ multiple: false, title: tr('settings.builtInModel.chooseFile'), filters: [{ name: 'GGUF', extensions: ['gguf'] }] });
@@ -46,7 +48,7 @@ async function pickOwnFile() {
     notify.error(tr('settings.builtInModel.pickerFailed'), { description: String(error) });
     return;
   }
-  if (typeof path === 'string' && path) await builtInModels.addFile(path);
+  if (typeof path === 'string' && path) await builtInModels.addFile(path, onRuntime);
 }
 
 async function removeModel(entry: ModelEntry) {
@@ -103,9 +105,23 @@ function Facts({ entry }: { entry: ModelEntry }) {
   );
 }
 
+/** A step's name, how far it is in words, and its bar. */
+function Bar({ label, step, detail, done }: { label: string; step: string; detail: string | null; done: number }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-3 text-small text-shodh-text-secondary">
+        <span role="status">{step}</span>
+        {detail && <span className="tabular-nums">{detail}</span>}
+      </div>
+      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={done} className="h-2 rounded-full bg-shodh-raised-2 overflow-hidden">
+        <div className="h-full rounded-full bg-shodh-accent transition-[width] duration-micro" style={{ width: `${done}%` }} />
+      </div>
+    </div>
+  );
+}
+
 function DownloadBar({ entry, state }: { entry: ModelEntry; state: Extract<ModelState, { kind: 'downloading' }> }) {
   const { progress, stopping } = state;
-  const done = percent(progress);
   const step = stopping
     ? tr('settings.builtInModel.stopping')
     : progress?.step === 'unpacking'
@@ -114,26 +130,12 @@ function DownloadBar({ entry, state }: { entry: ModelEntry; state: Extract<Model
         ? tr('settings.builtInModel.downloading')
         : tr('settings.builtInModel.checking');
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-3 text-small text-shodh-text-secondary">
-        <span role="status">{step}</span>
-        {progress && progress.total > 0 && (
-          <span className="tabular-nums">
-            {tr('settings.builtInModel.sizeOf', { done: size(progress.bytes), total: size(progress.total) })}
-          </span>
-        )}
-      </div>
-      <div
-        role="progressbar"
-        aria-label={tr('settings.builtInModel.downloadOf', { name: entry.name })}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={done}
-        className="h-2 rounded-full bg-shodh-raised-2 overflow-hidden"
-      >
-        <div className="h-full rounded-full bg-shodh-accent transition-[width] duration-micro" style={{ width: `${done}%` }} />
-      </div>
-    </div>
+    <Bar
+      label={tr('settings.builtInModel.downloadOf', { name: entry.name })}
+      step={step}
+      detail={progress && progress.total > 0 ? tr('settings.builtInModel.sizeOf', { done: size(progress.bytes), total: size(progress.total) }) : null}
+      done={percent(progress)}
+    />
   );
 }
 
@@ -143,6 +145,17 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
   switch (state.kind) {
     case 'downloading':
       return <DownloadBar entry={entry} state={state} />;
+    case 'runtime':
+      return (
+        <Bar
+          label={tr('settings.builtInModel.runtime')}
+          step={tr('settings.builtInModel.runtime')}
+          detail={state.total > 0 ? tr('settings.builtInModel.percent', { done: percent(state) }) : null}
+          done={percent(state)}
+        />
+      );
+    case 'engineMissing':
+      return <Failure reason={tr('settings.builtInModel.engineMissing')} />;
     case 'partial':
       return (
         <p role="status" className="m-0 text-small text-shodh-text-secondary">
@@ -187,7 +200,7 @@ function Failure({ reason }: { reason: string }) {
   );
 }
 
-function MainModel({ entry, busy, graphicsFailure }: { entry: ModelEntry; busy: boolean; graphicsFailure: string | null }) {
+function MainModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry; busy: boolean; graphicsFailure: string | null; onUse: (id: string) => void }) {
   const action = actionLabel(entry.state);
   const { state } = entry;
   return (
@@ -207,7 +220,7 @@ function MainModel({ entry, busy, graphicsFailure }: { entry: ModelEntry; busy: 
           </span>
         </div>
         {action && (
-          <button type="button" className={PRIMARY_BUTTON} disabled={busy} onClick={() => void builtInModels.use(entry.id)}>
+          <button type="button" className={PRIMARY_BUTTON} disabled={busy} onClick={() => onUse(entry.id)}>
             {action}
           </button>
         )}
@@ -223,7 +236,7 @@ function MainModel({ entry, busy, graphicsFailure }: { entry: ModelEntry; busy: 
   );
 }
 
-function OtherModel({ entry, busy }: { entry: ModelEntry; busy: boolean }) {
+function OtherModel({ entry, busy, onUse }: { entry: ModelEntry; busy: boolean; onUse: (id: string) => void }) {
   const action = actionLabel(entry.state);
   const tooBig = entry.offered !== null && !entry.offered.fits;
   return (
@@ -239,7 +252,7 @@ function OtherModel({ entry, busy }: { entry: ModelEntry; busy: boolean }) {
         <span className="text-caption text-shodh-text-muted">{tr('settings.builtInModel.tooBig')}</span>
       ) : (
         action && (
-          <button type="button" className={BUTTON} disabled={busy} aria-label={`${action}: ${entry.name}`} onClick={() => void builtInModels.use(entry.id)}>
+          <button type="button" className={BUTTON} disabled={busy} aria-label={`${action}: ${entry.name}`} onClick={() => onUse(entry.id)}>
             {action}
           </button>
         )
@@ -252,11 +265,15 @@ function OtherModel({ entry, busy }: { entry: ModelEntry; busy: boolean }) {
 function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<typeof cardView> }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
+  // The card installs the agent runtime with the model: the rest of the app hears of it.
+  const { setInstalled } = useRuntimeSetup();
+  const onRuntime = () => setInstalled(true);
+  const onUse = (id: string) => void builtInModels.use(id, onRuntime);
   const { main, others, busy, failure } = view;
   return (
     <>
       {main ? (
-        <MainModel entry={main} busy={busy} graphicsFailure={status.graphicsFailure} />
+        <MainModel entry={main} busy={busy} graphicsFailure={status.graphicsFailure} onUse={onUse} />
       ) : (
         <p role="status" className="m-0 text-small text-shodh-text-secondary">
           {tr('settings.builtInModel.needsMemory', { gb: Math.min(...status.models.map(m => m.memoryGb)) })}
@@ -279,10 +296,10 @@ function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<type
         <div id={listId} hidden={!open}>
           <ul className="m-0 p-0 list-none divide-y divide-shodh-border-subtle">
             {others.map(entry => (
-              <OtherModel key={entry.id} entry={entry} busy={busy} />
+              <OtherModel key={entry.id} entry={entry} busy={busy} onUse={onUse} />
             ))}
           </ul>
-          <button type="button" className={cn(BUTTON, 'mt-2')} disabled={busy} title={tr('settings.builtInModel.chooseFileHint')} onClick={() => void pickOwnFile()}>
+          <button type="button" className={cn(BUTTON, 'mt-2')} disabled={busy} title={tr('settings.builtInModel.chooseFileHint')} onClick={() => void pickOwnFile(onRuntime)}>
             {tr('settings.builtInModel.chooseFile')}
           </button>
         </div>

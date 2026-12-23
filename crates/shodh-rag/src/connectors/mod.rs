@@ -4,4 +4,5 @@
 pub mod delivery;
 pub mod github;
 pub mod slack;
+pub mod tally;
 pub mod telegram;

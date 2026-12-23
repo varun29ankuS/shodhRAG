@@ -10224,6 +10224,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shodh-ontology",
+ "shodh-tally",
  "tantivy",
  "tar",
  "tempfile",

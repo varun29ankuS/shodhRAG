@@ -151,6 +151,9 @@ pub fn tool_args(tool: &str, args: &Value) -> Value {
     if tool == DESKTOP_ACT {
         return kept_args(args);
     }
+    if crate::connectors::tally::tools::ALL_TOOLS.contains(&tool) {
+        return crate::connectors::tally::tools::kept_args(args);
+    }
     if ![REMEMBER, UPDATE_MEMORY, FORGET, RECALL].contains(&tool) {
         return args.clone();
     }

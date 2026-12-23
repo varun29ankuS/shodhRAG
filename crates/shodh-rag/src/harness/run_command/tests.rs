@@ -2174,12 +2174,13 @@ mod processes {
         let dirs = folders();
         // A file Shodh has open without close-on-exec: no command gets it.
         let open = std::fs::File::open("/etc/hostname").unwrap();
-        let descriptor = std::os::fd::AsRawFd::as_raw_fd(&open);
-        assert_eq!(
-            unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) },
-            0,
-            "the descriptor is inheritable"
-        );
+        // Under a number the shell gives none of its own: listing the folder below opens it
+        // as 3, which is this file's number too when the other tests leave 3 free.
+        let descriptor =
+            unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&open), libc::F_DUPFD, 500) };
+        assert!(descriptor >= 500, "a copy, which is inheritable");
+        let _copy =
+            unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
         let outcome = sandboxed(
             &dirs,
             "sandbox-rules-run",

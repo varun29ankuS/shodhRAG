@@ -9,7 +9,7 @@
 //! redirects to: the lookup connects to public addresses only, never to this computer or the
 //! network it is in. Servers the person types are not looked up, and may be anywhere.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -237,11 +237,11 @@ fn may_ask(url: &Url) -> bool {
 }
 
 /// No proxy: one would be asked for the name, and connect to whatever it is.
-fn web(resolver: Arc<dyn Resolve>) -> ClientBuilder {
+fn web(resolver: impl Resolve + 'static) -> ClientBuilder {
     reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
-        .dns_resolver(resolver)
+        .dns_resolver(Arc::new(resolver))
         .redirect(redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > 3 || !may_ask(attempt.url()) {
                 attempt.stop()
@@ -254,7 +254,7 @@ fn web(resolver: Arc<dyn Resolve>) -> ClientBuilder {
 }
 
 async fn fetch(url: &str) -> Option<String> {
-    read(web(Arc::new(PublicOnly)), url).await
+    read(web(PublicOnly), url).await
 }
 
 async fn read(web: ClientBuilder, url: &str) -> Option<String> {
@@ -476,7 +476,7 @@ mod tests {
         let port = inside.local_addr().unwrap().port();
         // The certificate is not what is tested here.
         let ask = |url: String| async move {
-            let web = web(Arc::new(WithTestServer)).danger_accept_invalid_certs(true);
+            let web = web(WithTestServer).danger_accept_invalid_certs(true);
             read(web, &url).await
         };
         let public = format!("https://public.test:{at}");

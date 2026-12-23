@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DrawPace, drawAtPace } from '../ask/drawPace';
 import { notify } from '../../lib/notify';
 import type { AgentEventEnvelope, ClaimCheck } from '../agent/events';
 import { approvalGuard } from '../agent/approvalGuard';
@@ -395,16 +396,14 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     finish(live);
   }, [finish]);
 
+  const paceRef = useRef(new DrawPace());
   const enqueue = useCallback((live: SideLive, action: TranscriptAction, immediate = false) => {
     if (live.settled) return;
     live.queue.push(action);
     if (immediate) {
       flush(live);
     } else if (live.frame === null) {
-      live.frame = requestAnimationFrame(() => {
-        live.frame = null;
-        flush(live);
-      });
+      drawAtPace(live, paceRef.current, () => flush(live));
     }
   }, [flush]);
 

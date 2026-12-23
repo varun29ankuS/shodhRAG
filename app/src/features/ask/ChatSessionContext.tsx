@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DrawPace, drawAtPace } from './drawPace';
 import { useConversations } from '../../hooks/useConversations';
 import { ConversationsUnavailable } from './ConversationsUnavailable';
 import type { ConversationMessage } from '../../hooks/useConversations';
@@ -547,16 +548,14 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     }
   }, [publish, settleRun]);
 
+  const paceRef = useRef(new DrawPace());
   const enqueue = useCallback((live: LiveRun, action: TranscriptAction, immediate = false) => {
     if (live.settled) return;
     live.queue.push(action);
     if (immediate) {
       flush(live);
     } else if (live.frame === null) {
-      live.frame = requestAnimationFrame(() => {
-        live.frame = null;
-        flush(live);
-      });
+      drawAtPace(live, paceRef.current, () => flush(live));
     }
   }, [flush]);
 

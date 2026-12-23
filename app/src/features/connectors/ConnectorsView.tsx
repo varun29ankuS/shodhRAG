@@ -27,6 +27,10 @@ import { GitHubMark } from './GitHubLogo';
 import { GitHubPage } from './GitHubPage';
 import { EMPTY_GITHUB_WIZARD, type GitHubWizardState } from './GitHubSetup';
 import { useGitHubStatus } from './useGitHubStatus';
+import { CalendarPage } from './CalendarPage';
+import { useCalendarStatus } from './calendarApi';
+import { calendarPill, calendarTileAction } from './calendarModel';
+import { PlainMark } from './PlainMark';
 import { PageFrame } from '../../components/shell/PageFrame';
 
 /** A connector in the gallery: its mark, name, one line, its state and one action. */
@@ -116,6 +120,7 @@ export default function ConnectorsView() {
   const slack = useSlackStatus();
   const telegram = useTelegramStatus();
   const github = useGitHubStatus();
+  const calendar = useCalendarStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
@@ -193,6 +198,8 @@ export default function ConnectorsView() {
             onBack={back}
             highlight={page.item ?? null}
           />
+        ) : page?.connector === 'calendar' ? (
+          <CalendarPage calendar={calendar} onBack={back} />
         ) : page?.connector === 'telegram' ? (
           <TelegramPage
             telegram={telegram}
@@ -217,6 +224,20 @@ export default function ConnectorsView() {
                       pill={status ? githubPill(status, github.now) : null}
                       action={status ? githubTileAction(status) : 'Open'}
                       loadError={github.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'calendar') {
+                  const status = calendar.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<PlainMark connector="calendar" />}
+                      pill={status ? calendarPill(status) : null}
+                      action={status ? calendarTileAction(status) : 'Open'}
+                      loadError={calendar.loadError}
                       onOpen={open}
                     />
                   );

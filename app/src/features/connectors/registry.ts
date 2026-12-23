@@ -4,7 +4,7 @@
  * Pure, so `node --test` loads it directly.
  */
 
-export type ConnectorId = 'slack' | 'telegram' | 'github';
+export type ConnectorId = 'slack' | 'telegram' | 'github' | 'calendar';
 
 export interface ConnectorInfo {
   id: ConnectorId;
@@ -28,5 +28,10 @@ export const CONNECTORS: readonly ConnectorInfo[] = [
     id: 'github',
     name: 'GitHub',
     summary: 'Shodh fetches, pushes its own branches and opens pull requests on the repositories you choose, each write with your yes.',
+  },
+  {
+    id: 'calendar',
+    name: 'Calendar',
+    summary: 'Google Calendar and others beside your own, read-only. Works with Outlook.com, iCloud and Zoho.',
   },
 ];

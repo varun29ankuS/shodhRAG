@@ -1025,6 +1025,7 @@ mod tests {
             SystemWork::TableTick.lane(),
             SystemWork::ReminderPlan.lane(),
             SystemWork::CodeMapReconcile.lane(),
+            SystemWork::LinkedCalendars.lane(),
         ];
         for _ in 0..500 {
             if kinds

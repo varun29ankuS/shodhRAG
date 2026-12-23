@@ -89,7 +89,7 @@ use tauri::Manager;
 
 // The Slack card's commands are registered as `slack::…` (one module level, as the
 // agent coverage check reads them).
-use connectors::{github, slack, slack_index, telegram};
+use connectors::{calendar, github, slack, slack_index, telegram};
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
 use screen_context::commands as screen_commands;
@@ -658,6 +658,9 @@ pub fn run() {
             // The GitHub connector: nothing runs until the user signs in; its tools ask for
             // the sign-in afresh on every call.
             app.manage(connectors::github::GitHubState::new(&app_data_dir));
+            // Linked calendars: nothing is read until the calendar, the assistant or a
+            // reminder asks.
+            app.manage(connectors::calendar::LinkedCalendars::new(&app_data_dir));
             // Learning from conversations (needs the memory, LLM and audit states).
             memory_learn::manage(app, &app_data_dir);
 
@@ -1076,6 +1079,13 @@ pub fn run() {
             github::github_set_repo,
             github::github_remove_repo,
             github::github_activity,
+            calendar::linked_calendars_status,
+            calendar::linked_calendars_add,
+            calendar::linked_calendars_change,
+            calendar::linked_calendars_replace_address,
+            calendar::linked_calendars_remove,
+            calendar::linked_calendars_refresh,
+            calendar::linked_calendar_events,
             creation_commands::creations_prepare,
             creation_commands::creations_list,
             creation_commands::creation_get,

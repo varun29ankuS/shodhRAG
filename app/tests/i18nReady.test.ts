@@ -120,7 +120,7 @@ test('every key read exists, and every key in the catalogue is read', () => {
   assert.deepEqual([...used].filter(k => !(k in en)), []);
   assert.deepEqual(keys.filter(k => !used.has(k)), []);
   // Keys say where they are read: area, file, words.
-  for (const key of keys) assert.match(key, /^(shell|ask|settings|tasks)\.[a-z]\w*\.[a-z]\w*$/, key);
+  for (const key of keys) assert.match(key, /^(shell|ask|settings|tasks|connectors)\.[a-z]\w*\.[a-z]\w*$/, key);
 });
 
 test('a message fills its names; a count picks its plural form', () => {

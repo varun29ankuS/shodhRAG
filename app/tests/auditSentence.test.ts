@@ -120,6 +120,10 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { setting: 'audit_retention_days', old: 90, new: 30 } },
   // Connectors (settings_change with the connector's action)
   { eventType: 'settings_change', payload: { action: 'github_sign_in', login: 'octocat', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'calendar_link', name: 'Work', host: 'calendar.google.com', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'calendar_address', name: 'Work', host: 'calendar.google.com', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'calendar_change', name: 'Work', remindMinutes: 10, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'calendar_unlink', name: 'Work', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_sign_out', login: 'octocat', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_add_repo', repo: 'octo/repo', write: false, merge: false, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_set_repo', repo: 'octo/repo', write: true, merge: true, before: { write: true, merge: false }, via: 'ui' } },

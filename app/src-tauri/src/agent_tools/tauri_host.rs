@@ -284,6 +284,12 @@ impl HostEffects for TauriEffects {
         crate::engine_commands::repeats(&self.app).await
     }
 
+    async fn linked_calendars(
+        &self,
+    ) -> Option<std::sync::Arc<crate::connectors::calendar::Service>> {
+        crate::connectors::calendar::service(&self.app)
+    }
+
     async fn whats_new(&self) -> Option<std::sync::Arc<crate::whats_new::WhatsNew>> {
         crate::engine_commands::whats_new(&self.app).await
     }

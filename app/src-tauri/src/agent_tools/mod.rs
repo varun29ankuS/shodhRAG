@@ -179,6 +179,10 @@ pub trait HostEffects: Send + Sync {
     async fn automations(&self) -> Option<Arc<crate::automations::Automations>> {
         None
     }
+    /// Calendars linked by their private address, read-only.
+    async fn linked_calendars(&self) -> Option<Arc<crate::connectors::calendar::Service>> {
+        None
+    }
     /// An automation changed: the automations' loop looks again.
     fn automations_changed(&self) {}
     /// The Library's folders kept in sync now, as `(source id, folder)`.
@@ -415,6 +419,8 @@ pub(crate) mod testing {
         /// Repeating tasks over this host's data folder, on a clock the test moves.
         pub repeats: Arc<crate::task_repeat::Repeats>,
         pub repeat_clock: Arc<crate::task_repeat::testing::TestClock>,
+        /// Calendars linked in this host's data folder, with no password store.
+        pub linked_calendars: Arc<crate::connectors::calendar::Service>,
         /// What's new over this host's `shodh.db`, on the same clock.
         pub whats_new: Arc<crate::whats_new::WhatsNew>,
         /// Paper alerts over this host's `shodh.db`, with no network.
@@ -476,6 +482,9 @@ pub(crate) mod testing {
         }
         async fn task_repeats(&self) -> Option<Arc<crate::task_repeat::Repeats>> {
             Some(self.repeats.clone())
+        }
+        async fn linked_calendars(&self) -> Option<Arc<crate::connectors::calendar::Service>> {
+            Some(self.linked_calendars.clone())
         }
         async fn whats_new(&self) -> Option<Arc<crate::whats_new::WhatsNew>> {
             Some(self.whats_new.clone())
@@ -629,6 +638,7 @@ pub(crate) mod testing {
             reviews: Mutex::default(),
             review_target: Mutex::default(),
             design_checks: Mutex::default(),
+            linked_calendars: Arc::new(crate::connectors::calendar::testing::service(dir.path())),
             whats_new: Arc::new(crate::whats_new::testing::whats_new(
                 dir.path(),
                 repeat_clock.clone(),

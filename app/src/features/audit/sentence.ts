@@ -406,6 +406,15 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         strong(repoAccess(p)),
         text(' (you approved it)'),
       ]);
+    // Linked calendars
+    case 'calendar_link':
+      return sentence('connector', 'Calendar linked', [strong(str(p.name) ?? 'A calendar'), text(` · ${str(p.host) ?? 'its service'}`)]);
+    case 'calendar_address':
+      return sentence('connector', 'Calendar address changed', [strong(str(p.name) ?? 'A calendar'), text(` · ${str(p.host) ?? 'its service'}`)]);
+    case 'calendar_change':
+      return sentence('connector', 'Linked calendar changed', [strong(str(p.name) ?? 'A calendar'), text(typeof p.remindMinutes === 'number' ? ` · reminds ${p.remindMinutes} min before` : ' · no reminders')]);
+    case 'calendar_unlink':
+      return sentence('connector', 'Calendar unlinked', [strong(str(p.name) ?? 'A calendar')]);
     // Slack
     case 'slack_connect':
       return sentence('connector', 'Slack connected', [strong(str(p.slackWorkspace) ?? 'A Slack workspace'), ...(str(p.bot) ? [text(` · as ${str(p.bot)}`)] : [])]);

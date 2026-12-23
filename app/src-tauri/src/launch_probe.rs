@@ -504,6 +504,16 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "connector-calendar-setup",
+    "connector-calendar",
+    "connector-calendar-error",
+];
+/// The connector scenes: a connector's page set up, linked and in trouble, from a sample
+/// status (`connectors::samples`), so no account is needed.
+pub const CONNECTOR_SCENES: &[&str] = &[
+    "connector-calendar-setup",
+    "connector-calendar",
+    "connector-calendar-error",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -577,7 +587,8 @@ pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
 /// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
 /// the chat check holds there too.
 fn without_conversation(view: &str) -> bool {
-    SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
+    let connector = CONNECTOR_SCENES.contains(&view);
+    connector || SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
 }
 /// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
 /// History (`features/launch/LaunchProbeHost.tsx` opens it).
@@ -1210,10 +1221,11 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 None
             };
             let built_in = crate::builtin_model_commands::sample_status(view);
+            let connectors = crate::connectors::samples::statuses(view);
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in, "connectors": connectors }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1963,7 +1975,12 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 92, "9 views and 37 scenes, in 2 themes");
+        assert_eq!(count, 98, "9 views and 40 scenes, in 2 themes");
+        for scene in CONNECTOR_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+            assert!(crate::connectors::samples::statuses(scene).is_some());
+        }
+        assert!(crate::connectors::samples::statuses("connectors").is_none());
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));

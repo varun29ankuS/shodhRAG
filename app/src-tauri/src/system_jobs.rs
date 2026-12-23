@@ -9,11 +9,14 @@
 //!   one notification.
 //! - **`code_map_reconcile`**: every code map refreshed nightly at [`NIGHTLY_AT`] local
 //!   time, once on wake when the computer slept through it ([`crate::code_map_commands`]).
+//! - **`linked_calendars`**: linked calendars with reminders on
+//!   ([`crate::connectors::calendar`]): due when the next one rings and hourly; without
+//!   such a calendar it is never due.
 //!
 //! Each ticks in a lane of its own ([`SystemWork::lane`]), so a slow one (a table check
 //! loading its model) never holds another (a reminder) up.
 //!
-//! The first two have no schedule: each run says when the work is next due, and anything
+//! All but the nightly one have no schedule: each run says when the work is next due, and anything
 //! that changes their state makes them due now ([`crate::engine_commands::due_now`]). A
 //! system job is never put on hold (no one could resume it) and does not wait on the
 //! backoff ladder: its next due time runs it again.
@@ -42,13 +45,15 @@ pub enum SystemWork {
     TableTick,
     ReminderPlan,
     CodeMapReconcile,
+    LinkedCalendars,
 }
 
 impl SystemWork {
-    pub const ALL: [SystemWork; 3] = [
+    pub const ALL: [SystemWork; 4] = [
         SystemWork::TableTick,
         SystemWork::ReminderPlan,
         SystemWork::CodeMapReconcile,
+        SystemWork::LinkedCalendars,
     ];
 
     /// Its name, the job's `system` input.
@@ -57,6 +62,7 @@ impl SystemWork {
             Self::TableTick => "table_tick",
             Self::ReminderPlan => "reminder_plan",
             Self::CodeMapReconcile => "code_map_reconcile",
+            Self::LinkedCalendars => "linked_calendars",
         }
     }
 
@@ -71,6 +77,7 @@ impl SystemWork {
             Self::TableTick => "system:table_tick",
             Self::ReminderPlan => "system:reminder_plan",
             Self::CodeMapReconcile => "system:code_map_reconcile",
+            Self::LinkedCalendars => "system:linked_calendars",
         }
     }
 
@@ -85,13 +92,14 @@ impl SystemWork {
             Self::TableTick => "Evidence table fills",
             Self::ReminderPlan => "Task reminders",
             Self::CodeMapReconcile => "Nightly code map refresh",
+            Self::LinkedCalendars => "Linked calendar reminders",
         }
     }
 
     /// Its schedule: none for work due when its own state says.
     pub fn schedule(self) -> Option<Schedule> {
         match self {
-            Self::TableTick | Self::ReminderPlan => None,
+            Self::TableTick | Self::ReminderPlan | Self::LinkedCalendars => None,
             Self::CodeMapReconcile => Some(Schedule::Daily {
                 at: NaiveTime::from_hms_opt(NIGHTLY_AT.0, NIGHTLY_AT.1, 0)
                     .unwrap_or(NaiveTime::MIN),
@@ -163,6 +171,9 @@ impl Work for AppWork {
             SystemWork::TableTick => crate::table_commands::system_tick(&self.app).await,
             SystemWork::ReminderPlan => crate::reminders::system_plan(&self.app).await,
             SystemWork::CodeMapReconcile => crate::code_map_commands::nightly(&self.app).await,
+            SystemWork::LinkedCalendars => {
+                crate::connectors::calendar::system_plan(&self.app).await
+            }
         }
     }
 }
@@ -336,7 +347,7 @@ mod tests {
         ensure_jobs(&store, at(9, 0, 0)).unwrap();
         ensure_jobs(&store, at(9, 1, 0)).unwrap();
         let jobs = store.jobs(JobKind::System).unwrap();
-        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs.len(), SystemWork::ALL.len());
         let nightly = store
             .job(&SystemWork::CodeMapReconcile.job_id())
             .unwrap()

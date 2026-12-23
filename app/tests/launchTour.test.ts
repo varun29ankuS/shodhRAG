@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'connector-calendar-setup', 'connector-calendar', 'connector-calendar-error']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -188,4 +188,14 @@ test('the built-in model scenes show the card from the sample the probe sends, a
   assert.ok(host.includes(`const BUILT_IN_SCENES = new Set([${scenes.map(s => `'${s}'`).join(', ')}]);`));
   // Every scene and view sets it, so the next one shows this computer's own status again.
   assert.match(host, /if \(payload\.kind === 'show'\) showSampleStatus\(isRecord\(payload\.builtIn\) \? [^:]+ : null\);/);
+});
+
+test('the connector scenes open a page on the sample the probe sends, and only there', () => {
+  const scenes = list('CONNECTOR_SCENES');
+  assert.ok(scenes.length > 0 && scenes.every(scene => list('TOUR_SCENES').includes(scene)));
+  const opened = /const CONNECTOR_SCENES = new Map<string, ConnectorId>\(\[([\s\S]*?)\]\);/.exec(host);
+  assert.ok(opened);
+  assert.deepEqual([...opened[1].matchAll(/\['([^']+)', '([^']+)'\]/g)].map(m => m[1]), scenes);
+  // Every scene and view sets the samples, so the next one shows this computer's own again.
+  assert.match(host, /if \(payload\.kind === 'show'\) \{\s*showSampleStatuses\(isRecord\(payload\.connectors\) \? payload\.connectors : \{\}\);\s*rememberConnectorPage\(null\);/);
 });

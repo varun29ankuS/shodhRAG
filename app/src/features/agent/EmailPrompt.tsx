@@ -44,20 +44,16 @@ function People({ label, people }: { label: string; people: EmailPerson[] }) {
   );
 }
 
-/** What scrolls `element`, when something does. */
-function scrollerOf(element: HTMLElement | null): HTMLElement | null {
-  for (let box = element?.parentElement ?? null; box; box = box.parentElement) {
-    const { overflowY } = getComputedStyle(box);
-    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) return box;
-  }
-  return null;
-}
-
 /** Scrolls what holds `end` on by a little less than what it shows, so no line is skipped. */
 function showMore(end: HTMLElement | null, covered: number): void {
-  const box = scrollerOf(end);
-  if (box) box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
-  else end?.scrollIntoView({ block: 'end' });
+  for (let box = end?.parentElement; box; box = box.parentElement) {
+    const { overflowY } = getComputedStyle(box);
+    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) {
+      box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
+      return;
+    }
+  }
+  end?.scrollIntoView({ block: 'end' });
 }
 
 function fileSize(bytes: number): string {
@@ -88,11 +84,10 @@ export function EmailPrompt({
   const promptRef = useRef<HTMLDivElement>(null);
   const noRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    // What holds the prompts may still be scrolled to the end of the one before: a message
-    // starts at its beginning.
-    const box = scrollerOf(promptRef.current);
-    if (!box || !promptRef.current) return;
-    box.scrollTop += Math.min(0, promptRef.current.getBoundingClientRect().top - box.getBoundingClientRect().top);
+    // The dock may still be scrolled to the end of the prompt before: a message starts at
+    // its beginning.
+    const dock = promptRef.current?.parentElement;
+    if (dock) dock.scrollTop = 0;
   }, []);
   useEffect(() => {
     const active = document.activeElement;

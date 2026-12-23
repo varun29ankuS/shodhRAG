@@ -232,11 +232,7 @@ test('two changes: Enter answers one, in the prompt and in the message field', a
   assert.match(await at.focused(), /^Approve/);
 });
 
-/** Whether the top of the email prompt is inside what scrolls it. */
-const startIsShown = page => page.evaluate(() => {
-  const top = element => element.getBoundingClientRect().top;
-  return top(document.querySelector('[data-testid=email-prompt]')) >= top(document.querySelector('[data-testid=approval-dock]')) - 1;
-});
+const startIsShown = page => page.getByTestId('approval-dock').evaluate(dock => dock.scrollTop === 0);
 
 test('a long email: no yes before its end was on screen for the wait, each message anew', async t => {
   const prompts = [email('one', 120), email('two', 120)];

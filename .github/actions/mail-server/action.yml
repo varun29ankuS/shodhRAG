@@ -66,4 +66,9 @@ runs:
         # The image rewrites the headers of mail that is handed in ("MIME-Version"
         # in other letters). The tests compare every byte, so that is turned off.
         docker exec shodh-test-mail postconf -P 'sender-cleanup/unix/header_checks='
+        # It takes any recipient from someone signed in and bounces later; the
+        # tests need a server that refuses one at once, as mail providers do.
+        docker exec shodh-test-mail postconf -P \
+          'submission/inet/smtpd_reject_unlisted_recipient=yes' \
+          'submissions/inet/smtpd_reject_unlisted_recipient=yes'
         docker exec shodh-test-mail postfix reload

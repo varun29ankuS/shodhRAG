@@ -3,6 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::AtomicUsize;
 
 use super::*;
 use crate::harness::protocol::{HostToolDefinition, ToolLoadMode};
@@ -353,14 +354,23 @@ async fn a_file_with_more_than_shodhs_text_is_deleted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kept_text_is_loaded_and_a_damaged_one_read_again() {
     let setup = Setup::new(&Script::default());
+    let first_reads = Arc::new(AtomicUsize::new(0));
     let start = || async {
         let models = setup.models(|m| m);
+        let (own, reads) = (Arc::downgrade(&models), first_reads.clone());
+        models.on_first_read(move || {
+            // What is got ready meanwhile cannot reach the server.
+            assert!(own.upgrade().unwrap().provider_config().is_none());
+            reads.fetch_add(1, Ordering::SeqCst);
+        });
         models.connect(&setup.id).await.unwrap();
         models.stop();
         setup.asked()
     };
     assert!(start().await.contains("action=save"));
+    assert_eq!(first_reads.load(Ordering::SeqCst), 1);
     let again = start().await;
+    assert_eq!(first_reads.load(Ordering::SeqCst), 1, "it is on disk");
     assert!(again.contains("action=restore"), "{again}");
     assert!(!again.contains("/completion "), "{again}");
 

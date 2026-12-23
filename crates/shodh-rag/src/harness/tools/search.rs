@@ -170,11 +170,10 @@ pub const SEARCH_NOT_READY: &str = "Search is not ready yet: Shodh is still sett
 
 /// The same for a model on this computer: a small one told less plainly goes through its
 /// other tools until its answer is ended.
-pub const SEARCH_NOT_READY_SHORT: &str = "Search is not ready yet: Shodh is still setting up the \
-     search models on this computer (a one-time download). No other tool can search the user's \
-     files either, so call none for them. Answer now: tell the user that their files can be \
-     searched once setup finishes, which Ask shows with its progress, and do not answer from \
-     memory as if you had searched their files.";
+pub const SEARCH_NOT_READY_SHORT: &str = "Search is not set up yet: Shodh is still downloading its \
+     search models to this computer. In this answer the user's files cannot be searched, not with \
+     other words and not with another tool. Reply to the user now: their files can be searched once \
+     the setup finishes. Do not answer from memory as if you had searched them.";
 
 /// A failed search as the model reads it. `small`: the model of a small context.
 fn search_failure(error: anyhow::Error, small: bool) -> ToolError {

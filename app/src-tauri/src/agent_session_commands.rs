@@ -2013,6 +2013,26 @@ pub(crate) fn fixed_text(
     (prompt, prefix)
 }
 
+/// Get the agent runtime ready in the background while a built-in model starts: the
+/// session after it then starts in about a second. It is given nothing of the model or
+/// the user ([`shodh_rag::harness::sidecar::warm_up`]), and what fails only costs time.
+pub(crate) fn warm_runtime(data_dir: &std::path::Path) {
+    let binary = resolve_binary_path(data_dir);
+    let layout = OmpLayout::new(data_dir);
+    tokio::spawn(async move {
+        let started = Instant::now();
+        match shodh_rag::harness::sidecar::warm_up(&binary, &layout).await {
+            Ok(()) => {
+                let ms = started.elapsed().as_millis();
+                tracing::info!(target: "shodh::harness", ms, "the agent runtime is warm");
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::harness", error = %e, "the agent runtime was not warmed up");
+            }
+        }
+    });
+}
+
 /// The fixed text of a new chat in the person's default mode, with Shodh's own tools
 /// only: connected tools and skills have descriptions a person may have written, and
 /// what a model reads of this text is kept on disk

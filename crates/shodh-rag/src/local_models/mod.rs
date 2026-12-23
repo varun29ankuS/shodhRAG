@@ -502,6 +502,7 @@ pub struct LocalModels {
     changed: OnceLock<Changed>,
     in_use: OnceLock<InUse>,
     own_text: OnceLock<OwnText>,
+    first_read: OnceLock<Changed>,
     idle_unload: Duration,
     /// How an own model picks its words; its file's or llama.cpp's way when `None`.
     own_sampling: Option<Sampling>,
@@ -576,6 +577,7 @@ impl LocalModels {
             changed: OnceLock::new(),
             in_use: OnceLock::new(),
             own_text: OnceLock::new(),
+            first_read: OnceLock::new(),
             idle_unload: server::IDLE_UNLOAD,
             own_sampling: None,
             devices: None,
@@ -630,6 +632,12 @@ impl LocalModels {
         own_text: impl Fn() -> BoxFuture<'static, Option<Prefix>> + Send + Sync + 'static,
     ) {
         let _ = self.own_text.set(Box::new(own_text));
+    }
+
+    /// Tell `begun` when a model starts to read that text, which takes most of its first
+    /// start: time to get ready what the first chat needs next. Not when it is on disk.
+    pub fn on_first_read(&self, begun: impl Fn() + Send + Sync + 'static) {
+        let _ = self.first_read.set(Box::new(begun));
     }
 
     fn notify(&self) {
@@ -1461,6 +1469,9 @@ impl LocalModels {
                 model: running.model.clone(),
                 step: StartStep::Reading,
             });
+            if let Some(begun) = self.first_read.get() {
+                begun();
+            }
             let _ahead = Ahead::new(&self.watched);
             let tokens = reader.read(&text).await?;
             Ok::<_, StartError>(Some((name, Some(tokens))))

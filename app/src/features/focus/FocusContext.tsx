@@ -9,6 +9,7 @@ import type { Passage, TranscriptAction, TranscriptState } from '../agent/reduce
 import { carriedPassages, keptCarriedPassages, toWire } from './carriedPassages';
 import type { ContinuedAnswer } from './carriedPassages';
 import { toAgentError } from '../agent/agentApi';
+import { stopTarget } from '../agent/stopRun';
 import { useAgentSession } from '../agent/useAgentSession';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { composeSideQuestion } from './contextBlock';
@@ -691,10 +692,11 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       settle(live);
       return;
     }
-    if (live.sessionId === null) {
+    const target = stopTarget({ sessionId: live.sessionId, startKey: live.startKey, sent: live.sessionId !== null });
+    if (target.kind !== 'run') {
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
-      if (live.startKey !== null) {
-        api.stopStart(live.startKey).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+      if (target.kind === 'start') {
+        api.stopStart(target.key).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
       }
       return;
     }
@@ -704,7 +706,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       live.abortTimer = null;
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
     }, INTERRUPT_TIMEOUT_MS);
-    api.abort(live.sessionId).catch(error => {
+    api.abort(target.sessionId).catch(error => {
       console.error('Side answer interrupt failed:', toAgentError(error).message);
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
     });

@@ -49,6 +49,9 @@ const OTHER_TOOLS_NOTE: &str = "Shodh's other tools (projects, snippets, workspa
      the paper graph, exports, GitHub, automations, settings) are not given to this model. When asked for one of \
      them, say so, and that the user can do it in the app or pick another model for it.\n";
 
+/// The tools a small context's capability section does not name.
+const OTHERS_READ: &str = "- read: all others\n";
+
 /// What every system prompt adds after the mode's note: the mode is the
 /// user's to change.
 pub const MODE_IS_THE_USERS: &str =
@@ -1480,8 +1483,9 @@ impl ToolRegistry {
             "Your tools (exactly these; you have no other way to act on the user's computer, \
              files or the internet):\n",
         );
-        // For a small context: the names by what they may do, each description being
-        // with the tool itself.
+        // For a small context: the names of those that change something, by how; every
+        // tool is described with its definition.
+        let mut reads = false;
         let mut names: Vec<(&str, Vec<&str>)> = Vec::new();
         for r in self.tools.iter().filter(|r| self.offered(r, profile)) {
             let tier = match (r.tool.tier(), Self::gate(r.tool.as_ref(), profile)) {
@@ -1491,6 +1495,10 @@ impl ToolRegistry {
                 (RiskTier::Destructive, _) => "destructive, always asks the user first",
             };
             if profile.small_context {
+                if r.tool.tier() == RiskTier::Read {
+                    reads = true;
+                    continue;
+                }
                 match names.iter_mut().find(|(t, _)| *t == tier) {
                     Some((_, tools)) => tools.push(r.tool.name()),
                     None => names.push((tier, vec![r.tool.name()])),
@@ -1506,6 +1514,9 @@ impl ToolRegistry {
         if profile.small_context {
             for (tier, tools) in names {
                 out.push_str(&format!("- {tier}: {}\n", tools.join(", ")));
+            }
+            if reads {
+                out.push_str(OTHERS_READ);
             }
             out.push_str(OTHER_TOOLS_NOTE);
         }
@@ -3316,7 +3327,8 @@ mod tests {
         p.small_context = true;
         let manifest = reg.capability_manifest(&p, &["Change API keys"]);
         assert!(manifest.contains("- destructive, always asks the user first: probe\n"));
-        assert!(manifest.contains("- read: update_plan\n"));
+        assert!(manifest.contains(OTHERS_READ));
+        assert!(!manifest.contains("update_plan"));
         assert!(!manifest.contains("Test tool"));
         assert!(manifest.contains(OTHER_TOOLS_NOTE));
         assert!(manifest.contains("If the user declines an approval"));

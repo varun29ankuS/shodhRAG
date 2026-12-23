@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::{HostTool, ShortTool, ToolContext, ToolError, ToolOutput};
+use super::{HostTool, ToolContext, ToolError, ToolOutput};
 use crate::harness::events::{AgentEvent, PlanItem, PlanStatus, RiskTier};
 
 pub const UPDATE_PLAN: &str = "update_plan";
@@ -73,12 +73,6 @@ impl HostTool for UpdatePlanTool {
          the sources as an item with need: true (a short phrase naming the information, e.g. \
          \"notice period of the Acme contract\"); the app checks each need against the passages \
          you retrieve and shows whether it was covered."
-    }
-    fn short(&self) -> Option<ShortTool> {
-        Some(ShortTool {
-            description: "Show the user a checklist above the answer. Send the whole list on every call. need: true marks a part the answer must find in the sources; a blocked item needs a reason.",
-            arguments: &[],
-        })
     }
     fn schema(&self) -> Value {
         json!({

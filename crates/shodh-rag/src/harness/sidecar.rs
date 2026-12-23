@@ -461,8 +461,7 @@ impl OmpLayout {
         Ok(())
     }
 
-    /// Create the directories and (re)write the overlay config.
-    pub fn prepare(&self) -> Result<(), HarnessError> {
+    fn create_folders(&self) -> Result<(), HarnessError> {
         for dir in [
             &self.home,
             &self.agent_dir,
@@ -472,6 +471,12 @@ impl OmpLayout {
         ] {
             std::fs::create_dir_all(dir)?;
         }
+        Ok(())
+    }
+
+    /// Create the directories and (re)write the overlay config.
+    pub fn prepare(&self) -> Result<(), HarnessError> {
+        self.create_folders()?;
         let overlay = serde_json::to_string_pretty(&overlay_config())?;
         let tmp = self.overlay.with_extension("yml.tmp");
         std::fs::write(&tmp, overlay)?;
@@ -1012,6 +1017,47 @@ pub async fn omp_settings(
     {
         return Ok(settings);
     }
+    let failed = |reason: String| {
+        HarnessError::CodeGuard(format!("omp's settings could not be read: {reason}"))
+    };
+    let output = list_settings(binary, layout).await?.map_err(failed)?;
+    if !output.status.success() {
+        return Err(failed(format!(
+            "{} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let settings: serde_json::Map<String, Value> =
+        serde_json::from_slice(&output.stdout).map_err(|e| failed(e.to_string()))?;
+    if settings.is_empty() {
+        return Err(failed("it listed none".to_string()));
+    }
+    write_if_changed(&cache, &serde_json::to_string(&settings)?)?;
+    Ok(settings)
+}
+
+/// Run omp once without a model, a key or anything of the user's, so that the system has
+/// checked and read the program when the first session starts: that start then takes a
+/// second instead of several.
+pub async fn warm_up(binary: &Path, layout: &OmpLayout) -> Result<(), HarnessError> {
+    verify_binary(binary).await?;
+    layout.create_folders()?;
+    let output = list_settings(binary, layout)
+        .await?
+        .map_err(HarnessError::Spawn)?;
+    if !output.status.success() {
+        return Err(HarnessError::Spawn(output.status.to_string()));
+    }
+    Ok(())
+}
+
+/// `omp config list --json` in an empty folder of the isolated home; the inner error says
+/// why it gave no answer.
+async fn list_settings(
+    binary: &Path,
+    layout: &OmpLayout,
+) -> Result<Result<std::process::Output, String>, HarnessError> {
     let cwd = layout.root.join("code").join("empty");
     std::fs::create_dir_all(&cwd)?;
     // No model and no credentials: listing settings needs neither.
@@ -1041,27 +1087,12 @@ pub async fn omp_settings(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let failed = |reason: String| {
-        HarnessError::CodeGuard(format!("omp's settings could not be read: {reason}"))
-    };
-    let output = tokio::time::timeout(Duration::from_secs(60), command.output())
-        .await
-        .map_err(|_| failed("it did not answer in time".to_string()))?
-        .map_err(|e| failed(e.to_string()))?;
-    if !output.status.success() {
-        return Err(failed(format!(
-            "{} ({})",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let settings: serde_json::Map<String, Value> =
-        serde_json::from_slice(&output.stdout).map_err(|e| failed(e.to_string()))?;
-    if settings.is_empty() {
-        return Err(failed("it listed none".to_string()));
-    }
-    write_if_changed(&cache, &serde_json::to_string(&settings)?)?;
-    Ok(settings)
+    Ok(
+        match tokio::time::timeout(Duration::from_secs(60), command.output()).await {
+            Ok(output) => output.map_err(|e| e.to_string()),
+            Err(_) => Err("it did not answer in time".to_string()),
+        },
+    )
 }
 
 /// Verify the binary, prepare the isolated layout and start omp.

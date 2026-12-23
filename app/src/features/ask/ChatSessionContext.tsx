@@ -17,6 +17,7 @@ import {
 } from '../agent/reducer';
 import type { TranscriptAction, TranscriptState } from '../agent/reducer';
 import { BUILT_IN_EVENT, isBuiltInWait, toAgentError, useTauriEvent } from '../agent/agentApi';
+import { stopTarget } from '../agent/stopRun';
 import { useAgentSession } from '../agent/useAgentSession';
 import { useRuntimeSetup } from '../setup/runtimeSetupHost';
 import type { BuiltInWait, ContinueFrom, HistoryTurn } from '../agent/agentApi';
@@ -1056,15 +1057,17 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   const cancel = useCallback(() => {
     const live = liveRef.current;
     if (!live || live.settled) return;
-    const { sessionId, runId } = live;
+    const { runId } = live;
+    const target = stopTarget({ sessionId: live.sessionId, startKey: live.conversationId, sent: live.sent });
     live.stopped = true;
     enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
     // Not sent yet: there is no run to stop, and `runAgent` sends nothing now. A built-in
     // model that starts for it is not needed any more.
-    if (sessionId === null) {
-      api.stopStart(live.conversationId).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+    if (target.kind === 'start') {
+      api.stopStart(target.key).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
     }
-    if (sessionId === null || !live.sent) return;
+    if (target.kind !== 'run') return;
+    const { sessionId } = target;
     stoppingRef.current?.end();
     let timer: number | null = null;
     let end = () => {};

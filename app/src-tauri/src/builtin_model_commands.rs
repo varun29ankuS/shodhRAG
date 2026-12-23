@@ -84,6 +84,8 @@ impl BuiltInModelState {
                 .try_state::<AgentSessions>()
                 .is_some_and(|s| s.provider_is_answering(ProviderId::BuiltIn))
         });
+        let folder = data_dir.to_path_buf();
+        models.on_first_read(move || crate::agent_session_commands::warm_runtime(&folder));
         let chat = app.clone();
         models.ask_own_text(move || {
             let app = chat.clone();

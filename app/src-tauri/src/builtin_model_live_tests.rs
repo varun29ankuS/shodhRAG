@@ -14,6 +14,7 @@ use shodh_rag::embeddings::model_store::HttpByteSource;
 use shodh_rag::harness::endpoint;
 use shodh_rag::harness::profile::SHORT_TOOLS;
 use shodh_rag::harness::sidecar::{fetch_omp, LaunchSpec, OmpLayout, Thinking};
+use shodh_rag::harness::tools::plan::UPDATE_PLAN;
 use shodh_rag::harness::tools::search::SEARCH_DOCUMENTS;
 use shodh_rag::harness::tools::ToolRegistry;
 use shodh_rag::harness::{
@@ -25,7 +26,7 @@ use shodh_rag::local_models::process::GuardCommand;
 use shodh_rag::local_models::{CancellationToken, Connection, LocalModels};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::agent_session_commands::fixed_text;
+use crate::agent_session_commands::{fixed_text, warm_runtime};
 use crate::agent_tools::{build_registry, testing, AGENT_CANNOT_DO};
 
 /// The longest one answer may take: its tool calls are read and written on a processor.
@@ -117,6 +118,7 @@ struct Asked {
     prompt: u64,
     reused: u64,
     tools: Vec<String>,
+    text: String,
 }
 
 impl Chat {
@@ -161,6 +163,10 @@ impl Chat {
         let (started_session, _) =
             tokio::join!(start, models.prepare(connection.clone(), &prefix, &stop));
         let (session, events) = started_session.unwrap();
+        println!(
+            "MEASURED chat started in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
         Self {
             session,
             events,
@@ -173,11 +179,13 @@ impl Chat {
         let started = Instant::now();
         self.session.prompt(question, None).await.unwrap();
         let (mut first, mut usage, mut tools) = (None, None, Vec::new());
+        let mut text = String::new();
         let status = tokio::time::timeout(ANSWER, async {
             while let Some(event) = self.events.recv().await {
                 println!("EVENT {:.1} {event:?}", started.elapsed().as_secs_f64());
                 match event {
-                    AgentEvent::TextDelta { .. } => {
+                    AgentEvent::TextDelta { delta, .. } => {
+                        text.push_str(&delta);
                         first.get_or_insert_with(|| started.elapsed());
                     }
                     AgentEvent::StepStarted { tool, .. } => {
@@ -216,6 +224,7 @@ impl Chat {
             prompt: input + reused,
             reused,
             tools,
+            text,
         };
         println!(
             "MEASURED {question:?}: prompt {} tokens, {} already read, first word after {:.1} s, tools {:?}, answered in {:.1} s",
@@ -257,6 +266,8 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
             .with_log(|line| println!("SERVER {line}"));
         let profile = AgentProfile::assistant().for_small_context();
         let (_, own) = fixed_text(data.path(), &registry, &profile, false, false);
+        let folder = data.path().to_path_buf();
+        models.on_first_read(move || warm_runtime(&folder));
         models.ask_own_text(move || Box::pin(std::future::ready(Some(own.clone()))));
         models
     };
@@ -297,6 +308,9 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
     let mut chat = Chat::start(data.path(), &restarted, &connection, &registry, "third").await;
     chat.starting += started;
     let after_restart = chat.ask("When does my office lease end?").await;
+    let checklist = chat
+        .ask("Make me a checklist for moving to a new flat.")
+        .await;
     chat.session.shutdown().await;
 
     assert!(
@@ -308,6 +322,16 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
         // The runtime's own lines and the question are all that is left to read.
         assert!(asked.reused * 4 > asked.prompt * 3, "{asked:?}");
     }
+    // A plain list in the answer, not a tool it does not have.
+    assert!(
+        !checklist.tools.iter().any(|tool| tool == UPDATE_PLAN),
+        "{checklist:?}"
+    );
+    let items = checklist.text.lines().filter(|line| {
+        let line = line.trim_start();
+        line.starts_with(['-', '*', '+']) || line.starts_with(|c: char| c.is_ascii_digit())
+    });
+    assert!(items.count() >= 3, "{checklist:?}");
     assert!(first.waited <= COLD, "{first:?}");
     for asked in [&next, &new_chat, &after_restart] {
         assert!(asked.waited <= LATER, "{asked:?}");

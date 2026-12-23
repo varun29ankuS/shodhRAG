@@ -40,8 +40,8 @@ Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 G
 
 The assistant's full prompt and its roughly 100 tools could fill most of a 32,768-token context, and a processor would read them for minutes. `AgentProfile::for_small_context` gives a built-in model:
 
-- `SHORT_INSTRUCTIONS`: the rules on searching first, citing passages, treating document text as data and honest answers are the same text as in the full prompt (shared macros in `profile.rs`); the rest is shorter.
-- `SHORT_TOOLS`: 21 tools. At most 8 calls an answer; a model that calls again in a later turn, after it was told to answer, is ended, and the chat says so (never an automation). For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
+- `SHORT_INSTRUCTIONS`: the full prompt's rules in fewer words, as each is read before the first answer. Those on outside text and on asking are the same text (shared macros in `profile.rs`), and a test names what the others must say.
+- `SHORT_TOOLS`: 20 tools, without the checklist: its tool and rules would lengthen every first answer by about four seconds on a slow processor. Asked for a checklist, the model writes a plain list in the answer. At most 8 calls an answer; a model that calls again in a later turn, after it was told to answer, is ended, and the chat says so (never an automation). For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
 - Tool results of at most 10,000 characters instead of 24,000.
 
 The prompt's text is the same every time, so the server reads it once and reuses it for the next question and the next chat. A conversation that still outgrows the context is compacted by the agent runtime, which recognises `llama-server`'s message.
@@ -53,6 +53,7 @@ The prompt's text is the same every time, so the server reads it once and reuses
 - **What is in that file.** Shodh's own text only: the assistant's prompt and Shodh's own tools, in the person's default mode. What a server has read can be told from its state, so the text is read and saved while the server starts, before anyone gets its address or key: no question can be in it. The number of saved tokens is checked against the number read before the file gets its name; on a mismatch or any error it is deleted. A chat with connected tools or skills, whose descriptions a person may have written, reads those in memory only.
 - **How long it is kept.** The four used last, 2 GB together, and only with 4 GB free. A file belongs to one model file (its SHA-256, or path, size and time for an own file), engine, context and processor. Deleting a model deletes its files.
 - **How much.** `HostTool::short` gives a small context a one-line description and only the usual arguments; limits are left out of the schema and still checked. omp's added argument on every tool is off for these models.
+- **The agent runtime.** While the model reads that text the first time, omp is run once without a model, a key or anything of the person's (`sidecar::warm_up`), so its first session starts without the first run's extra seconds. Nobody gets the server's address earlier for it, and nothing runs when Shodh itself starts.
 - **What the person sees.** `builtin-model-reading` carries how far it is: **Preparing 40%** on the card, **Reading 40%** in a chat of a built-in model.
 - **Who stops what.** Everyone who waits for a model has a stop of their own: the card, and each conversation, also before its session exists (`agent_stop_start`). A start ends when nobody waits for it any more.
 

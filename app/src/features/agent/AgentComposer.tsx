@@ -164,7 +164,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     e.preventDefault();
     if (running) {
       if (canSteerNow) onSteer();
-      else if (!hasText && approvalPending && onApprove) onApprove();
+      else if (!hasText && approvalPending && onApprove && !e.repeat) onApprove();
     } else if (canSend) {
       onSubmit();
     }

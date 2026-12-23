@@ -1391,6 +1391,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
         sendKey={sendKey}
         approvalDock={waitingStep?.approval ? (
           <ApprovalPrompt
+            key={waitingStep.id}
             approval={waitingStep.approval}
             onDecide={(approved, forConversation, reviewToken) => approve(waitingStep.id, approved, forConversation, reviewToken)}
           />

@@ -79,13 +79,16 @@ const ICONS: Record<EventIcon, typeof Archive> = {
   other: CircleDot,
 };
 
-/** An entry's sentence: its icon, title and details, the new value in bold. */
+/**
+ * An entry's sentence: its icon, title and details, the new value in bold. On one line it
+ * is shortened to fit, with all of it in the tooltip.
+ */
 function Sentence({ sentence, wrap = false }: { sentence: EventSentence; wrap?: boolean }) {
   const Icon = ICONS[sentence.icon];
   return (
     <span className={cn('flex items-center gap-2 min-w-0', wrap && 'items-start')}>
       <Icon className={cn('w-3.5 h-3.5 shrink-0 text-shodh-text-muted', wrap && 'mt-0.5')} aria-hidden="true" />
-      <span className={cn('min-w-0', wrap ? 'break-words' : 'truncate')}>
+      <span className={cn('min-w-0', wrap ? 'break-words' : 'truncate')} title={wrap ? undefined : sentenceText(sentence)}>
         <span className="font-medium text-shodh-text">{sentence.title}</span>
         {sentence.details.length > 0 && <span className="text-shodh-text-faint"> · </span>}
         {sentence.details.map((segment, i) => (
@@ -303,7 +306,6 @@ export function AuditTable({ rows, total, loading, onLoadMore, onSelectConversat
               const expanded = row.id === expandedId;
               const detailId = `audit-detail-${row.id}`;
               const sentence = describeEvent(row);
-              const line = sentenceText(sentence);
               const toggle = () => setExpandedId(expanded ? null : row.id);
               return (
                 <div
@@ -350,7 +352,7 @@ export function AuditTable({ rows, total, loading, onLoadMore, onSelectConversat
                         {formatTimestamp(row.ts)}
                       </time>
                     </span>
-                    <span role="cell" className="min-w-0" title={line}>
+                    <span role="cell" className="min-w-0">
                       <Sentence sentence={sentence} />
                     </span>
                     <span role="cell" className="truncate">

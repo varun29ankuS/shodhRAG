@@ -384,10 +384,11 @@ export type InboxCommand = 'next' | 'previous' | 'open' | 'primary' | 'secondary
 /**
  * The panel's keys: J/K (or the arrows) move, Enter opens, A approves or
  * accepts, D denies or dismisses, U undoes the last dismissal. Keys with
- * Ctrl, Alt or Meta, and keys typed into a text field, are not the panel's.
+ * Ctrl, Alt or Meta, and keys typed into a text field, are not the panel's. A key held
+ * down only moves: it answers one item, not every one that follows.
  */
 export function inboxCommand(
-  event: { key: string; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean },
+  event: { key: string; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean; repeat?: boolean },
   inTextField = false,
 ): InboxCommand | null {
   if (event.ctrlKey || event.altKey || event.metaKey || inTextField) return null;
@@ -400,6 +401,13 @@ export function inboxCommand(
     case 'K':
     case 'ArrowUp':
       return 'previous';
+    default:
+      return event.repeat ? null : inboxAnswer(event.key);
+  }
+}
+
+function inboxAnswer(key: string): InboxCommand | null {
+  switch (key) {
     case 'Enter':
       return 'open';
     case 'a':

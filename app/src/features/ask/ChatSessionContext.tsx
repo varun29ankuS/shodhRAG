@@ -7,6 +7,7 @@ import { normalizeViewTab, VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import type { AgentEventEnvelope, NavigationTarget } from '../agent/events';
 import { navigationFromEvent, publishTarget } from '../agent/navigation';
+import { approvalGuard } from '../agent/approvalGuard';
 import { recordAnswerVisuals } from '../visuals/recording';
 import {
   answerText,
@@ -700,6 +701,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     }
     // Lifecycle changes and the start of the answer's check are applied at
     // once; streamed content waits for the frame.
+    if (event.type === 'approval_requested') approvalGuard.asked(event.stepId);
     enqueue(live, event, appliesAtOnce(event.type));
   }, [enqueue, offer]);
 
@@ -1078,6 +1080,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   const approve = useCallback((stepId: string, approved: boolean, forConversation = false, reviewToken?: string) => {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
+    if (!approvalGuard.answer(stepId, approved)) return;
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
       .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));

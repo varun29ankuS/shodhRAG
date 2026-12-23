@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
 import type { AgentEventEnvelope, ClaimCheck } from '../agent/events';
+import { approvalGuard } from '../agent/approvalGuard';
 import { CorrectionGuard, applyAuditedCorrection, citationCorrection, citeSuggested, sameCorrection } from '../agent/grounding';
 import type { CorrectionOutcome } from '../agent/grounding';
 import { recordCitationCorrection } from '../audit/api';
@@ -416,6 +417,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     // A side question never switches the app's view: the pop-out stays put.
     if (event.type === 'navigated') return;
     const immediate = event.type === 'run_started' || event.type === 'run_finished' || event.type === 'approval_requested';
+    if (event.type === 'approval_requested') approvalGuard.asked(event.stepId);
     enqueue(live, event, immediate);
   }, [enqueue]);
 
@@ -800,6 +802,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const approve = useCallback((stepId: string, approved: boolean, forConversation = false, reviewToken?: string) => {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
+    if (!approvalGuard.answer(stepId, approved)) return;
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
       .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));

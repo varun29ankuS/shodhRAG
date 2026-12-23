@@ -21,7 +21,8 @@ export type AuditEventType =
   | 'code_change'
   | 'citation_corrected'
   | 'scope_change'
-  | 'phone_link';
+  | 'phone_link'
+  | 'library_request';
 
 export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'question', label: 'Questions' },
@@ -39,6 +40,7 @@ export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'citation_corrected', label: 'Citations corrected' },
   { id: 'scope_change', label: 'Made global' },
   { id: 'phone_link', label: 'Phone' },
+  { id: 'library_request', label: 'Other apps' },
   { id: 'runtime_install', label: 'Runtime' },
   { id: 'retention_checkpoint', label: 'Retention' },
 ];
@@ -79,6 +81,8 @@ export function eventLabel(type: string): string {
       return 'Made global';
     case 'phone_link':
       return 'Phone';
+    case 'library_request':
+      return 'Other app';
     default:
       return type;
   }

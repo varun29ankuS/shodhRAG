@@ -76,6 +76,7 @@ const ENTRIES: readonly DescribedEvent[] = [
   },
   { eventType: 'settings_change', payload: { action: 'tables_preferences_change', old: { dailyCallCap: 30, diagnostics: false }, new: { dailyCallCap: 60, diagnostics: false }, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'code_mode_change', old: false, new: true, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'library_sharing_change', old: false, new: true, workspaces: ['Thesis'], via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'default_mode_change', old: 'ask', new: 'acceptEdits', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'close_to_tray', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'agent_idle_minutes', old: 10, new: 0, via: 'ui' } },
@@ -188,7 +189,26 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'clear_all_documents', outcome: 'refused', reason: 'Your phone cannot do this. Use Shodh on your computer.' } },
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'read_source_page', outcome: 'failed' } },
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'remove', outcome: 'done' } },
+  // The library shared with other AI apps
+  { eventType: 'library_request', payload: { client: 'claude-code', tool: 'connect', outcome: 'done', documents: 0 } },
+  { eventType: 'library_request', payload: { client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 3 } },
+  { eventType: 'library_request', payload: { client: 'cursor', tool: 'read_document', outcome: 'refused', reason: 'No shared document has this id.' } },
+  { eventType: 'library_request', payload: { client: 'cursor', tool: 'list_documents', outcome: 'failed' } },
+  { eventType: 'library_request', payload: { client: 'Unknown app', tool: 'unknown', outcome: 'stopped' } },
 ];
+
+test('a library request names the other app as its own claim, and what it did in words', () => {
+  const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'library_request', payload }));
+  assert.equal(said({ client: 'claude-code', tool: 'connect', outcome: 'done', documents: 0 }), 'Another app (claude-code) · Connected');
+  assert.equal(said({ client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 1 }), 'Another app (claude-code) · Searched the library · Passages from 1 document');
+  assert.equal(said({ client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 0 }), 'Another app (claude-code) · Searched the library · Nothing found');
+  assert.equal(said({ client: 'cursor', tool: 'constructor', outcome: 'refused' }), 'Another app (cursor) · Asked for something Shodh does not share · Refused');
+  // Every tool the server offers has words.
+  const rust = readFileSync(join(crateSrc, 'library_mcp', 'library.rs'), 'utf8');
+  const tools = [...rust.matchAll(/pub const (?:SEARCH_LIBRARY|READ_DOCUMENT|LIST_DOCUMENTS|CONNECT): &str = "([a-z_]+)";/g)].map(m => m[1]);
+  assert.equal(tools.length, 4);
+  for (const tool of tools) assert.doesNotMatch(said({ client: 'a', tool, outcome: 'done' }), /does not share/, tool);
+});
 
 test('a phone link entry names the phone and never a command id', () => {
   const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'phone_link', payload }));

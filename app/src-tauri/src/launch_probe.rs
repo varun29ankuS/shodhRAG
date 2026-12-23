@@ -444,6 +444,7 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// (the tour never continues past it). `inbox-sign-in-removed` is the Inbox open on the notice
 /// the launch posted: the launch job starts the profile with a settings file as 0.0.11 left it
 /// for a person answering with GitHub Copilot, so the real move off the removed sign-in runs.
+/// The [`LIBRARY_SHARING_SCENES`] are Settings' Library sharing card.
 /// `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
 /// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
@@ -470,6 +471,8 @@ pub const TOUR_SCENES: &[&str] = &[
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "code-map",
     "task-sheet",
     "issues-my",
@@ -526,8 +529,14 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "task-sheet",
 ];
+/// Settings → Tools & connections at its Library sharing card: on, with the sample project
+/// shared and an app that connected; then with how to connect Claude Code. Sharing is on
+/// while each is shown, and only then ([`set_sample_sharing`]).
+pub const LIBRARY_SHARING_SCENES: &[&str] = &["library-sharing", "library-sharing-connect"];
 /// The scene that shows an own server connected: its endpoint is in the settings while
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
 pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
@@ -1153,6 +1162,15 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, true)?;
             }
+            let sharing = LIBRARY_SHARING_SCENES.contains(view);
+            if sharing {
+                set_sample_sharing(app, data_dir, true)?;
+                wait_for("library sharing to start", 30, || {
+                    crate::library_share::is_listening(app)
+                })
+                .await?;
+                bridge_answers().await?;
+            }
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
@@ -1212,6 +1230,13 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             .await?;
             if seeded {
                 set_sample_endpoint(app, data_dir, false)?;
+            }
+            if sharing {
+                set_sample_sharing(app, data_dir, false)?;
+                wait_for("library sharing to stop", 30, || {
+                    !crate::library_share::is_listening(app)
+                })
+                .await?;
             }
         }
     }
@@ -1279,6 +1304,92 @@ fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(),
         })
         .map_err(|e| format!("the sample own server: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Shares the sample project's workspace with other apps (`on`), or nothing again. The
+/// change is broadcast as the card's switch broadcasts it, so the app listens, or stops.
+fn set_sample_sharing(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            s.library_sharing.enabled = on;
+            s.library_sharing.workspaces = if on {
+                vec![CODE_WORKSPACE_ID.to_string()]
+            } else {
+                Vec::new()
+            };
+            Ok(())
+        })
+        .map_err(|e| format!("the sample library sharing: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Starts this very program as another app starts its bridge, and asks it for the shared
+/// documents: the installed program, which has no console on Windows, must speak MCP on its
+/// pipes and reach the running app. The sample project is not indexed, so the answer that
+/// proves both is the app's own "no indexed documents".
+async fn bridge_answers() -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let failed = |what: &str, e: std::io::Error| format!("the library bridge {what}: {e}");
+    let exe = std::env::current_exe().map_err(|e| failed("has no program", e))?;
+    let mut child = tokio::process::Command::new(exe)
+        .arg(shodh_rag::library_mcp::BRIDGE_ARG)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| failed("did not start", e))?;
+    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("the library bridge has no pipes".to_string());
+    };
+    let mut lines = BufReader::new(output).lines();
+    let talk = async {
+        let mut answer = serde_json::Value::Null;
+        for message in [
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "1" } } }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "list_documents", "arguments": {} } }),
+        ] {
+            input
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            input
+                .flush()
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            let line = lines
+                .next_line()
+                .await
+                .map_err(|e| failed("does not answer", e))?
+                .ok_or("the library bridge ended without an answer")?;
+            answer = serde_json::from_str(&line)
+                .map_err(|e| format!("the library bridge said something else ({e}): {line}"))?;
+        }
+        Ok::<_, String>(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(30), talk)
+        .await
+        .map_err(|_| "the library bridge did not answer within 30 s".to_string())??;
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    if !text.contains("no indexed documents") {
+        return Err(format!("the library bridge did not reach Shodh: {answer}"));
+    }
+    drop(input);
+    let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .map_err(|_| "the library bridge did not end with its input".to_string())?
+        .map_err(|e| failed("ended badly", e))?;
+    if !status.success() {
+        return Err(format!("the library bridge ended with {status}"));
+    }
+    tracing::info!("Launch probe: the library bridge answered");
     Ok(())
 }
 
@@ -1715,7 +1826,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 72, "9 views and 27 scenes, in 2 themes");
+        assert_eq!(count, 76, "9 views and 29 scenes, in 2 themes");
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

@@ -16,6 +16,7 @@ import CodeSkillsSettings from '../../features/codeIntel/CodeSkillsSettings';
 import AppearanceSettings from '../AppearanceSettings';
 import SendKeySettings from '../SendKeySettings';
 import PhoneSettings from '../../features/phone/PhoneSettings';
+import LibrarySharing from '../../features/libraryShare/LibrarySharing';
 import { cn } from '../../lib/utils';
 import { useWorkspaces } from '../../features/workspaces/WorkspaceContext';
 import { useNavigationTarget } from '../../features/agent/useNavigationTarget';
@@ -216,7 +217,10 @@ export default function SettingsView({
                   <TableModelSettings />
                 </>
               ) : section === 'tools' ? (
-                <ToolsSettings />
+                <div className="flex flex-col gap-7">
+                  <LibrarySharing />
+                  <ToolsSettings />
+                </div>
               ) : section === 'code' ? (
                 <CodeSkillsSettings />
               ) : section === 'tables' ? (

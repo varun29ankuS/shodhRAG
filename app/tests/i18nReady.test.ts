@@ -26,7 +26,7 @@ const SETTINGS_FILES = [
   'components/TableModelSettings.tsx', 'components/EvidenceTableSettings.tsx', 'components/ScanReaderSettings.tsx',
   'components/ToolsSettings.tsx', 'components/AppearanceSettings.tsx', 'components/SendKeySettings.tsx',
   'features/modelPicker/ModelSettingsSection.tsx', 'features/codeIntel/CodeSkillsSettings.tsx',
-  'features/phone/PhoneSettings.tsx',
+  'features/phone/PhoneSettings.tsx', 'features/libraryShare/LibrarySharing.tsx',
 ];
 function migrated(file: string): boolean {
   if (!file.endsWith('.tsx')) return false;

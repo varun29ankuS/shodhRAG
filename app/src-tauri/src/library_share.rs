@@ -250,6 +250,16 @@ fn lock_error(state: &LibraryShareState) -> std::sync::MutexGuard<'_, Option<Str
     state.error.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether other apps can connect now (the launch test asks).
+pub fn is_listening(app: &AppHandle) -> bool {
+    app.try_state::<LibraryShareState>().is_some_and(|state| {
+        state
+            .server
+            .try_lock()
+            .is_ok_and(|server| server.as_ref().is_some_and(Server::is_running))
+    })
+}
+
 /// Close every connection as the app ends: a request in progress ends with a clear
 /// error in the other app.
 pub fn shutdown(app: &AppHandle) {

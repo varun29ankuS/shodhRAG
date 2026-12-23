@@ -14,7 +14,9 @@
 //!    (the page) and above it (the app); and logs the screen points, which
 //!    the launch job reads the screen's pixels at;
 //! 4. waits for the job to say it took its screenshot, then reports the pane
-//!    gone, as leaving Artifacts does, and checks both layers hid;
+//!    gone, as leaving Artifacts does, and checks both layers hid; then turns
+//!    library sharing on, asks for the library as another app does, through
+//!    this same program, and turns it off ([`library_bridge`]);
 //! 5. then, through the main window's own frontend ([`creator_finish`]): a
 //!    Creator build's moves as the assistant sends them (the page opening in
 //!    Artifacts, then the design check Creator runs before finishing, a real
@@ -402,6 +404,8 @@ async fn run(app: &AppHandle) -> Result<(), String> {
     if !hidden || !dock_hidden {
         return Err("a layer stayed up after the pane went".to_string());
     }
+
+    library_bridge(app, &data_dir).await?;
 
     creator_finish(app, &window, &data_dir, &creation).await?;
 
@@ -1169,7 +1173,6 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                     crate::library_share::is_listening(app)
                 })
                 .await?;
-                bridge_answers().await?;
             }
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
@@ -1325,10 +1328,53 @@ fn set_sample_sharing(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), 
     Ok(())
 }
 
+/// Library sharing in the installed app: the switch opens the channel, the installed
+/// program answers as another app's bridge ([`bridge_answers`]), the request is in the
+/// Activity log with that app's name, and off closes the channel.
+async fn library_bridge(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    use shodh_rag::audit::{AuditEventType, AuditQuery};
+
+    if crate::library_share::is_listening(app) {
+        return Err("the library was shared before anyone turned it on".to_string());
+    }
+    set_sample_sharing(app, data_dir, true)?;
+    wait_for("library sharing to start", 30, || {
+        crate::library_share::is_listening(app)
+    })
+    .await?;
+    bridge_answers().await?;
+    let log = app
+        .state::<crate::audit_commands::AuditState>()
+        .log()
+        .ok_or("the audit log is not open")?;
+    wait_for("the other app's request in the Activity log", 10, || {
+        let asked = log.query(&AuditQuery {
+            types: vec![AuditEventType::LibraryRequest],
+            ..AuditQuery::default()
+        });
+        asked.is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                row.principal == "app:claude-code"
+                    && row.payload["client"] == "claude-code"
+                    && row.payload["tool"] == "list_documents"
+                    && row.payload["outcome"] == "refused"
+            })
+        })
+    })
+    .await?;
+    set_sample_sharing(app, data_dir, false)?;
+    wait_for("library sharing to stop", 30, || {
+        !crate::library_share::is_listening(app)
+    })
+    .await?;
+    tracing::info!("Launch probe: library sharing answered another app and recorded it");
+    Ok(())
+}
+
 /// Starts this very program as another app starts its bridge, and asks it for the shared
 /// documents: the installed program, which has no console on Windows, must speak MCP on its
-/// pipes and reach the running app. The sample project is not indexed, so the answer that
-/// proves both is the app's own "no indexed documents".
+/// pipes and reach the running app. No workspace exists yet, so the answer that proves both
+/// is the app's own "No workspace is shared".
 async fn bridge_answers() -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1378,7 +1424,7 @@ async fn bridge_answers() -> Result<(), String> {
     let text = answer["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_default();
-    if !text.contains("no indexed documents") {
+    if !text.contains("No workspace is shared") {
         return Err(format!("the library bridge did not reach Shodh: {answer}"));
     }
     drop(input);
@@ -1389,7 +1435,6 @@ async fn bridge_answers() -> Result<(), String> {
     if !status.success() {
         return Err(format!("the library bridge ended with {status}"));
     }
-    tracing::info!("Launch probe: the library bridge answered");
     Ok(())
 }
 

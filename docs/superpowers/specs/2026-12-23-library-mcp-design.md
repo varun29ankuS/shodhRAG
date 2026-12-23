@@ -18,7 +18,7 @@ other AI app ──stdio (MCP)── bridge: the Shodh program with `library-mcp
 
 | Decision | Why |
 |---|---|
-| **The bridge is the Shodh program itself**, with the argument `library-mcp`, not a second binary. | A Windows GUI-subsystem program has no console, but it does use pipes handed to it as stdin and stdout, which is how every MCP client starts a server. Shodh's OCR worker already works this way. A second binary would need its own signing, installing and updating. The launch test asks the built program itself, on each release build. |
+| **The bridge is the Shodh program itself**, with the argument `library-mcp`, not a second binary. | A Windows GUI-subsystem program has no console, but it does use pipes handed to it as stdin and stdout, which is how every MCP client starts a server. Shodh's OCR worker already works this way. A second binary would need its own signing, installing and updating. The launch test of the Windows and macOS builds starts the built program this way and must get the app's answer (`library_bridge` in `launch_probe.rs`). |
 | The argument is read first in `main.rs`, before logging, Tauri and the single-instance check. | The bridge opens no window, index or model, and neither starts Shodh nor wakes it. |
 | The argument has no dashes. | PowerShell drops a `--` on its way through npm's `.ps1` shims; a word without dashes survives either way. |
 | **The bridge speaks MCP; the app does not.** The app answers one small request per connection. | `initialize` and `tools/list` work while Shodh is closed, so a client does not mark the server broken; only a tool call needs the app. Protocol revisions change without touching the app. |

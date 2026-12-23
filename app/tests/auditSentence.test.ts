@@ -77,6 +77,7 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'tables_preferences_change', old: { dailyCallCap: 30, diagnostics: false }, new: { dailyCallCap: 60, diagnostics: false }, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'code_mode_change', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'library_sharing_change', old: false, new: true, workspaces: ['Thesis'], via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'library_sharing_change', old: true, new: true, workspaces: ['Thesis', 'Papers'], via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'default_mode_change', old: 'ask', new: 'acceptEdits', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'close_to_tray', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'agent_idle_minutes', old: 10, new: 0, via: 'ui' } },
@@ -196,6 +197,14 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'library_request', payload: { client: 'cursor', tool: 'list_documents', outcome: 'failed' } },
   { eventType: 'library_request', payload: { client: 'Unknown app', tool: 'unknown', outcome: 'stopped' } },
 ];
+
+test('a library sharing change says what is shared, and the switch only when it moved', () => {
+  const said = (old: boolean, now: boolean, workspaces: string[]) =>
+    sentenceText(describeEvent({ eventType: 'settings_change', payload: { action: 'library_sharing_change', old, new: now, workspaces, via: 'ui' } }));
+  assert.equal(said(false, true, []), 'Settings changed · Library sharing: Off → On · No workspace shared');
+  assert.equal(said(true, true, ['Thesis', 'Papers']), 'Settings changed · Library sharing · Shared: Thesis, Papers');
+  assert.equal(said(true, false, ['Thesis']), 'Settings changed · Library sharing: On → Off');
+});
 
 test('a library request names the other app as its own claim, and what it did in words', () => {
   const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'library_request', payload }));

@@ -268,8 +268,9 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     case 'library_sharing_change': {
       const names = (Array.isArray(p.workspaces) ? p.workspaces : []).filter((name): name is string => typeof name === 'string');
       return sentence('connector', 'Settings changed', join([
-        change('Library sharing', onOff(p.old), onOff(p.new)),
-        p.new === true ? [text(names.length ? `Shared: ${clip(names.join(', '))}` : 'No workspace shared')] : [],
+        // Picking a workspace leaves the switch as it was: only what is shared changed.
+        p.old === p.new ? [text('Library sharing')] : change('Library sharing', onOff(p.old), onOff(p.new)),
+        p.new === true ? [text(names.length ? 'Shared: ' : ''), strong(names.length ? clip(names.join(', ')) : 'No workspace shared')] : [],
       ]));
     }
     case 'code_mode_change':

@@ -114,10 +114,11 @@ test('the Library sharing card has its scenes, sharing on only while they show',
   for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
   assert.match(host, /const LIBRARY_SHARING_SCENES = new Set\(\['library-sharing', 'library-sharing-connect'\]\);/);
   assert.match(host, /requestSettingsSection\('tools'\);/);
-  // On before the scene is asked for and off after its picture; while it is on, the
-  // installed program itself is started as another app starts it, and must be answered.
+  // On before the scene is asked for and off after its picture.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// Puts the sample own server'));
-  assert.match(tour, /if sharing \{\s*set_sample_sharing\(app, data_dir, true\)\?;[\s\S]*?bridge_answers\(\)\.await\?;/);
+  assert.match(tour, /if sharing \{\s*set_sample_sharing\(app, data_dir, true\)\?;/);
+  // The app it lists is the one the probe itself connected, through the installed program.
+  assert.match(probe, /library_bridge\(app, &data_dir\)\.await\?;\s*creator_finish\(/);
   assert.match(tour, /if sharing \{\s*set_sample_sharing\(app, data_dir, false\)\?;/);
 });
 

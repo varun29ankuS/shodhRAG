@@ -1968,6 +1968,22 @@ mod tests {
             .collect()
     }
 
+    /// The change a backup is missing may have been turning library sharing off.
+    #[test]
+    fn library_sharing_does_not_come_back_on_from_a_backup() {
+        let mut saved = AppSettings::default();
+        saved.library_sharing.enabled = true;
+        saved.library_sharing.workspaces = vec!["ws-1".to_string()];
+        let back = recovered(saved);
+        assert!(!back.library_sharing.enabled);
+        assert_eq!(
+            back.library_sharing.workspaces,
+            ["ws-1"],
+            "the choice is kept"
+        );
+        assert!(back.policy.local_only);
+    }
+
     /// The one Local-only reading of downloads, the MCP pool, previews and sessions:
     /// it follows the setting, and settings that cannot be read count as on.
     #[test]
@@ -2067,6 +2083,7 @@ mod tests {
             loaded.policy.local_only,
             "fails closed until the user checks"
         );
+        assert!(!loaded.library_sharing.enabled);
         assert!(
             loaded.models.env_keys_migrated,
             "a removed key is not copied back"

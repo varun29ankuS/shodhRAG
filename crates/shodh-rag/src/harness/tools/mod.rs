@@ -1160,7 +1160,6 @@ impl Drop for PendingGuard<'_> {
         self.gate.lock().remove(&self.step_id);
         self.gate.lock_offered().remove(&self.step_id);
         self.gate.lock_own_prompts().remove(&self.step_id);
-        self.gate.lock_review_tokens().remove(&self.step_id);
     }
 }
 
@@ -1814,6 +1813,10 @@ impl ToolRegistry {
             };
             let decision = approvals.wait(&ctx.step_id).await;
             abandoned.armed = false;
+            if tool.needs_person() {
+                // It proved where the yes came from; nothing else asks for it.
+                approvals.take_review_token(&ctx.step_id);
+            }
             drop(abandoned);
             let who = match decision {
                 ApprovalDecision::Approved | ApprovalDecision::Denied => ctx.audit_principal(),

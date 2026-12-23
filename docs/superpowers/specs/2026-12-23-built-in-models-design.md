@@ -12,7 +12,7 @@ One click in **Settings → Models** (or the first run) gets a local model that 
 | Bundling | downloaded on the click, never in the installer | Most people who connect a cloud model never need it. |
 | Path to the model | the existing OpenAI-compatible path: a provider block in the runtime's `models.yml` | Chats, automations, tables and memory learning share one road. |
 | How many | one server, one answer at a time, 32,768 tokens of context | Two models do not fit in the memory of the computers this is for. A switch waits for the running answer. |
-| Processor | graphics first, for at most 4 minutes; if it does not start, cannot answer one word, or its server ends by itself later, the processor, remembered until Shodh restarts | A driver that fails must not leave the person without a model. |
+| Processor | graphics only when the engine lists a real device (`--list-devices`, without software ones); integrated graphics are measured against the processor once and the faster one is kept; graphics that do not start in 4 minutes, cannot answer one word, or whose server ends by itself later leave the processor, until Shodh restarts | The engine's log says "offloaded to GPU" with no graphics at all. A driver that fails must not leave the person without a model. |
 | Unloading | after 10 minutes idle the server drops the model and loads it again on the next request | The memory goes back to the person's other apps. |
 | Old provider | removed, with `llama-cpp-2` | Nothing else used it. |
 | Existing GGUF setting | nothing to carry over | The path was only ever held in memory, and its commands were gone before 0.0.1. **Choose file** adds an own GGUF. |
@@ -41,10 +41,17 @@ Considered and left out: Gemma 4 26B A4B (14.6 GB, a good second choice for 32 G
 The assistant's full prompt and its roughly 100 tools could fill most of a 32,768-token context, and a processor would read them for minutes. `AgentProfile::for_small_context` gives a built-in model:
 
 - `SHORT_INSTRUCTIONS`: the rules on searching first, citing passages, treating document text as data and honest answers are the same text as in the full prompt (shared macros in `profile.rs`); the rest is shorter.
-- `SHORT_TOOLS`: 24 tools. For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
+- `SHORT_TOOLS`: 21 tools. At most 8 calls an answer; a model that goes on after being told to answer is ended, and the chat says so. For anything else the model says where in the app it is done. Tools of MCP servers the person connected are still added.
 - Tool results of at most 10,000 characters instead of 24,000.
 
 The prompt's text is the same every time, so the server reads it once and reuses it for the next question and the next chat. A conversation that still outgrows the context is compacted by the agent runtime, which recognises `llama-server`'s message.
+
+## Speed (`speed.rs`, `prefix.rs`)
+
+- **Where it runs.** A card with memory of its own that holds the model is used unmeasured, as is Metal. Otherwise the first start reads 512 tokens and writes 24 on each and keeps the faster (10% in favour of the processor) in `local-models/speed.json`, for that model file, engine, device and driver. The card says **Comparing speeds** meanwhile.
+- **What it reads first.** The tools and rules are the same in every chat. The model reads them once, right after **Use** or with the first question; the server's state (about 130 MB for the 2B) is saved in `local-models/read` and loaded in a fraction of a second at the next start, after an idle unload and for a new chat. It holds Shodh's own text only, never a question, an answer or a document. The four used last are kept.
+- **How much.** `HostTool::short` gives a small context a one-line description and only the usual arguments; limits are left out of the schema and still checked. omp's added argument on every tool is off for these models.
+- **What the person sees.** `builtin-model-reading` carries how far it is: **Preparing 40%** with **Stop** on the card, **Reading 40%** in the chat, where Esc stops it.
 
 ## Parts later work reuses
 
@@ -66,7 +73,7 @@ The prompt's text is the same every time, so the server reads it once and reuses
 
 ## States
 
-The click installs the agent runtime too when it is missing: without it no model can use tools. `builtin_model_status` is the whole state; the card (`features/builtinModel`) draws one of: not downloaded, partly downloaded, downloading, getting the agent runtime, starting, ready, engine missing, failed (reason and **Try again**), file missing. The model that answers is always shown; another model's failure is on its own row. **Stop** works at every step (`builtin_model_stop`): what arrived is kept, and a stop is not a failure, in any window. Nothing runs at app start.
+The click installs the agent runtime too when it is missing: without it no model can use tools. `builtin_model_status` is the whole state; the card (`features/builtinModel`) draws one of: not downloaded, partly downloaded, downloading, getting the agent runtime, starting, comparing speeds, preparing, ready, engine missing, failed (reason and **Try again**), file missing. The model that answers is always shown; another model's failure is on its own row. **Stop** works at every step (`builtin_model_stop`): what arrived is kept, and a stop is not a failure, in any window. Nothing runs at app start.
 
 ## Proof
 
@@ -77,5 +84,6 @@ The click installs the agent runtime too when it is missing: without it no model
 ## Limits
 
 - CI has no discrete graphics card, so Vulkan on real cards is not proven there.
-- Reading a long first prompt on a processor alone can take minutes. The runtime's wait is 20 minutes for this provider; the chat shows it is working.
+- What a search returns is new each time and is read at the processor's speed. The runtime's wait is 20 minutes for this provider; the chat shows how far it is.
+- Integrated graphics are not on CI either: the choice is measured on the person's own computer.
 - The Windows server needs Microsoft's C++ runtime. Shodh ships it beside `Shodh.exe` and puts that folder on the server's path.

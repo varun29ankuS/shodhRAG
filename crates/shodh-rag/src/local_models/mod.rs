@@ -18,13 +18,16 @@ pub mod gguf;
 pub mod install;
 #[cfg(test)]
 mod live_tests;
+pub mod prefix;
 pub mod process;
 pub mod server;
+pub mod speed;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -38,8 +41,9 @@ use crate::embeddings::model_store::{
 };
 use crate::harness::model::{EnvValue, Secret};
 use catalog::{ModelEntry, ModelFile, Sampling, MODELS};
+use prefix::Prefix;
 use process::GuardCommand;
-use server::{Launch, Processor, Server, StartError};
+use server::{Launch, Processor, Server, StartError, Watch};
 
 /// The runtime's (omp) provider id of the built-in models.
 pub const OMP_PROVIDER: &str = "shodh-builtin";
@@ -59,6 +63,10 @@ const OWN_MODELS: &str = "own.json";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 /// For the one-word answer that proves a graphics card works.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(120);
+/// For measuring how fast a model is: slower than this is too slow.
+const MEASURE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The slot of the one answer at a time.
+const SLOT: &str = "slots/0";
 
 /// A failure, in words for the person.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -157,9 +165,18 @@ pub enum OnDisk {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum RunState {
     Stopped,
-    Starting { model: String },
+    Starting { model: String, step: StartStep },
     Ready { model: String, processor: Processor },
     Failed { model: String, reason: String },
+}
+
+/// The step a start is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StartStep {
+    Loading,
+    /// The first time only: the graphics and the processor are compared.
+    Comparing,
 }
 
 /// The step a download is at.
@@ -182,6 +199,7 @@ pub struct DownloadProgress {
 
 struct Running {
     model: String,
+    path: PathBuf,
     server: Server,
     context: u32,
     /// Which start this is: another start is another server, even on the same port.
@@ -299,6 +317,80 @@ impl Connection {
 }
 
 type Changed = Box<dyn Fn() + Send + Sync>;
+type TellReading = Box<dyn Fn(Option<Reading>) + Send + Sync>;
+
+/// How far the model is with the prompt it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Reading {
+    /// 0 to 1.
+    pub progress: f32,
+    /// The fixed text of a chat ([`LocalModels::prepare`]), not a question.
+    pub ahead: bool,
+}
+
+/// What the running server's log says while it runs.
+#[derive(Default)]
+struct Watched {
+    /// How far the model is with the prompt it reads now.
+    reading: Mutex<Option<Reading>>,
+    /// Whether that is the fixed text of a chat.
+    ahead: AtomicBool,
+    /// The fixed texts it has read since it loaded ([`prefix`]), by file name.
+    read: Mutex<HashSet<String>>,
+    on_reading: OnceLock<TellReading>,
+    log: Option<Watch>,
+}
+
+impl Watched {
+    fn line(&self, line: &str) {
+        if let Some(log) = &self.log {
+            (log.0)(line);
+        }
+        if let Some(progress) = prefix::progress(line) {
+            self.set_reading(Some(progress));
+        } else if ["prompt eval time", "n_decoded", "stop processing"]
+            .iter()
+            .any(|end| line.contains(end))
+        {
+            self.set_reading(None);
+        } else if line.contains("entering sleeping state") {
+            // Unloaded: what it had read is gone with it.
+            lock(&self.read).clear();
+        }
+    }
+
+    fn set_reading(&self, progress: Option<f32>) {
+        let reading = progress.map(|progress| Reading {
+            progress,
+            ahead: self.ahead.load(Ordering::SeqCst),
+        });
+        let before = std::mem::replace(&mut *lock(&self.reading), reading);
+        if before != reading {
+            if let Some(tell) = self.on_reading.get() {
+                tell(reading);
+            }
+        }
+    }
+
+    /// The model reads the fixed text of a chat now, or no longer.
+    fn set_ahead(&self, ahead: bool) {
+        self.ahead.store(ahead, Ordering::SeqCst);
+        self.set_reading(ahead.then_some(0.0));
+    }
+
+    /// The server is another one, or none.
+    fn reset(&self) {
+        lock(&self.read).clear();
+        self.set_reading(None);
+    }
+}
+
+/// The graphics a model may run on.
+struct Graphics {
+    devices: Vec<speed::Device>,
+    /// The engine's names of the ones to use; all it finds when `None`.
+    only: Option<String>,
+}
 type InUse = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The models on this computer and the one server that runs them.
@@ -323,10 +415,16 @@ pub struct LocalModels {
     idle_unload: Duration,
     /// How an own model picks its words; its file's or llama.cpp's way when `None`.
     own_sampling: Option<Sampling>,
-    /// llama.cpp's names of the graphics devices to use; every one when `None`.
+    /// llama.cpp's names of the graphics devices to use, taken as they are: for tests.
+    /// `None`: what this computer has.
     devices: Option<String>,
     /// How long the graphics card may take to load a model.
     graphics_wait: Duration,
+    watched: Arc<Watched>,
+    /// Held while a fixed text is read or loaded ([`LocalModels::prepare`]).
+    preparing: tokio::sync::Mutex<()>,
+    /// Stops that.
+    stop_preparing: Mutex<CancellationToken>,
 }
 
 impl std::fmt::Debug for LocalModels {
@@ -383,6 +481,20 @@ impl LocalModels {
             own_sampling: None,
             devices: None,
             graphics_wait: server::GRAPHICS_LOAD_TIMEOUT,
+            watched: Arc::default(),
+            preparing: tokio::sync::Mutex::new(()),
+            stop_preparing: Mutex::new(CancellationToken::new()),
+        }
+    }
+
+    /// Give every line of the server's log to `watch`: for tests that measure.
+    pub fn with_log(self, watch: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        Self {
+            watched: Arc::new(Watched {
+                log: Some(Watch(Arc::new(watch))),
+                ..Watched::default()
+            }),
+            ..self
         }
     }
 
@@ -828,8 +940,10 @@ impl LocalModels {
             .ok_or(LocalModelError::EngineMissing)?;
         self.note_lost_graphics();
         self.end_if(|_| true).await?;
+        self.watched.reset();
         self.set_state(RunState::Starting {
             model: id.to_string(),
+            step: StartStep::Loading,
         });
         match self.start(&model, engine, stop).await {
             Ok(running) => {
@@ -874,22 +988,73 @@ impl LocalModels {
         }
     }
 
-    /// Start `model` on the graphics card, else on the processor.
+    /// The graphics this computer has for the engine; `None` when there are none.
+    async fn graphics(&self, engine: &install::Engine) -> Result<Option<Graphics>, StartError> {
+        if self.devices.is_some() {
+            return Ok(Some(Graphics {
+                devices: Vec::new(),
+                only: self.devices.clone(),
+            }));
+        }
+        // Apple silicon's graphics (Metal) are in the engine itself.
+        if cfg!(target_os = "macos") {
+            return Ok(Some(Graphics {
+                devices: Vec::new(),
+                only: None,
+            }));
+        }
+        if engine.graphics_library.is_none() {
+            return Ok(None);
+        }
+        let (engine, guard) = (engine.clone(), self.guard.clone());
+        let lines = tokio::task::spawn_blocking(move || server::list_devices(&engine, &guard))
+            .await
+            .map_err(|e| StartError::Spawn(e.to_string()))??;
+        let (devices, others) = speed::graphics_devices(&lines);
+        tracing::info!(?devices, "graphics for the built-in model");
+        let names: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+        let only = others.then(|| names.join(","));
+        Ok((!devices.is_empty()).then_some(Graphics { devices, only }))
+    }
+
+    /// Start `model` where it runs fastest: on the graphics or on the processor, which
+    /// also takes over when the graphics fail.
     async fn start(
         &self,
         model: &Model,
         engine: install::Engine,
         stop: &CancellationToken,
     ) -> Result<Running, LocalModelError> {
-        // Only macOS has its graphics support (Metal) in the engine itself.
-        let has_graphics = engine.graphics_library.is_some() || cfg!(target_os = "macos");
         let mut failed = None;
-        if has_graphics && self.graphics_failure().is_none() {
-            match self
-                .attempt(model, &engine, Processor::Graphics, stop)
-                .await
-            {
-                Ok(running) => return Ok(running),
+        let mut graphics = None;
+        if self.graphics_failure().is_none() {
+            match self.graphics(&engine).await {
+                Ok(found) => graphics = found,
+                Err(e) => failed = Some(e.to_string()),
+            }
+        }
+        let size = std::fs::metadata(&model.path).map_or(0, |file| file.len());
+        // Integrated graphics may be the slower ones: measured once.
+        let key = graphics
+            .as_ref()
+            .filter(|_| !cfg!(target_os = "macos") && !card_holds(size))
+            .map(|g| speed::key(&model.path, size, &g.devices));
+        let choice = key
+            .as_deref()
+            .and_then(|key| speed::remembered(&self.root, key));
+        if choice.is_some_and(|c| c.processor == Processor::Cpu) {
+            graphics = None;
+        }
+        if let Some(graphics) = &graphics {
+            match self.attempt(model, &engine, Some(graphics), stop).await {
+                Ok(running) => match key.filter(|_| choice.is_none()) {
+                    Some(key) if running.server.processor == Processor::Graphics => {
+                        return self
+                            .faster(model, &engine, graphics, running, &key, stop)
+                            .await
+                    }
+                    _ => return Ok(running),
+                },
                 Err(
                     e @ (StartError::MissingRuntime | StartError::NoTools | StartError::Stopped),
                 ) => return Err(e.into()),
@@ -904,7 +1069,7 @@ impl LocalModels {
         if instead_of_graphics && !memory_holds(&model.path) {
             return Err(StartError::Memory.into());
         }
-        let running = self.attempt(model, &engine, Processor::Cpu, stop).await?;
+        let running = self.attempt(model, &engine, None, stop).await?;
         // Only now is it the card: a model that starts on neither says nothing of it.
         if failed.is_some() {
             *lock(&self.graphics_failure) = failed;
@@ -912,24 +1077,202 @@ impl LocalModels {
         Ok(running)
     }
 
+    /// Measure the model on the graphics, where it runs now, and on the processor;
+    /// remember the faster one and leave the model running there.
+    async fn faster(
+        &self,
+        model: &Model,
+        engine: &install::Engine,
+        graphics: &Graphics,
+        on_graphics: Running,
+        key: &str,
+        stop: &CancellationToken,
+    ) -> Result<Running, LocalModelError> {
+        if !memory_holds(&model.path) {
+            return Ok(on_graphics);
+        }
+        self.set_state(RunState::Starting {
+            model: model.id.clone(),
+            step: StartStep::Comparing,
+        });
+        let graphics_speed = measure(&on_graphics.server, stop).await?;
+        // One at a time: two would share the memory, and slow each other down.
+        end(on_graphics).await?;
+        let on_cpu = match self.attempt(model, engine, None, stop).await {
+            Ok(running) => Some(running),
+            Err(StartError::Stopped) => return Err(LocalModelError::Cancelled),
+            Err(e) => {
+                tracing::warn!(error = %e, "the processor can't run the model");
+                None
+            }
+        };
+        let cpu_speed = match &on_cpu {
+            Some(running) => measure(&running.server, stop).await?,
+            None => None,
+        };
+        let choice = speed::Choice::new(graphics_speed, cpu_speed);
+        tracing::info!(model = %model.id, ?choice, "compared the graphics and the processor");
+        match on_cpu {
+            Some(running) if choice.processor == Processor::Cpu => {
+                speed::remember(&self.root, key, choice);
+                Ok(running)
+            }
+            on_cpu => {
+                if let Some(running) = on_cpu {
+                    speed::remember(&self.root, key, choice);
+                    end(running).await?;
+                }
+                match self.attempt(model, engine, Some(graphics), stop).await {
+                    Ok(running) => Ok(running),
+                    Err(StartError::Stopped) => Err(LocalModelError::Cancelled),
+                    // It ran there a minute ago; the processor did too.
+                    Err(e) => {
+                        tracing::warn!(error = %e, "the graphics card can't run the model again; the processor will");
+                        *lock(&self.graphics_failure) = Some(e.to_string());
+                        Ok(self.attempt(model, engine, None, stop).await?)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- The fixed text of a chat -------------------------------------------
+
+    /// Tell `tell` how far the model is with the prompt it reads, and `None`
+    /// once it has. The first caller stays.
+    pub fn on_reading(&self, tell: impl Fn(Option<Reading>) + Send + Sync + 'static) {
+        let _ = self.watched.on_reading.set(Box::new(tell));
+    }
+
+    /// How far the model is with the prompt it reads now.
+    pub fn reading(&self) -> Option<Reading> {
+        *lock(&self.watched.reading)
+    }
+
+    /// Have the model read the fixed text of a chat, so a question only adds its own.
+    /// Nothing to do when it has since it loaded; loaded when an earlier start read it.
+    /// What fails here only costs time: the question brings the same text. `false` when
+    /// it was stopped.
+    pub async fn prepare(&self, connection: &Connection, prefix: &Prefix) -> bool {
+        let stop = lock(&self.stop_preparing).clone();
+        let _turn = self.preparing.lock().await;
+        let prepared = tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            prepared = self.read_prefix(&connection.0, prefix) => Some(prepared),
+        };
+        self.watched.set_ahead(false);
+        let Some(prepared) = prepared else {
+            return false;
+        };
+        if let Err(e) = prepared {
+            tracing::warn!(error = %e, "the fixed text of a chat was not read ahead");
+        }
+        true
+    }
+
+    /// Stop [`LocalModels::prepare`], if it runs.
+    pub fn stop_preparing(&self) {
+        std::mem::take(&mut *lock(&self.stop_preparing)).cancel();
+    }
+
+    async fn read_prefix(&self, running: &Running, prefix: &Prefix) -> Result<(), StartError> {
+        let client = client().map_err(StartError::NoAnswer)?;
+        let server = &running.server;
+        let post = |path: String, body: Value| server_post(&client, server, path, body);
+        let rendered = post("apply-template".to_string(), prefix.template_request()).await?;
+        let text = prefix
+            .cut(&rendered)
+            .ok_or_else(|| StartError::NoAnswer("its format changes the text".into()))?;
+        let size = std::fs::metadata(&running.path).map_or(0, |file| file.len());
+        let name = prefix::file_name(
+            &text,
+            &running.path,
+            size,
+            running.context,
+            server.processor,
+        );
+        if lock(&self.watched.read).contains(&name) {
+            return Ok(());
+        }
+        let folder = prefix::folder(&self.root);
+        let file = folder.join(&name);
+        let restored = file.is_file()
+            && match post(format!("{SLOT}?action=restore"), json!({"filename": name})).await {
+                Ok(_) => {
+                    // Kept longest: used last.
+                    let touched = std::fs::File::options()
+                        .write(true)
+                        .open(&file)
+                        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+                    if let Err(e) = touched {
+                        tracing::debug!(error = %e, "a text's file could not be marked as used");
+                    }
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "a text the model had read could not be loaded");
+                    if let Err(e) = std::fs::remove_file(&file) {
+                        tracing::debug!(error = %e, "its file could not be removed");
+                    }
+                    false
+                }
+            };
+        if !restored {
+            self.watched.set_ahead(true);
+            post(
+                "completion".to_string(),
+                json!({"prompt": text, "n_predict": 0, "cache_prompt": true}),
+            )
+            .await?;
+            // Saved under another name first: a file cut short is never loaded.
+            let part = format!("{name}.part");
+            let saved = post(format!("{SLOT}?action=save"), json!({"filename": part}))
+                .await
+                .and_then(|_| {
+                    std::fs::rename(folder.join(&part), &file)
+                        .map_err(|e| StartError::NoAnswer(e.to_string()))
+                });
+            if let Err(e) = saved {
+                tracing::warn!(error = %e, "what the model read could not be kept");
+            }
+            prefix::tidy(&folder);
+        }
+        lock(&self.watched.read).insert(name);
+        Ok(())
+    }
+
     async fn attempt(
         &self,
         model: &Model,
         engine: &install::Engine,
-        processor: Processor,
+        graphics: Option<&Graphics>,
         stop: &CancellationToken,
     ) -> Result<Running, StartError> {
+        let processor = match graphics {
+            Some(_) => Processor::Graphics,
+            None => Processor::Cpu,
+        };
         let load_timeout = match processor {
             Processor::Graphics => self.graphics_wait,
             Processor::Cpu => server::LOAD_TIMEOUT,
         };
         let loading = stop.clone();
+        let watched = self.watched.clone();
+        let read_folder = prefix::folder(&self.root);
+        let read_folder = match std::fs::create_dir_all(&read_folder) {
+            Ok(()) => Some(read_folder),
+            Err(e) => {
+                tracing::warn!(error = %e, "what the model reads can't be kept");
+                None
+            }
+        };
         let (engine, path, alias, guard, devices, sampling, idle_unload) = (
             engine.clone(),
             model.path.clone(),
             model.id.clone(),
             self.guard.clone(),
-            self.devices.clone(),
+            graphics.and_then(|g| g.only.clone()),
             model.sampling,
             self.idle_unload,
         );
@@ -943,9 +1286,11 @@ impl LocalModels {
                 processor,
                 devices: devices.as_deref(),
                 idle_unload,
+                read_folder: read_folder.as_deref(),
                 load_timeout,
                 stop: &loading,
                 guard: &guard,
+                watch: Watch(Arc::new(move |line| watched.line(line))),
             })
         })
         .await
@@ -965,6 +1310,7 @@ impl LocalModels {
         }?;
         Ok(Running {
             model: model.id.clone(),
+            path: model.path.clone(),
             server,
             context,
             start: self.starts.fetch_add(1, Ordering::Relaxed) + 1,
@@ -981,6 +1327,64 @@ fn memory_holds(path: &Path) -> bool {
         }
         _ => true,
     }
+}
+
+/// Whether a graphics card with memory of its own holds a model of `size` bytes.
+fn card_holds(size: u64) -> bool {
+    computer::detect()
+        .is_some_and(|computer| catalog::fits_on_card(size, catalog::CONTEXT_TOKENS, &computer))
+}
+
+/// End a server that nothing uses yet. Ending a process waits for it.
+async fn end(running: Running) -> Result<(), LocalModelError> {
+    tokio::task::spawn_blocking(move || running.server.stop())
+        .await
+        .map_err(|e| LocalModelError::io("The model couldn't be stopped", e))
+}
+
+/// How fast the server's model is; `None` when it did not finish in
+/// [`MEASURE_TIMEOUT`] or failed.
+async fn measure(
+    server: &Server,
+    stop: &CancellationToken,
+) -> Result<Option<speed::Speed>, LocalModelError> {
+    let client = client().map_err(StartError::NoAnswer)?;
+    let answer = tokio::select! {
+        biased;
+        () = stop.cancelled() => return Err(LocalModelError::Cancelled),
+        answer = tokio::time::timeout(
+            MEASURE_TIMEOUT,
+            server_post(&client, server, "completion".to_string(), speed::Speed::request()),
+        ) => answer,
+    };
+    Ok(match answer {
+        Ok(Ok(answer)) => speed::Speed::of(&answer),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "a model's speed could not be measured");
+            None
+        }
+        Err(_) => None,
+    })
+}
+
+/// Send `body` to the server and return its answer.
+async fn server_post(
+    client: &reqwest::Client,
+    server: &Server,
+    path: String,
+    body: Value,
+) -> Result<Value, StartError> {
+    client
+        .post(format!("{}/{path}", server.address()))
+        .bearer_auth(server.key.expose())
+        .json(&body)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(no_answer)?
+        .json()
+        .await
+        .map_err(no_answer)
 }
 
 /// An own model's id: its file name in the characters an id may have, and a digest

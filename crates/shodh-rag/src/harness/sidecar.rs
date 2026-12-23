@@ -746,6 +746,11 @@ pub fn provider_overlay_config(provider: &str) -> Value {
             "reserveTokens": crate::local_models::MAX_OUTPUT_TOKENS,
             "keepRecentTokens": 6000,
         });
+        // An argument omp adds to every tool, and the model's file name: words to read
+        // (and, for every call, to write) that change nothing. A step then shows its
+        // tool's own label.
+        config["tools"] = json!({ "intentTracing": false });
+        config["includeModelInPrompt"] = json!(false);
     }
     config
 }
@@ -1848,7 +1853,9 @@ mod tests {
         assert!(own.iter().any(|p| p == "shodh-custom"));
         // Only a built-in model's window needs its own compaction limits.
         assert!(provider_overlay_config("shodh-sarvam")["compaction"].is_null());
+        assert!(provider_overlay_config("shodh-sarvam")["tools"].is_null());
         let built_in = provider_overlay_config(crate::local_models::OMP_PROVIDER);
+        assert_eq!(built_in["tools"]["intentTracing"], json!(false));
         let limit = |name: &str| built_in["compaction"][name].as_u64().unwrap();
         assert!(
             limit("reserveTokens") + limit("keepRecentTokens")

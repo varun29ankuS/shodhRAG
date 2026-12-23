@@ -35,7 +35,7 @@ function actionLabel(state: ModelState): string | null {
 }
 
 /** Something runs for the model that can be stopped. */
-const working = (state: ModelState): state is Extract<ModelState, { stopping: boolean }> => state.kind === 'downloading' || state.kind === 'runtime' || state.kind === 'starting';
+const working = (state: ModelState): state is Extract<ModelState, { stopping: boolean }> => state.kind === 'downloading' || state.kind === 'runtime' || state.kind === 'starting' || state.kind === 'reading';
 
 function StopButton({ stopping }: { stopping: boolean }) {
   return (
@@ -164,6 +164,17 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
           done={percent(state)}
         />
       );
+    case 'reading': {
+      const done = percent({ bytes: state.progress, total: 1 });
+      return (
+        <Bar
+          label={tr('settings.builtInModel.preparing')}
+          step={state.stopping ? tr('settings.builtInModel.stopping') : tr('settings.builtInModel.preparing')}
+          detail={tr('settings.builtInModel.percent', { done })}
+          done={done}
+        />
+      );
+    }
     case 'engineMissing':
       return <Failure reason={tr('settings.builtInModel.engineMissing')} />;
     case 'partial':
@@ -176,7 +187,11 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
       return (
         <p role="status" className="m-0 flex items-center gap-2 text-small text-shodh-text-secondary">
           <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          {state.stopping ? tr('settings.builtInModel.stopping') : tr('settings.builtInModel.starting')}
+          {state.stopping
+            ? tr('settings.builtInModel.stopping')
+            : state.step === 'comparing'
+              ? tr('settings.builtInModel.comparing')
+              : tr('settings.builtInModel.starting')}
         </p>
       );
     case 'ready':

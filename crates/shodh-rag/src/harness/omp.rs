@@ -95,6 +95,8 @@ struct ActiveRun {
     /// Provider error of the latest assistant turn (`stopReason: "error"`); a
     /// later successful turn clears it.
     turn_error: Option<String>,
+    /// Why Shodh is ending the run itself ([`NormaliserState::end_because`]).
+    ending: Option<String>,
     /// Text by assistant message, in order, as it was shown.
     messages: Vec<(String, String)>,
     answer_chars: usize,
@@ -234,6 +236,20 @@ impl NormaliserState {
         }
     }
 
+    /// Shodh is about to abort the active run for `reason`, which the user then reads
+    /// instead of "Interrupted". False when there is no turn to abort, or one already
+    /// being aborted. An answer that completes first is kept, as is the answer a
+    /// follow-up turn was only to improve.
+    pub fn end_because(&mut self, reason: &str) -> bool {
+        match self.run.as_mut() {
+            Some(run) if !run.held && run.ending.is_none() => {
+                run.ending = Some(reason.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Start a run for a freshly sent prompt and return its `RunStarted`.
     pub fn begin_run(
         &mut self,
@@ -255,6 +271,7 @@ impl NormaliserState {
             error: None,
             retryable: None,
             turn_error: None,
+            ending: None,
             messages: Vec::new(),
             answer_chars: 0,
             interim: HashSet::new(),
@@ -378,8 +395,18 @@ impl NormaliserState {
             (RunStatus::Completed, None, Some(turn_error)) => (RunStatus::Error, Some(turn_error)),
             (status, error, _) => (status, error),
         };
+        // Shodh ended it: not the user's stop, nor a failure of the model's provider.
+        let ending = run.ending.filter(|_| status != RunStatus::Completed);
+        let ended_here = ending.is_some();
+        let (status, error) = match ending {
+            Some(_) if run.follow_up => (RunStatus::Completed, None),
+            Some(reason) => (RunStatus::Error, Some(reason)),
+            None => (status, error),
+        };
         let provider_error = match (status, error.as_deref()) {
-            (RunStatus::Error, Some(message)) => Some(classify(message, run.retryable, now_ms)),
+            (RunStatus::Error, Some(message)) if !ended_here => {
+                Some(classify(message, run.retryable, now_ms))
+            }
             _ => None,
         };
         // Classified on the full text; shown and logged cut and without
@@ -1944,6 +1971,32 @@ mod tests {
             normalise(&failed, &mut state, 2).last(),
             Some(AgentEvent::RunFinished {
                 status: RunStatus::Aborted,
+                ..
+            })
+        ));
+    }
+
+    /// The answer stands when only the turn that was to improve it is ended.
+    #[test]
+    fn ending_a_follow_up_turn_keeps_the_answer() {
+        let mut state = NormaliserState::new(catalog());
+        state.set_hold_completion(true);
+        state.begin_run("r", "s", "m", "p1", 0);
+        normalise(&completed("p1"), &mut state, 1);
+        assert!(!state.end_because("held: no turn to end"));
+        let held = state.take_settled().unwrap();
+        assert!(state.resume_held("r", held.generation, "p2"));
+        assert!(state.end_because("No answer"));
+        assert!(!state.end_because("again"));
+        let aborted = parse_frame(
+            r#"{"type":"prompt_result","id":"p2","agentInvoked":true,"status":"aborted"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            normalise(&aborted, &mut state, 2).last(),
+            Some(AgentEvent::RunFinished {
+                status: RunStatus::Completed,
+                error: None,
                 ..
             })
         ));

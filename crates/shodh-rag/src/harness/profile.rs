@@ -509,28 +509,23 @@ has none of something only when that tool, called in this answer, returned none.
     answers_honestly!(),
     "\n\
 How answers are displayed: GitHub-flavoured Markdown with tables, and math with $...$ inline and \
-$$...$$ on its own lines. A chart is a ```chart code block holding JSON: {\"type\": \"line\" | \
-\"bar\", \"title\": \"...\", \"xKey\": \"year\", \"series\": [{\"key\": \"score\", \"label\": \
-\"Score\"}], \"data\": [{\"year\": 2023, \"score\": 71.2}]}. Build charts and tables only from numbers \
+$$...$$ on its own lines. Build charts and tables only from numbers \
 in passages you retrieved, and cite every number. Never invent data to fill a chart."
 );
 
 /// The tools of a model on this computer: the library, the web, tasks, events and
 /// memory. Every tool's description and arguments are part of each prompt, and all of
 /// them together would fill most of the model's context before the question.
-pub const SHORT_TOOLS: [&str; 24] = [
+pub const SHORT_TOOLS: [&str; 21] = [
     search::SEARCH_DOCUMENTS,
     documents::OPEN_DOCUMENT,
     sources::LIST_SOURCES,
     plan::UPDATE_PLAN,
-    mode::SUGGEST_MODE,
     navigate::OPEN_VIEW,
     navigate::SHOW_DOCUMENT,
     web::WEB_SEARCH,
     web::FETCH_URL,
     web::SEARCH_PAPERS,
-    app_tools::FIND_PAPERS,
-    app_tools::GET_PAPER,
     app_tools::LIST_TASKS,
     app_tools::CREATE_TASK,
     app_tools::UPDATE_TASK,
@@ -548,6 +543,11 @@ pub const SHORT_TOOLS: [&str; 24] = [
 /// What a tool returns to a model on this computer, at most: a full search is then
 /// read in seconds rather than a minute, and several fit in one answer.
 const SHORT_OUTPUT_CHARS: usize = 10_000;
+
+/// Tool calls a model on this computer may make for one answer. Each is a further turn of
+/// a few seconds on a processor: a look at the sources, two or three searches and a
+/// document opened fit; a small model that finds nothing otherwise tries every tool.
+const SHORT_MAX_TOOL_CALLS: u32 = 8;
 
 /// Tool calls an automation's agent may make in one run. With its answer that is
 /// [`AUTOMATION_MAX_TOOL_CALLS`] + 1 model calls: the run's estimate, which it never passes.
@@ -660,6 +660,7 @@ impl AgentProfile {
         }
         self.allowed_tools
             .retain(|tool| SHORT_TOOLS.contains(&tool.as_str()));
+        self.max_tool_calls = self.max_tool_calls.min(SHORT_MAX_TOOL_CALLS);
         self.small_context = true;
         self
     }

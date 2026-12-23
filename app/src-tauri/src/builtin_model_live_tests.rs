@@ -21,6 +21,7 @@ use shodh_rag::harness::{
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
 use shodh_rag::local_models::catalog::{Sampling, CONTEXT_TOKENS, MODELS};
+use shodh_rag::local_models::prefix::Prefix;
 use shodh_rag::local_models::process::GuardCommand;
 use shodh_rag::local_models::{Connection, LocalModels};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -37,7 +38,7 @@ fn prompt(registry: &ToolRegistry, profile: &AgentProfile) -> (String, String) {
     (system, tools)
 }
 
-/// The fixed part of every question leaves at least half of the context for the
+/// The fixed part of every question leaves at least three quarters of the context for the
 /// conversation, what its tools return and the answer.
 #[tokio::test]
 async fn the_prompt_of_a_built_in_model_leaves_room_for_the_question() {
@@ -63,7 +64,7 @@ async fn the_prompt_of_a_built_in_model_leaves_room_for_the_question() {
     // JSON and English take more than three characters a token.
     let tokens = short / 3;
     assert!(
-        tokens <= CONTEXT_TOKENS as usize / 2,
+        tokens <= CONTEXT_TOKENS as usize / 4,
         "{short} characters, about {tokens} tokens"
     );
     // The same every time: the model reads a prompt it has already read only once.
@@ -102,13 +103,15 @@ fn guard() -> GuardCommand {
 struct Chat {
     session: OmpSession,
     events: UnboundedReceiver<AgentEvent>,
+    /// What starting it took: the first question waits for it too.
+    starting: Duration,
 }
 
 /// What one question cost.
 #[derive(Debug)]
 struct Asked {
-    /// Until the first word or tool call.
-    first: Duration,
+    /// From the question to the first word or tool call, with the chat's start.
+    waited: Duration,
     /// Of the first request: every token of it, and those the model had already read.
     prompt: u64,
     reused: u64,
@@ -118,6 +121,7 @@ struct Asked {
 impl Chat {
     async fn start(
         data: &std::path::Path,
+        models: &LocalModels,
         connection: &Connection,
         registry: &Arc<ToolRegistry>,
         id: &str,
@@ -132,7 +136,9 @@ impl Chat {
         model.config_digest = Some(connection.config_digest());
         let profile = AgentProfile::assistant().for_small_context();
         let (system_prompt, _) = prompt(registry, &profile);
-        let (session, events) = OmpSession::start(SessionConfig {
+        let started = Instant::now();
+        let prefix = Prefix::new(&system_prompt, &registry.definitions(&profile));
+        let start = OmpSession::start(SessionConfig {
             launch: LaunchSpec {
                 binary: shodh_rag::harness::sidecar::default_binary_path(data),
                 layout: OmpLayout::new(data),
@@ -150,18 +156,24 @@ impl Chat {
             audit: None,
             grounding: None,
             code: None,
-        })
-        .await
-        .unwrap();
-        Self { session, events }
+        });
+        let (started_session, _) = tokio::join!(start, models.prepare(connection, &prefix));
+        let (session, events) = started_session.unwrap();
+        Self {
+            session,
+            events,
+            starting: started.elapsed(),
+        }
     }
 
     async fn ask(&mut self, question: &str) -> Asked {
+        let starting = std::mem::take(&mut self.starting);
         let started = Instant::now();
         self.session.prompt(question, None).await.unwrap();
         let (mut first, mut usage, mut tools) = (None, None, Vec::new());
         let status = tokio::time::timeout(ANSWER, async {
             while let Some(event) = self.events.recv().await {
+                println!("EVENT {:.1} {event:?}", started.elapsed().as_secs_f64());
                 match event {
                     AgentEvent::TextDelta { .. } => {
                         first.get_or_insert_with(|| started.elapsed());
@@ -169,6 +181,10 @@ impl Chat {
                     AgentEvent::StepStarted { tool, .. } => {
                         first.get_or_insert_with(|| started.elapsed());
                         tools.push(tool);
+                    }
+                    // Someone at the computer answers; this one keeps to their files.
+                    AgentEvent::ApprovalRequested { step_id, .. } => {
+                        self.session.approve(&step_id, false).unwrap();
                     }
                     AgentEvent::Usage {
                         input_tokens,
@@ -194,7 +210,7 @@ impl Chat {
         );
         let (input, reused) = usage.expect("the server counts tokens");
         let asked = Asked {
-            first: first.expect("an answer"),
+            waited: starting + first.expect("an answer"),
             prompt: input + reused,
             reused,
             tools,
@@ -203,72 +219,104 @@ impl Chat {
             "MEASURED {question:?}: prompt {} tokens, {} already read, first word after {:.1} s, tools {:?}, answered in {:.1} s",
             asked.prompt,
             asked.reused,
-            asked.first.as_secs_f64(),
+            asked.waited.as_secs_f64(),
             asked.tools,
-            started.elapsed().as_secs_f64(),
+            (starting + started.elapsed()).as_secs_f64(),
         );
         asked
     }
 }
 
-/// The smallest offered model with the assistant's real prompt and tools: it searches
-/// the library when asked about a document, and reads the fixed part of the prompt once,
-/// for the next question and for a new chat.
+/// The longest a person waits for the first word when nothing has been read yet, and
+/// for every question after that: in the same chat, in a new one, and after a restart.
+const COLD: Duration = Duration::from_secs(60);
+const LATER: Duration = Duration::from_secs(10);
+
+/// The smallest offered model with the assistant's real prompt and tools, as the app
+/// runs it: it searches the library when asked about a document, and reads the fixed
+/// part of the prompt once per computer.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads the pinned llama.cpp server, an offered model and the agent runtime"]
 async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
     let data = tempfile::tempdir().unwrap();
     let smallest = &MODELS[0];
-    // The likeliest word every time, so every run measures the same answer.
-    let models = Arc::new(
-        LocalModels::new(data.path(), guard()).with_own_sampling(Sampling {
-            temperature: 0.0,
-            top_p: 1.0,
-            top_k: 1,
-            min_p: 0.0,
-            presence_penalty: 0.0,
-        }),
-    );
-    models
+    let models = || {
+        LocalModels::new(data.path(), guard())
+            // The likeliest word every time, so every run measures the same answer.
+            .with_own_sampling(Sampling {
+                temperature: 0.0,
+                top_p: 1.0,
+                top_k: 1,
+                min_p: 0.0,
+                presence_penalty: smallest.sampling.presence_penalty,
+            })
+            .with_log(|line| println!("SERVER {line}"))
+    };
+    let first_start = Arc::new(models());
+    first_start
         .download(Some(smallest), &HttpByteSource::new().unwrap(), &|_| {})
         .await
         .unwrap();
+    fetch_omp(data.path(), &|_, _| {}).await.unwrap();
     let file = data
         .path()
         .join("local-models")
         .join(smallest.artifact().relative_path);
-    let own = models.add_own(&file).unwrap();
-    let connection = models.connect(&own.id).await.unwrap();
+    let own = first_start.add_own(&file).unwrap();
+    let host = testing::host().await;
+    let registry = Arc::new(build_registry(host.host.clone()).unwrap());
+
+    let connection = connected(&first_start, data.path(), &own.id).await;
     println!(
         "MEASURED {} on {:?}, {} threads",
         smallest.name,
         connection.processor(),
         std::thread::available_parallelism().map_or(0, usize::from)
     );
-    fetch_omp(data.path(), &|_, _| {}).await.unwrap();
-    let config = endpoint::models_config(&[], models.provider_config());
-    OmpLayout::new(data.path())
-        .write_models_config(config.as_ref())
-        .unwrap();
-
-    let host = testing::host().await;
-    let registry = Arc::new(build_registry(host.host.clone()).unwrap());
-    let mut chat = Chat::start(data.path(), &connection, &registry, "first").await;
+    let mut chat = Chat::start(data.path(), &first_start, &connection, &registry, "first").await;
     let first = chat
         .ask("What notice period does my office lease require?")
         .await;
     let next = chat.ask("What does the lease say about pets?").await;
     chat.session.shutdown().await;
-    let mut other = Chat::start(data.path(), &connection, &registry, "second").await;
+    let mut other = Chat::start(data.path(), &first_start, &connection, &registry, "second").await;
     let new_chat = other.ask("What do my contracts say about payment?").await;
     other.session.shutdown().await;
+    drop(connection);
+    first_start.stop();
+
+    let restarted = Arc::new(models());
+    let connection = connected(&restarted, data.path(), &own.id).await;
+    let mut chat = Chat::start(data.path(), &restarted, &connection, &registry, "third").await;
+    let after_restart = chat.ask("When does my office lease end?").await;
+    chat.session.shutdown().await;
 
     assert!(
         first.tools.iter().any(|tool| tool == SEARCH_DOCUMENTS),
         "{first:?}"
     );
-    assert!(first.prompt <= u64::from(CONTEXT_TOKENS / 2), "{first:?}");
-    for asked in [&next, &new_chat] {
-        assert!(asked.reused * 2 > asked.prompt, "{asked:?}");
+    assert!(first.prompt <= u64::from(CONTEXT_TOKENS / 4), "{first:?}");
+    for asked in [&first, &next, &new_chat, &after_restart] {
+        // The runtime's own lines and the question are all that is left to read.
+        assert!(asked.reused * 4 > asked.prompt * 3, "{asked:?}");
     }
+    assert!(first.waited <= COLD, "{first:?}");
+    for asked in [&next, &new_chat, &after_restart] {
+        assert!(asked.waited <= LATER, "{asked:?}");
+    }
+}
+
+/// Start the model as the app does, with its address where the runtime reads it.
+async fn connected(models: &Arc<LocalModels>, data: &std::path::Path, id: &str) -> Connection {
+    let started = Instant::now();
+    let connection = models.connect(id).await.unwrap();
+    println!(
+        "MEASURED model started in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    let config = endpoint::models_config(&[], models.provider_config());
+    OmpLayout::new(data)
+        .write_models_config(config.as_ref())
+        .unwrap();
+    connection
 }

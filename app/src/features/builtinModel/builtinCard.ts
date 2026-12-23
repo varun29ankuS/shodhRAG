@@ -30,9 +30,18 @@ export interface DownloadProgress {
   total: number;
 }
 
+/** `comparing`: the first start measures the graphics and the processor. */
+export type StartStep = 'loading' | 'comparing';
+
+/** How far the model is with the prompt it reads (0 to 1); `ahead`: before any question. */
+export interface Reading {
+  progress: number;
+  ahead: boolean;
+}
+
 export type RunState =
   | { kind: 'stopped' }
-  | { kind: 'starting'; model: string }
+  | { kind: 'starting'; model: string; step: StartStep }
   | { kind: 'ready'; model: string; processor: 'graphics' | 'cpu' }
   | { kind: 'failed'; model: string; reason: string };
 
@@ -45,6 +54,7 @@ export interface BuiltInStatus {
   own: OwnModel[];
   download: { model: string | null; progress: DownloadProgress | null } | null;
   run: RunState;
+  reading: Reading | null;
   chosen: string | null;
   graphicsFailure: string | null;
 }
@@ -76,7 +86,9 @@ export type ModelState =
   | { kind: 'downloading'; progress: DownloadProgress | null; stopping: boolean }
   /** The agent runtime, which gives the model its tools, is downloading. */
   | { kind: 'runtime'; bytes: number; total: number; stopping: boolean }
-  | { kind: 'starting'; stopping: boolean }
+  | { kind: 'starting'; step: StartStep; stopping: boolean }
+  /** It reads what every chat begins with, so the first answer is quick. */
+  | { kind: 'reading'; progress: number; stopping: boolean }
   /** It answers; `processor` is null while it is unloaded (it starts with the next question). */
   | { kind: 'ready'; processor: 'graphics' | 'cpu' | null }
   | { kind: 'failed'; reason: string };
@@ -111,13 +123,17 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
     return { kind: 'downloading', progress: download.progress, stopping: request.stopping };
   }
   if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime, stopping: request.stopping };
-  if ((run.kind === 'starting' && run.model === id) || request.using === id) return { kind: 'starting', stopping: request.stopping };
+  if (run.kind === 'starting' && run.model === id) return { kind: 'starting', step: run.step, stopping: request.stopping };
+  if (request.using === id) return { kind: 'starting', step: 'loading', stopping: request.stopping };
   if (request.failure?.model === id) return { kind: 'failed', reason: request.failure.reason };
   if (run.kind === 'failed' && run.model === id) return { kind: 'failed', reason: run.reason };
   if (!found) return { kind: 'missing' };
   if (disk.kind === 'part') return { kind: 'partial', bytes: disk.bytes };
   if (disk.kind === 'no') return { kind: 'absent' };
   if (status.chosen === id && !status.engineInstalled) return { kind: 'engineMissing' };
+  if (status.chosen === id && status.reading?.ahead && run.kind === 'ready' && run.model === id) {
+    return { kind: 'reading', progress: status.reading.progress, stopping: request.stopping };
+  }
   if (status.chosen === id) return { kind: 'ready', processor: run.kind === 'ready' && run.model === id ? run.processor : null };
   return { kind: 'downloaded' };
 }
@@ -175,6 +191,12 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
 /** `4.7 GB`, as the backend and the model pages write sizes. */
 export function gigabytes(bytes: number, format: (n: number) => string): string {
   return `${format(Math.round(bytes / 1e8) / 10)} GB`;
+}
+
+/** What the chat shows while a built-in model reads (`model`: the run's, once it started); null when it does not. */
+export function readingPercent(reading: Reading | null, model: string | null): number | null {
+  if (!reading || (model !== null && !model.startsWith('shodh-builtin/'))) return null;
+  return percent({ bytes: reading.progress, total: 1 });
 }
 
 /** How far a download is, 0 to 100. */

@@ -41,6 +41,8 @@ The tool is `email_send { draft_id }`. The model cannot pass text to it.
 4. **Only that prompt can say yes.** `HostTool::needs_person` makes the registry put a one-time token in the prompt
    and tell the `ApprovalGate`; an approval without it (Inbox, phone, shortcut, "for this conversation") is refused
    and the prompt stays open. No mode skips it: the tool is destructive, which every mode asks for.
+   While the end of a long message has not been on screen, the button reads "Show more"; a double click or a held key
+   on it does not send.
 5. **Those bytes** and that envelope go to the server. A kept message is used once, for the same call, within the
    prompt's time. When the connection breaks after the text was sent, Shodh says it may have been sent and does not
    try again.

@@ -565,10 +565,11 @@ impl Mailbox {
             .ok_or(MailError::NoSuchMessage)?;
         let bytes = found.body().unwrap_or_default().to_vec();
         let size = found.size.unwrap_or(0) as usize;
+        let seen = found.flags().any(|flag| flag == Flag::Seen);
         Ok(Raw {
             // Servers count line ends in different ways, so a small difference is no cut.
             complete: bytes.len() < max as usize || bytes.len() >= size,
-            seen: found.flags().any(|flag| flag == Flag::Seen),
+            seen,
             bytes,
         })
     }

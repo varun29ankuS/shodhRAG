@@ -188,16 +188,21 @@ async fn a_stopped_download_ends_at_once_and_keeps_its_part() {
         hangs: true,
         ..Source::of(&model.artifact(), BODY)
     };
-    let stopped = models.clone();
-    let progress = move |p: DownloadProgress| {
-        if p.bytes >= 30 {
-            stopped.cancel_download();
+    let part = models
+        .root
+        .join(format!("{}.part", model.artifact().relative_path));
+    let stop = async {
+        while std::fs::metadata(&part).map_or(0, |file| file.len()) < 30 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        models.cancel_download();
     };
-    let result = tokio::time::timeout(
-        Duration::from_secs(20),
-        models.download_with(Some(&model), &source, &progress, &plenty),
-    )
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(
+            models.download_with(Some(&model), &source, &quiet, &plenty),
+            stop
+        )
+    })
     .await
     .expect("stopping does not wait for the network");
     assert_eq!(result, Err(LocalModelError::Cancelled));
@@ -209,7 +214,7 @@ async fn a_stopped_download_ends_at_once_and_keeps_its_part() {
         .await
         .unwrap();
     assert_eq!(models.on_disk(&model.source), OnDisk::Yes);
-    assert!(whole.asked()[0].1 > 0, "it continued: {:?}", whole.asked());
+    assert_eq!(whole.asked(), [(model.artifact().url, 30)], "it continued");
 }
 
 #[tokio::test]

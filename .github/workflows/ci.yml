@@ -48,9 +48,9 @@ env:
 # restored by every job that builds the same thing with the same settings
 # (shared-key, the saving job's id, so its key is unchanged):
 #   macos           1.44 GB  saved by macos; restored by eval-retrieval-int8
-#                            and macos-app
+#                            macos-models and macos-app
 #   eval-retrieval  1.85 GB  saved by eval-retrieval; restored by eval-recall,
-#                            test and test-app
+#                            test, test-app and app-models
 #   release-x86_64-pc-windows-msvc  1.79 GB  footprint, release.yml (Windows)
 #   release-aarch64-apple-darwin    1.63 GB  release.yml (macOS)
 # With the two search-model entries (0.55 GB each), Gradle's two (0.41 GB
@@ -495,6 +495,48 @@ jobs:
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 
+  # The smallest offered model with the assistant's own prompt and the app's
+  # tools, on this runner's processor: it searches when asked about a document,
+  # and reads the prompt's fixed part once. Prints the prompt's tokens and the
+  # time to the first word (the lines that start with MEASURED). A job of its
+  # own: App tests without a cache entry takes up to 51 of its 60 minutes.
+  app-models:
+    name: Built-in model with the app's tools
+    runs-on: windows-latest
+    # A new job, not yet measured: most of App tests' build, a download of
+    # 1.3 GB and three answers.
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      # Restores the Retrieval eval's entry and saves none, as in Tests.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: eval-retrieval
+          save-if: false
+
+      - name: Install Protobuf compiler
+        shell: pwsh
+        run: ./scripts/ci/install-protoc.ps1
+
+      - uses: ./.github/actions/onnxruntime
+
+      - name: A built-in model with the assistant's prompt and tools
+        run: cargo test --package shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 builtin_model_live_tests
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
   # macOS reads scans with PP-OCRv6 only (Windows OCR is not built there), so
   # the parser and the OCR engine have macOS-only paths. This builds shodh-rag
   # on macOS and runs its OCR unit tests: one crate, debug, cached; the app and
@@ -555,10 +597,48 @@ jobs:
       - name: Command runner tests (shodh-rag)
         run: cargo test --package shodh-rag --lib run_command
 
-      # Built-in models on a Mac: the tar archive, Metal, and the guard process that
-      # ends the server when Shodh is killed; the same test binary as the OCR tests.
+      # Built-in models on a Mac: the tar archive and the guard process, in the same
+      # test binary as the OCR tests (the real server: macos-models).
       - name: Built-in model tests (shodh-rag)
         run: cargo test --package shodh-rag --lib local_models
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # Built-in models on a Mac against the real llama.cpp server (Metal) and the
+  # agent runtime. A job of its own: the macos job's cold build alone takes 29
+  # to 34 of its 35 minutes. It restores that job's entry and saves none.
+  macos-models:
+    name: "macOS: built-in models"
+    runs-on: macos-latest
+    # A new job, not yet measured: that same cold build, two downloads of half
+    # a gigabyte and eight tests that each start a model.
+    timeout-minutes: 60
+    env:
+      # The workflow's -crt-static is for the Windows MSVC builds.
+      RUSTFLAGS: ""
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: macos
+          save-if: false
+
+      # LanceDB's protobuf definitions are compiled at build time.
+      - name: Install Protobuf compiler
+        run: brew install protobuf
+
+      - uses: ./.github/actions/onnxruntime
 
       - name: Built-in models against the real server and the agent runtime
         run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
@@ -2981,7 +3061,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, lint, scripts, fmt, check, test, test-app, macos, macos-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
+    needs: [changes, lint, scripts, fmt, check, test, test-app, app-models, macos, macos-models, macos-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

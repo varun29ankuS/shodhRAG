@@ -181,7 +181,20 @@ const QWEN_SAMPLING: Sampling = Sampling {
 };
 
 /// The models Shodh suggests, smallest first. Every licence allows commercial use.
-pub const MODELS: [ModelEntry<'static>; 3] = [
+pub const MODELS: [ModelEntry<'static>; 4] = [
+    ModelEntry {
+        id: "qwen3.5-2b",
+        name: "Qwen3.5 2B",
+        license: "Apache-2.0",
+        source: ModelFile {
+            repo: "unsloth/Qwen3.5-2B-GGUF",
+            revision: "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+            file: "Qwen3.5-2B-Q4_K_M.gguf",
+            sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+            size: 1_280_835_840,
+        },
+        sampling: QWEN_SAMPLING,
+    },
     ModelEntry {
         id: "qwen3.5-4b",
         name: "Qwen3.5 4B",
@@ -242,22 +255,44 @@ fn working_memory(size: u64, context: u32) -> u64 {
     size + size / 8 + u64::from(context) * 32 * 1024
 }
 
+/// Left for the system, its web view and Shodh's own search models.
+const SYSTEM_MEMORY: u64 = 4 * GIB;
+/// The least and the most memory for prompts already read.
+const PROMPT_CACHE: (u64, u64) = (GIB / 2, 4 * GIB);
+
+/// Memory for prompts already read, so a chat is not read again from its start after
+/// something else used the model: a sixteenth of the computer's (llama.cpp's default
+/// is 8 GiB on any computer).
+pub fn prompt_cache(memory_bytes: u64) -> u64 {
+    (memory_bytes / 16).clamp(PROMPT_CACHE.0, PROMPT_CACHE.1)
+}
+
 /// The memory a computer needs for a model of `size` bytes with `context` tokens:
-/// what it works in, and 2.5 GiB for the system and Shodh.
+/// what it works in, the system's and Shodh's, and the [`prompt_cache`] of a
+/// computer with exactly that much.
 pub fn memory_needed(size: u64, context: u32) -> u64 {
-    working_memory(size, context) + 5 * GIB / 2
+    let used = working_memory(size, context) + SYSTEM_MEMORY;
+    used + (used / 15).clamp(PROMPT_CACHE.0, PROMPT_CACHE.1)
 }
 
 /// Whether `computer` can run a model of `size` bytes with `context` tokens: in its
 /// own memory, or on a graphics card that holds all of it.
 pub fn fits(size: u64, context: u32, computer: &Computer) -> bool {
-    computer.memory_bytes >= memory_needed(size, context) || fits_on_card(size, context, computer)
+    fits_in_memory(size, context, computer) || fits_on_card(size, context, computer)
+}
+
+/// Whether the processor can run it: a model larger than the memory is read from the
+/// disk again for every word, and the whole computer with it.
+pub fn fits_in_memory(size: u64, context: u32, computer: &Computer) -> bool {
+    computer.memory_bytes >= memory_needed(size, context)
 }
 
 fn fits_on_card(size: u64, context: u32, computer: &Computer) -> bool {
-    computer
-        .graphics_memory_bytes
-        .is_some_and(|card| card >= working_memory(size, context))
+    // The prompts already read stay in the computer's own memory.
+    computer.memory_bytes >= SYSTEM_MEMORY + prompt_cache(computer.memory_bytes)
+        && computer
+            .graphics_memory_bytes
+            .is_some_and(|card| card >= working_memory(size, context))
 }
 
 /// What this computer has, for choosing a model.
@@ -276,7 +311,8 @@ pub struct Computer {
 /// The largest that fits, except that the 9B model needs a graphics processor to
 /// answer at a comfortable speed: every word reads all of it, while the 35B one
 /// reads about a tenth of its weights (a mixture of experts). Without one, a
-/// 16 GB computer is offered the 4B model.
+/// 16 GB computer is offered the 4B model. The 2B model is only for computers with
+/// less than the 4B one needs: by its card it calls tools clearly less reliably.
 pub fn recommended(computer: &Computer) -> Option<&'static ModelEntry<'static>> {
     MODELS.iter().rev().find(|model| {
         let size = model.source.size;
@@ -307,8 +343,12 @@ mod tests {
     #[test]
     fn the_suggestion_follows_memory_and_graphics() {
         assert_eq!(pick(4, None, false), None);
-        assert_eq!(pick(8, None, false), Some("qwen3.5-4b"));
-        assert_eq!(pick(8, None, true), Some("qwen3.5-4b"));
+        // 8 GB holds the smallest beside the system and Shodh, and no more.
+        assert_eq!(pick(8, None, false), Some("qwen3.5-2b"));
+        assert_eq!(pick(8, None, true), Some("qwen3.5-2b"));
+        assert_eq!(pick(8, Some(4), false), Some("qwen3.5-2b"));
+        assert_eq!(pick(8, Some(6), false), Some("qwen3.5-4b"));
+        assert_eq!(pick(12, None, false), Some("qwen3.5-4b"));
         // 16 GB: the 9B model only where a graphics processor runs it.
         assert_eq!(pick(16, None, false), Some("qwen3.5-4b"));
         assert_eq!(pick(16, Some(4), false), Some("qwen3.5-4b"));
@@ -333,15 +373,30 @@ mod tests {
             CONTEXT_TOKENS,
             &computer(8, Some(15), false)
         ));
-        for (model, gib) in MODELS.iter().zip([7, 10, 26]) {
+        // ... but it has to have that share.
+        assert!(!fits(GIB, CONTEXT_TOKENS, &computer(4, Some(15), false)));
+        for (model, gib) in MODELS.iter().zip([7, 9, 12, 29]) {
             let needed = memory_needed(model.source.size, CONTEXT_TOKENS);
             assert_eq!(needed.div_ceil(GIB), gib, "{}", model.id);
         }
     }
 
     #[test]
+    fn the_prompt_cache_follows_the_memory_and_counts_in_what_a_model_needs() {
+        for (gib, mib) in [(4u64, 512), (8, 512), (16, 1024), (32, 2048), (128, 4096)] {
+            assert_eq!(prompt_cache(gib * GIB), mib * 1024 * 1024, "{gib} GiB");
+        }
+        for model in &MODELS {
+            let size = model.source.size;
+            let needed = memory_needed(size, CONTEXT_TOKENS);
+            let used = working_memory(size, CONTEXT_TOKENS) + SYSTEM_MEMORY + prompt_cache(needed);
+            assert!(needed.abs_diff(used) < 1024, "{}", model.id);
+        }
+    }
+
+    #[test]
     fn a_file_is_kept_by_its_repository_and_content() {
-        let file = MODELS[0].source;
+        let file = curated("qwen3.5-4b").unwrap().source;
         let newer = ModelFile {
             revision: "0000000000000000000000000000000000000000",
             ..file

@@ -55,7 +55,7 @@ export interface BuiltInRequest {
   using: string | null;
   /** The agent runtime's download, which comes first when it is missing. */
   runtime: { bytes: number; total: number } | null;
-  /** Its download is being stopped. */
+  /** What is running for it is being stopped. */
   stopping: boolean;
   /** Why the last request failed, and the model it was for (none: a picked file). */
   failure: { model: string | null; reason: string } | null;
@@ -75,8 +75,8 @@ export type ModelState =
   | { kind: 'missing' }
   | { kind: 'downloading'; progress: DownloadProgress | null; stopping: boolean }
   /** The agent runtime, which gives the model its tools, is downloading. */
-  | { kind: 'runtime'; bytes: number; total: number }
-  | { kind: 'starting' }
+  | { kind: 'runtime'; bytes: number; total: number; stopping: boolean }
+  | { kind: 'starting'; stopping: boolean }
   /** It answers; `processor` is null while it is unloaded (it starts with the next question). */
   | { kind: 'ready'; processor: 'graphics' | 'cpu' | null }
   | { kind: 'failed'; reason: string };
@@ -94,7 +94,11 @@ export interface ModelEntry {
 export interface BuiltInCardView {
   /** The one model the card is about; null when this computer can run none of them. */
   main: ModelEntry | null;
+  /** Shown below it whatever is open: the model that answers, and every one that failed. */
+  shown: ModelEntry[];
   others: ModelEntry[];
+  /** The engine downloads for a file of the person's own, asked for before this window loaded. */
+  engine: { progress: DownloadProgress | null; stopping: boolean } | null;
   /** A model is being set up: no other can be started. */
   busy: boolean;
   /** A failure that belongs to no model shown (a picked file). */
@@ -106,8 +110,8 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
   if (download && (download.model ?? request.using) === id) {
     return { kind: 'downloading', progress: download.progress, stopping: request.stopping };
   }
-  if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime };
-  if ((run.kind === 'starting' && run.model === id) || request.using === id) return { kind: 'starting' };
+  if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime, stopping: request.stopping };
+  if ((run.kind === 'starting' && run.model === id) || request.using === id) return { kind: 'starting', stopping: request.stopping };
   if (request.failure?.model === id) return { kind: 'failed', reason: request.failure.reason };
   if (run.kind === 'failed' && run.model === id) return { kind: 'failed', reason: run.reason };
   if (!found) return { kind: 'missing' };
@@ -118,9 +122,15 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
   return { kind: 'downloaded' };
 }
 
+/** `request` once `status` is known: a failure ends when that model answers after all (a chat starts it too). */
+export function settled(status: BuiltInStatus, request: BuiltInRequest): BuiltInRequest {
+  const answers = status.run.kind === 'ready' && status.run.model === request.failure?.model && status.chosen === status.run.model;
+  return answers ? { ...request, failure: null } : request;
+}
+
 /**
- * The card for `status`: the model being set up, else the one that failed, else the chosen
- * one, else the recommended one; every other model below it.
+ * The card for `status`: the model being set up, else the chosen one, else the one that
+ * failed, else the recommended one; every other model below it.
  */
 export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQUEST): BuiltInCardView {
   const entries: ModelEntry[] = [
@@ -145,14 +155,18 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
   const main =
     inState('downloading', 'runtime') ??
     inState('starting') ??
-    inState('failed') ??
     entries.find(e => e.id === status.chosen) ??
+    inState('failed') ??
     entries.find(e => e.recommended) ??
     null;
-  const failure = request.failure;
+  const { failure } = request;
+  const { download } = status;
+  const isShown = (e: ModelEntry) => e.id === status.chosen || e.state.kind === 'failed';
   return {
     main,
-    others: entries.filter(e => e !== main),
+    shown: entries.filter(e => e !== main && isShown(e)),
+    others: entries.filter(e => e !== main && !isShown(e)),
+    engine: download && download.model === null && request.using === null ? { progress: download.progress, stopping: request.stopping } : null,
     busy: request.using !== null || status.download !== null || status.run.kind === 'starting',
     failure: failure && !entries.some(e => e.state.kind === 'failed' && e.id === failure.model) ? failure.reason : null,
   };

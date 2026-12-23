@@ -86,7 +86,7 @@ pub enum LocalModelError {
     #[error("{0}")]
     File(#[from] gguf::GgufError),
     #[error("{0}")]
-    Start(#[from] StartError),
+    Start(StartError),
     #[error("{0}")]
     Io(String),
 }
@@ -94,6 +94,15 @@ pub enum LocalModelError {
 impl LocalModelError {
     fn io(context: &str, error: impl std::fmt::Display) -> Self {
         Self::Io(format!("{context}: {error}"))
+    }
+}
+
+impl From<StartError> for LocalModelError {
+    fn from(error: StartError) -> Self {
+        match error {
+            StartError::Stopped => Self::Cancelled,
+            other => Self::Start(other),
+        }
     }
 }
 
@@ -306,6 +315,8 @@ pub struct LocalModels {
     graphics_failure: Mutex<Option<String>>,
     /// The running download's model (`None`: the engine alone) and its stop.
     download: Mutex<Option<(Option<String>, CancellationToken)>>,
+    /// Stops the running start and those waiting for it; later ones get a new one.
+    start: Mutex<CancellationToken>,
     own_file: Mutex<()>,
     changed: OnceLock<Changed>,
     in_use: OnceLock<InUse>,
@@ -314,6 +325,8 @@ pub struct LocalModels {
     own_sampling: Option<Sampling>,
     /// llama.cpp's names of the graphics devices to use; every one when `None`.
     devices: Option<String>,
+    /// How long the graphics card may take to load a model.
+    graphics_wait: Duration,
 }
 
 impl std::fmt::Debug for LocalModels {
@@ -362,12 +375,23 @@ impl LocalModels {
             starts: AtomicU64::new(0),
             graphics_failure: Mutex::new(None),
             download: Mutex::new(None),
+            start: Mutex::new(CancellationToken::new()),
             own_file: Mutex::new(()),
             changed: OnceLock::new(),
             in_use: OnceLock::new(),
             idle_unload: server::IDLE_UNLOAD,
             own_sampling: None,
             devices: None,
+            graphics_wait: server::GRAPHICS_LOAD_TIMEOUT,
+        }
+    }
+
+    /// Pick every word of an own model this way: for tests that need the same answer
+    /// each time.
+    pub fn with_own_sampling(self, sampling: Sampling) -> Self {
+        Self {
+            own_sampling: Some(sampling),
+            ..self
         }
     }
 
@@ -780,25 +804,34 @@ impl LocalModels {
     pub async fn connect(self: &Arc<Self>, id: &str) -> Result<Connection, LocalModelError> {
         let this = self.clone();
         let id = id.to_string();
-        tokio::spawn(async move { this.connect_in_turn(&id).await })
+        let stop = lock(&self.start).clone();
+        tokio::spawn(async move { this.connect_in_turn(&id, &stop).await })
             .await
             .map_err(|e| LocalModelError::io("Starting the model stopped", e))?
     }
 
-    async fn connect_in_turn(&self, id: &str) -> Result<Connection, LocalModelError> {
+    async fn connect_in_turn(
+        &self,
+        id: &str,
+        stop: &CancellationToken,
+    ) -> Result<Connection, LocalModelError> {
         let _slot = self.slot.lock().await;
         if let Some(connection) = self.connection().filter(|c| c.model() == id) {
             return Ok(connection);
+        }
+        if stop.is_cancelled() {
+            return Err(LocalModelError::Cancelled);
         }
         let model = self.model(id)?;
         let archive = catalog::server_archive().ok_or(LocalModelError::Unsupported)?;
         let engine = install::installed(&self.runtime_dir(), &archive)
             .ok_or(LocalModelError::EngineMissing)?;
+        self.note_lost_graphics();
         self.end_if(|_| true).await?;
         self.set_state(RunState::Starting {
             model: id.to_string(),
         });
-        match self.start(&model, engine).await {
+        match self.start(&model, engine, stop).await {
             Ok(running) => {
                 let running = Arc::new(running);
                 *lock(&self.running) = Some(running.clone());
@@ -807,6 +840,10 @@ impl LocalModels {
                     processor: running.server.processor,
                 });
                 Ok(Connection(running))
+            }
+            Err(LocalModelError::Cancelled) => {
+                self.set_state(RunState::Stopped);
+                Err(LocalModelError::Cancelled)
             }
             Err(e) => {
                 tracing::warn!(model = id, error = %e, "the built-in model did not start");
@@ -819,20 +856,42 @@ impl LocalModels {
         }
     }
 
+    /// Stop the running start, if there is one, and those waiting for it.
+    pub fn cancel_start(&self) {
+        std::mem::take(&mut *lock(&self.start)).cancel();
+    }
+
+    /// A server on the graphics card that ended by itself (one Shodh ends is taken
+    /// away first): its driver passed the first word and failed later, and would again.
+    fn note_lost_graphics(&self) {
+        let lost = lock(&self.running).as_ref().is_some_and(|running| {
+            running.server.processor == Processor::Graphics && !running.server.is_running()
+        });
+        if lost {
+            tracing::warn!("the model stopped on the graphics card; the processor will run it");
+            *lock(&self.graphics_failure) =
+                Some("The model stopped on the graphics card".to_string());
+        }
+    }
+
     /// Start `model` on the graphics card, else on the processor.
     async fn start(
         &self,
         model: &Model,
         engine: install::Engine,
+        stop: &CancellationToken,
     ) -> Result<Running, LocalModelError> {
         // Only macOS has its graphics support (Metal) in the engine itself.
         let has_graphics = engine.graphics_library.is_some() || cfg!(target_os = "macos");
         let mut failed = None;
         if has_graphics && self.graphics_failure().is_none() {
-            match self.attempt(model, &engine, Processor::Graphics).await {
+            match self
+                .attempt(model, &engine, Processor::Graphics, stop)
+                .await
+            {
                 Ok(running) => return Ok(running),
                 Err(
-                    e @ (StartError::MissingRuntime | StartError::TimedOut | StartError::NoTools),
+                    e @ (StartError::MissingRuntime | StartError::NoTools | StartError::Stopped),
                 ) => return Err(e.into()),
                 Err(e) => {
                     tracing::warn!(error = %e, "the graphics card can't run the model; the processor will");
@@ -840,7 +899,12 @@ impl LocalModels {
                 }
             }
         }
-        let running = self.attempt(model, &engine, Processor::Cpu).await?;
+        // A card may hold a model that the computer's memory does not.
+        let instead_of_graphics = failed.is_some() || self.graphics_failure().is_some();
+        if instead_of_graphics && !memory_holds(&model.path) {
+            return Err(StartError::Memory.into());
+        }
+        let running = self.attempt(model, &engine, Processor::Cpu, stop).await?;
         // Only now is it the card: a model that starts on neither says nothing of it.
         if failed.is_some() {
             *lock(&self.graphics_failure) = failed;
@@ -853,7 +917,13 @@ impl LocalModels {
         model: &Model,
         engine: &install::Engine,
         processor: Processor,
+        stop: &CancellationToken,
     ) -> Result<Running, StartError> {
+        let load_timeout = match processor {
+            Processor::Graphics => self.graphics_wait,
+            Processor::Cpu => server::LOAD_TIMEOUT,
+        };
+        let loading = stop.clone();
         let (engine, path, alias, guard, devices, sampling, idle_unload) = (
             engine.clone(),
             model.path.clone(),
@@ -873,22 +943,43 @@ impl LocalModels {
                 processor,
                 devices: devices.as_deref(),
                 idle_unload,
+                load_timeout,
+                stop: &loading,
                 guard: &guard,
             })
         })
         .await
         .map_err(|e| StartError::Spawn(e.to_string()))??;
         let client = client().map_err(StartError::NoAnswer)?;
-        let context = check_model(&client, &server).await?;
-        if server.processor == Processor::Graphics {
-            check_answer(&client, &server, &model.id).await?;
-        }
+        let check = async {
+            let context = check_model(&client, &server).await?;
+            if server.processor == Processor::Graphics {
+                check_answer(&client, &server, &model.id).await?;
+            }
+            Ok::<u32, StartError>(context)
+        };
+        let context = tokio::select! {
+            biased;
+            () = stop.cancelled() => Err(StartError::Stopped),
+            checked = check => checked,
+        }?;
         Ok(Running {
             model: model.id.clone(),
             server,
             context,
             start: self.starts.fetch_add(1, Ordering::Relaxed) + 1,
         })
+    }
+}
+
+/// Whether this computer's memory holds the model in `path` with everything else it
+/// needs. What cannot be read is left to the engine to say.
+fn memory_holds(path: &Path) -> bool {
+    match (std::fs::metadata(path), computer::detect()) {
+        (Ok(file), Some(computer)) => {
+            catalog::fits_in_memory(file.len(), catalog::CONTEXT_TOKENS, &computer)
+        }
+        _ => true,
     }
 }
 

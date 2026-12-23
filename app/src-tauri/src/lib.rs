@@ -4,6 +4,8 @@ mod app_settings;
 mod audit_commands;
 mod background;
 mod builtin_model_commands;
+#[cfg(test)]
+mod builtin_model_live_tests;
 mod connect_commands;
 mod connection_health;
 mod connectors;
@@ -816,7 +818,7 @@ pub fn run() {
             answer_check_commands::install_answer_check_model,
             builtin_model_commands::builtin_model_status,
             builtin_model_commands::builtin_model_use,
-            builtin_model_commands::builtin_model_stop_download,
+            builtin_model_commands::builtin_model_stop,
             builtin_model_commands::builtin_model_delete,
             builtin_model_commands::builtin_model_add_file,
             table_model_commands::table_model_status,

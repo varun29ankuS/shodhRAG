@@ -21,7 +21,7 @@ use shodh_rag::local_models::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::agent_session_commands::AgentSessions;
+use crate::agent_session_commands::{AgentSessions, STOPPED};
 use crate::audit_commands::AuditState;
 use crate::llm_commands::LLMState;
 use crate::model_picker_commands::{configured_model, ModelPickerState};
@@ -267,6 +267,36 @@ async fn fetch(
     result
 }
 
+/// Why a model is not ready. The code is [`STOPPED`] for what the person stopped, in
+/// this window or another: it is not a failure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UseError {
+    code: &'static str,
+    message: String,
+}
+
+impl From<LocalModelError> for UseError {
+    fn from(error: LocalModelError) -> Self {
+        Self {
+            code: if error == LocalModelError::Cancelled {
+                STOPPED
+            } else {
+                "failed"
+            },
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<String> for UseError {
+    fn from(message: String) -> Self {
+        Self {
+            code: "failed",
+            message,
+        }
+    }
+}
+
 /// Make `id` the model that answers: download what is missing, start it, choose
 /// it. Returns once it is ready; a failure leaves the chosen model as it was.
 #[tauri::command]
@@ -277,12 +307,10 @@ pub async fn builtin_model_use(
     picker: State<'_, ModelPickerState>,
     llm: State<'_, LLMState>,
     audit: State<'_, AuditState>,
-) -> Result<BuiltInStatus, String> {
-    fetch(&app, &state, catalog::curated(&id))
-        .await
-        .map_err(|e| e.to_string())?;
+) -> Result<BuiltInStatus, UseError> {
+    fetch(&app, &state, catalog::curated(&id)).await?;
     // Held until it is chosen, so no other model takes its place in between.
-    let connection = state.models.connect(&id).await.map_err(|e| e.to_string())?;
+    let connection = state.models.connect(&id).await?;
     crate::model_picker_commands::select_built_in(
         &app,
         &picker,
@@ -293,16 +321,20 @@ pub async fn builtin_model_use(
     .await
     .map_err(|e| e.message)?;
     drop(connection);
-    status(&state, &llm).await
+    Ok(status(&state, &llm).await?)
 }
 
-/// Stop the running download. What arrived stays, for the next try.
+/// Stop getting a model ready, at whichever step it is: the agent runtime's download,
+/// the model's, or its start. What arrived stays, for the next try.
 #[tauri::command]
-pub async fn builtin_model_stop_download(
+pub async fn builtin_model_stop(
     state: State<'_, BuiltInModelState>,
+    sessions: State<'_, AgentSessions>,
     llm: State<'_, LLMState>,
 ) -> Result<BuiltInStatus, String> {
+    sessions.stop_runtime_install();
     state.models.cancel_download();
+    state.models.cancel_start();
     status(&state, &llm).await
 }
 
@@ -409,6 +441,7 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
 pub fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<BuiltInModelState>() {
         state.models.cancel_download();
+        state.models.cancel_start();
         state.models.stop();
     }
 }
@@ -416,6 +449,18 @@ pub fn shutdown(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_person_stopped_has_its_own_code() {
+        assert_eq!(
+            serde_json::to_value(UseError::from(LocalModelError::Cancelled)).unwrap(),
+            json!({ "code": "stopped", "message": "Stopped" })
+        );
+        assert_eq!(
+            serde_json::to_value(UseError::from(LocalModelError::Offline)).unwrap()["code"],
+            json!("failed")
+        );
+    }
 
     /// The UI's names for each state (`app/src/features/builtinModel/builtinApi.ts`).
     #[test]

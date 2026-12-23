@@ -141,9 +141,15 @@ fn check_requested_path(path: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn slice_chars(text: &str, start: usize, end: usize) -> (String, usize) {
+/// The most characters one read gives the model, of the `output_chars` a result may
+/// have: the rest is for the headings of its passages.
+fn read_chars(output_chars: usize) -> usize {
+    MAX_RANGE_CHARS.min(output_chars / 5 * 4)
+}
+
+fn slice_chars(text: &str, start: usize, end: usize, most: usize) -> (String, usize) {
     let total = text.chars().count();
-    let end = end.min(start.saturating_add(MAX_RANGE_CHARS)).min(total);
+    let end = end.min(start.saturating_add(most)).min(total);
     let slice: String = text
         .chars()
         .skip(start)
@@ -436,11 +442,13 @@ fn range_segments(slice: &str, pages: &[(usize, String)]) -> Vec<Segment> {
 }
 
 /// Select and cut the requested part of a parsed document. `pages` are its
-/// page texts (from the parser, or read from the PDF directly).
+/// page texts (from the parser, or read from the PDF directly); `most` is
+/// [`read_chars`].
 fn render(
     parsed: &ParsedDocument,
     pages: &[(usize, String)],
     selection: Selection,
+    most: usize,
 ) -> Result<Read, ToolError> {
     let (selection, note) = match selection {
         Selection::PageOrRange { page, start, end } => {
@@ -462,15 +470,11 @@ fn render(
         Selection::Page(page) => {
             let text = page_text(pages, page)?;
             let total = text.chars().count();
-            let hint = (total > MAX_RANGE_CHARS).then(|| {
-                format!(
-                    "[page truncated: {} more characters]",
-                    total - MAX_RANGE_CHARS
-                )
-            });
+            let hint = (total > most)
+                .then(|| format!("[page truncated: {} more characters]", total - most));
             let units = block_units(parsed, page, &text).unwrap_or_else(|| paragraph_units(&text));
             let mut segments = pack(
-                limit_units(units, MAX_RANGE_CHARS, "\n\n"),
+                limit_units(units, most, "\n\n"),
                 MAX_READ_PASSAGE_CHARS,
                 "\n\n",
             );
@@ -480,7 +484,7 @@ fn render(
             (segments, format!("page {page}"), hint)
         }
         Selection::Range { start, end } => {
-            let (slice, total) = slice_chars(&parsed.content, start, end);
+            let (slice, total) = slice_chars(&parsed.content, start, end, most);
             let shown_end = start + slice.chars().count();
             let hint = (shown_end < total).then(|| {
                 format!(
@@ -495,7 +499,7 @@ fn render(
             )
         }
         Selection::Beginning => {
-            let (slice, total) = slice_chars(&parsed.content, 0, MAX_RANGE_CHARS);
+            let (slice, total) = slice_chars(&parsed.content, 0, most, most);
             let shown = slice.chars().count();
             let hint = (shown < total).then(|| {
                 format!(
@@ -757,7 +761,7 @@ impl HostTool for OpenDocumentTool {
                 file_name(&source)
             ))
         })?;
-        let mut read = render(&parsed, &pages, selection)?;
+        let mut read = render(&parsed, &pages, selection, read_chars(ctx.output_chars()))?;
         // The file is read again from disk: what the model reads is redacted as
         // its indexed chunks are (keys, tokens and passwords never reach it).
         redact_read(&mut read);
@@ -1077,7 +1081,7 @@ mod tests {
         selection: Selection,
     ) -> ToolOutput {
         cite_read(
-            &render(parsed, pages, selection).unwrap(),
+            &render(parsed, pages, selection, MAX_RANGE_CHARS).unwrap(),
             source,
             None,
             ctx,
@@ -1143,6 +1147,34 @@ mod tests {
         assert!(pdf_pages_from_file(Path::new("c:/definitely/missing.pdf")).is_none());
     }
 
+    /// Every numbered passage of a read reaches a model that is given short results.
+    #[test]
+    fn a_small_context_reads_less_at_a_time_and_loses_no_passage() {
+        let most = crate::harness::profile::AgentProfile::assistant()
+            .for_small_context()
+            .max_output_chars();
+        assert_eq!(
+            read_chars(super::super::MAX_MODEL_OUTPUT_CHARS),
+            MAX_RANGE_CHARS
+        );
+        let parsed = doc(&"A sentence of the lease.\n\n".repeat(1_000), &[]);
+        let read = render(&parsed, &[], Selection::Beginning, read_chars(most)).unwrap();
+        let next = read_chars(most);
+        assert!(read
+            .hint
+            .as_ref()
+            .unwrap()
+            .contains(&format!("range start={next}]")));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = ToolContext::new("run-1", "step-1", tx).with_output_chars(most);
+        let output = cite_read(&read, "c:/lease.pdf", None, &ctx);
+        assert!(output.text_for_model.chars().count() <= most);
+        assert!(read.segments.len() > 1);
+        assert!(output
+            .text_for_model
+            .contains(&format!("[{}] ", read.segments.len())));
+    }
+
     #[test]
     fn pages_and_ranges_render() {
         let parsed = doc("abcdefghij", &[(1, "first page"), (2, "second page")]);
@@ -1158,7 +1190,7 @@ mod tests {
         assert!(out.text_for_model.contains("second page"));
         assert!(out.text_for_model.starts_with(UNTRUSTED_NOTICE));
         assert_eq!(out.summary_for_ui, "Read Acme MSA, page 2");
-        let missing = render(&parsed, &pages, Selection::Page(9)).unwrap_err();
+        let missing = render(&parsed, &pages, Selection::Page(9), MAX_RANGE_CHARS).unwrap_err();
         assert_eq!(
             missing.to_string(),
             "Page 9 not found; the document has pages 1 to 2"
@@ -1173,7 +1205,7 @@ mod tests {
         assert!(range.text_for_model.contains("cde"));
         assert!(range.text_for_model.contains("continue with range start=5"));
         let unpaged = doc("plain", &[]);
-        assert!(render(&unpaged, &[], Selection::Page(1)).is_err());
+        assert!(render(&unpaged, &[], Selection::Page(1), MAX_RANGE_CHARS).is_err());
     }
 
     #[test]
@@ -1211,7 +1243,7 @@ mod tests {
     fn reads_name_the_file_as_spelled_on_disk() {
         let parsed = doc("", &[(1, "first page")]);
         let pages = parsed_pages(&parsed);
-        let read = render(&parsed, &pages, Selection::Page(1)).unwrap();
+        let read = render(&parsed, &pages, Selection::Page(1), MAX_RANGE_CHARS).unwrap();
         let source = if cfg!(windows) {
             "c:/docs/acme msa.pdf"
         } else {

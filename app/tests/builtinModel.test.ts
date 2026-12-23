@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BuiltInRequest, BuiltInStatus, OfferedModel } from '../src/features/builtinModel/builtinCard.ts';
-import { NO_REQUEST, cardView, gigabytes, percent } from '../src/features/builtinModel/builtinCard.ts';
+import { NO_REQUEST, cardView, gigabytes, percent, settled } from '../src/features/builtinModel/builtinCard.ts';
 
 const offered = (id: string, more: Partial<OfferedModel> = {}): OfferedModel => ({
   id, name: id.toUpperCase(), license: 'Apache-2.0', page: 'https://huggingface.co/x', sizeBytes: 3e9, memoryGb: 8, fits: true, onDisk: { kind: 'no' }, ...more,
@@ -44,25 +44,27 @@ test('every step of getting a model ready is a state of its own', () => {
     cardView(status({ download: { model: 'small', progress } }), asked),
     cardView(status({ download: { model: 'small', progress } }), request({ using: 'small', stopping: true })),
     cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small' } }), asked),
+    cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'starting', model: 'small' } }), request({ using: 'small', stopping: true })),
     cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'ready', model: 'small', processor: 'cpu' }, chosen: 'small' })),
     cardView(status({ models: [offered('small', { onDisk: yes })], chosen: 'small' })),
     cardView(status({ models: [offered('small', { onDisk: yes })], run: { kind: 'failed', model: 'small', reason: 'Out of memory' } })),
   ];
   assert.deepEqual(states.map(v => v.main?.state), [
-    { kind: 'starting' },
+    { kind: 'starting', stopping: false },
     { kind: 'downloading', progress, stopping: false },
     { kind: 'downloading', progress, stopping: true },
-    { kind: 'starting' },
+    { kind: 'starting', stopping: false },
+    { kind: 'starting', stopping: true },
     { kind: 'ready', processor: 'cpu' },
     { kind: 'ready', processor: null },
     { kind: 'failed', reason: 'Out of memory' },
   ]);
-  assert.deepEqual(states.map(v => v.busy), [true, true, true, true, false, false, false]);
+  assert.deepEqual(states.map(v => v.busy), [true, true, true, true, true, false, false, false]);
 });
 
 test('the agent runtime comes with the model, as a step of its own', () => {
   const view = cardView(status(), request({ using: 'small', runtime: { bytes: 1, total: 4 } }));
-  assert.deepEqual(view.main?.state, { kind: 'runtime', bytes: 1, total: 4 });
+  assert.deepEqual(view.main?.state, { kind: 'runtime', bytes: 1, total: 4, stopping: false });
   assert.equal(view.busy, true);
 });
 
@@ -79,15 +81,43 @@ test('a stopped download goes on from where it was', () => {
   assert.deepEqual(view.main?.state, { kind: 'partial', bytes: 5 });
 });
 
-test('the model being set up, or the one that failed, is the card\'s, whichever was chosen', () => {
+test('the model that answers stays visible; another one\'s progress or failure is its own', () => {
   const both = [offered('small', { onDisk: yes }), offered('large')];
   const chosen = status({ models: both, chosen: 'small' });
   assert.equal(cardView(chosen).main?.id, 'small');
-  assert.equal(cardView(chosen, request({ using: 'large' })).main?.id, 'large');
+  const settingUp = cardView(chosen, request({ using: 'large' }));
+  assert.equal(settingUp.main?.id, 'large');
+  assert.deepEqual(settingUp.shown.map(e => [e.id, e.state.kind]), [['small', 'ready']]);
   const failed = cardView(chosen, request({ failure: { model: 'large', reason: 'Not enough disk space' } }));
-  assert.equal(failed.main?.id, 'large');
-  assert.deepEqual(failed.main?.state, { kind: 'failed', reason: 'Not enough disk space' });
+  assert.equal(failed.main?.id, 'small');
+  assert.equal(failed.main?.state.kind, 'ready');
+  assert.deepEqual(failed.shown.map(e => [e.id, e.state]), [['large', { kind: 'failed', reason: 'Not enough disk space' }]]);
+  assert.deepEqual(failed.others, []);
   assert.equal(failed.failure, null, 'said once, by the model');
+  // Nothing chosen yet: the failed one is the card's.
+  assert.equal(cardView(status({ models: both }), request({ failure: { model: 'large', reason: 'Not enough disk space' } })).main?.id, 'large');
+});
+
+test('a failure ends when the model starts after all, and not before', () => {
+  const failed = request({ failure: { model: 'small', reason: 'Out of memory' } });
+  const run = { kind: 'ready', model: 'small', processor: 'cpu' } as const;
+  const started = status({ models: [offered('small', { onDisk: yes })], chosen: 'small', run });
+  assert.equal(settled(started, failed).failure, null);
+  assert.deepEqual(cardView(started, settled(started, failed)).main?.state, { kind: 'ready', processor: 'cpu' });
+  assert.equal(settled(status(), failed), failed);
+  assert.equal(settled({ ...started, chosen: null }, failed), failed, 'it runs, but could not be made the one that answers');
+  assert.equal(settled(status({ run: { ...run, model: 'large' } }), failed), failed, 'another model says nothing of it');
+});
+
+test('an engine download from before a reload still shows, with its progress', () => {
+  const progress = { step: 'downloading' as const, bytes: 1, total: 3 };
+  const download = { model: null, progress };
+  const own = [{ id: 'own-1', name: 'Mine', path: 'D:/mine.gguf', found: true }];
+  const reloaded = cardView(status({ own, download }));
+  assert.deepEqual(reloaded.engine, { progress, stopping: false });
+  assert.equal(reloaded.busy, true);
+  assert.equal(cardView(status({ own, download }), request({ using: 'own-1' })).engine, null, 'it is on the model that asked');
+  assert.equal(cardView(status()).engine, null);
 });
 
 test('an own file is a model like the others, and says when it is gone', () => {

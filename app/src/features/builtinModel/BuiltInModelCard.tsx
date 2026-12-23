@@ -9,7 +9,7 @@ import { formatNumber } from '../../i18n/format';
 import { BUTTON, FOCUS_RING, PRIMARY_BUTTON } from '../modelPicker/controls';
 import { useRuntimeSetup } from '../setup/RuntimeSetupContext';
 import { builtInModels, useBuiltInModels } from './builtinApi';
-import type { BuiltInStatus, ModelEntry, ModelState } from './builtinCard';
+import type { BuiltInStatus, DownloadProgress, ModelEntry, ModelState } from './builtinCard';
 import { cardView, gigabytes, percent } from './builtinCard';
 
 /** The card, for the launch tour (`launch_probe.rs`). */
@@ -34,9 +34,20 @@ function actionLabel(state: ModelState): string | null {
   }
 }
 
+/** Something runs for the model that can be stopped. */
+const working = (state: ModelState): state is Extract<ModelState, { stopping: boolean }> => state.kind === 'downloading' || state.kind === 'runtime' || state.kind === 'starting';
+
+function StopButton({ stopping }: { stopping: boolean }) {
+  return (
+    <button type="button" className={BUTTON} disabled={stopping} onClick={() => void builtInModels.stop()}>
+      {tr('settings.builtInModel.stop')}
+    </button>
+  );
+}
+
 /** Whether the model can be deleted (an own file: taken off the list) in this state. */
 function removable(entry: ModelEntry): boolean {
-  if (entry.state.kind === 'downloading' || entry.state.kind === 'runtime' || entry.state.kind === 'starting') return false;
+  if (working(entry.state)) return false;
   return entry.own !== null || entry.offered?.onDisk.kind !== 'no';
 }
 
@@ -120,8 +131,7 @@ function Bar({ label, step, detail, done }: { label: string; step: string; detai
   );
 }
 
-function DownloadBar({ entry, state }: { entry: ModelEntry; state: Extract<ModelState, { kind: 'downloading' }> }) {
-  const { progress, stopping } = state;
+function DownloadBar({ name, progress, stopping }: { name: string; progress: DownloadProgress | null; stopping: boolean }) {
   const step = stopping
     ? tr('settings.builtInModel.stopping')
     : progress?.step === 'unpacking'
@@ -131,7 +141,7 @@ function DownloadBar({ entry, state }: { entry: ModelEntry; state: Extract<Model
         : tr('settings.builtInModel.checking');
   return (
     <Bar
-      label={tr('settings.builtInModel.downloadOf', { name: entry.name })}
+      label={tr('settings.builtInModel.downloadOf', { name })}
       step={step}
       detail={progress && progress.total > 0 ? tr('settings.builtInModel.sizeOf', { done: size(progress.bytes), total: size(progress.total) }) : null}
       done={percent(progress)}
@@ -144,12 +154,12 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
   const { state } = entry;
   switch (state.kind) {
     case 'downloading':
-      return <DownloadBar entry={entry} state={state} />;
+      return <DownloadBar name={entry.name} progress={state.progress} stopping={state.stopping} />;
     case 'runtime':
       return (
         <Bar
           label={tr('settings.builtInModel.runtime')}
-          step={tr('settings.builtInModel.runtime')}
+          step={state.stopping ? tr('settings.builtInModel.stopping') : tr('settings.builtInModel.runtime')}
           detail={state.total > 0 ? tr('settings.builtInModel.percent', { done: percent(state) }) : null}
           done={percent(state)}
         />
@@ -166,7 +176,7 @@ function StateLine({ entry, graphicsFailure }: { entry: ModelEntry; graphicsFail
       return (
         <p role="status" className="m-0 flex items-center gap-2 text-small text-shodh-text-secondary">
           <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-          {tr('settings.builtInModel.starting')}
+          {state.stopping ? tr('settings.builtInModel.stopping') : tr('settings.builtInModel.starting')}
         </p>
       );
     case 'ready':
@@ -224,11 +234,7 @@ function MainModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry;
             {action}
           </button>
         )}
-        {state.kind === 'downloading' && (
-          <button type="button" className={BUTTON} disabled={state.stopping} onClick={() => void builtInModels.stopDownload()}>
-            {tr('settings.builtInModel.stop')}
-          </button>
-        )}
+        {working(state) && <StopButton stopping={state.stopping} />}
         {removable(entry) && <RemoveButton entry={entry} disabled={busy} />}
       </div>
       <StateLine entry={entry} graphicsFailure={graphicsFailure} />
@@ -236,7 +242,7 @@ function MainModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry;
   );
 }
 
-function OtherModel({ entry, busy, onUse }: { entry: ModelEntry; busy: boolean; onUse: (id: string) => void }) {
+function OtherModel({ entry, busy, graphicsFailure, onUse }: { entry: ModelEntry; busy: boolean; graphicsFailure: string | null; onUse: (id: string) => void }) {
   const action = actionLabel(entry.state);
   const tooBig = entry.offered !== null && !entry.offered.fits;
   return (
@@ -246,7 +252,7 @@ function OtherModel({ entry, busy, onUse }: { entry: ModelEntry; busy: boolean; 
         <span className="text-caption text-shodh-text-muted">
           <Facts entry={entry} />
         </span>
-        {entry.state.kind === 'missing' && <Failure reason={tr('settings.builtInModel.fileMissing')} />}
+        {entry.state.kind !== 'partial' && <StateLine entry={entry} graphicsFailure={graphicsFailure} />}
       </div>
       {tooBig ? (
         <span className="text-caption text-shodh-text-muted">{tr('settings.builtInModel.tooBig')}</span>
@@ -269,7 +275,8 @@ function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<type
   const { setInstalled } = useRuntimeSetup();
   const onRuntime = () => setInstalled(true);
   const onUse = (id: string) => void builtInModels.use(id, onRuntime);
-  const { main, others, busy, failure } = view;
+  const { main, shown, others, engine, busy, failure } = view;
+  const row = (entry: ModelEntry) => <OtherModel key={entry.id} entry={entry} busy={busy} graphicsFailure={status.graphicsFailure} onUse={onUse} />;
   return (
     <>
       {main ? (
@@ -279,6 +286,15 @@ function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<type
           {tr('settings.builtInModel.needsMemory', { gb: Math.min(...status.models.map(m => m.memoryGb)) })}
         </p>
       )}
+      {engine && (
+        <div className="flex items-end gap-3">
+          <div className="flex-1 min-w-0">
+            <DownloadBar name={tr('settings.builtInModel.engine')} progress={engine.progress} stopping={engine.stopping} />
+          </div>
+          <StopButton stopping={engine.stopping} />
+        </div>
+      )}
+      {shown.length > 0 && <ul className="m-0 p-0 list-none divide-y divide-shodh-border-subtle">{shown.map(row)}</ul>}
       {failure && <Failure reason={failure} />}
       <div className="flex flex-col">
         <div className="flex flex-wrap items-center gap-2">
@@ -295,9 +311,7 @@ function Loaded({ status, view }: { status: BuiltInStatus; view: ReturnType<type
         </div>
         <div id={listId} hidden={!open}>
           <ul className="m-0 p-0 list-none divide-y divide-shodh-border-subtle">
-            {others.map(entry => (
-              <OtherModel key={entry.id} entry={entry} busy={busy} onUse={onUse} />
-            ))}
+            {others.map(row)}
           </ul>
           <button type="button" className={cn(BUTTON, 'mt-2')} disabled={busy} title={tr('settings.builtInModel.chooseFileHint')} onClick={() => void pickOwnFile(onRuntime)}>
             {tr('settings.builtInModel.chooseFile')}

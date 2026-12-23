@@ -15,7 +15,9 @@ use std::process::ExitStatus;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use super::catalog::{Sampling, CONTEXT_TOKENS};
+use tokio_util::sync::CancellationToken;
+
+use super::catalog::{self, Sampling, CONTEXT_TOKENS};
 use super::install::Engine;
 use super::process::{self, GuardCommand, ManagedProcess, Program, STOP_TIMEOUT};
 use crate::harness::model::Secret;
@@ -25,6 +27,10 @@ pub const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
 /// The longest a model may take to load: the largest is 21 GB, which a hard disk
 /// reads in about four minutes.
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The longest a graphics card may take, before the processor gets its turn.
+pub const GRAPHICS_LOAD_TIMEOUT: Duration = Duration::from_secs(4 * 60);
+/// How soon a start that is stopped ends.
+const STOP_CHECK: Duration = Duration::from_millis(100);
 /// The last lines kept of a starting server's log, for the reason it failed.
 const LOG_LINES: usize = 60;
 
@@ -56,6 +62,8 @@ pub enum StartError {
     NoTools,
     #[error("The model engine doesn't answer: {0}")]
     NoAnswer(String),
+    #[error("Stopped")]
+    Stopped,
 }
 
 /// What to start.
@@ -72,6 +80,10 @@ pub struct Launch<'a> {
     /// The graphics devices to use, by llama.cpp's names; every one when `None`.
     pub devices: Option<&'a str>,
     pub idle_unload: Duration,
+    /// How long the model may take to load.
+    pub load_timeout: Duration,
+    /// Cancelled when the person stops the start.
+    pub stop: &'a CancellationToken,
     pub guard: &'a GuardCommand,
 }
 
@@ -88,7 +100,8 @@ impl Launch<'_> {
         add(&["--ctx-size", &CONTEXT_TOKENS.to_string()]);
         // One answer at a time: a second would halve the context of both.
         add(&["--parallel", "1"]);
-        add(&["--cache-ram", &self.prompt_cache_mib().to_string()]);
+        let cache_mib = catalog::prompt_cache(self.memory_bytes) / (1024 * 1024);
+        add(&["--cache-ram", &cache_mib.to_string()]);
         add(&["--jinja", "--reasoning", "off"]);
         add(&[
             "--sleep-idle-seconds",
@@ -109,13 +122,6 @@ impl Launch<'_> {
             (Processor::Graphics, None) => {}
         }
         args
-    }
-
-    /// Memory for prompts already read, so a chat is not read again from its
-    /// start after something else used the model: a sixteenth of the computer's,
-    /// between 512 MiB and 4 GiB (llama.cpp's default is 8 GiB on any computer).
-    fn prompt_cache_mib(&self) -> u64 {
-        (self.memory_bytes / 16 / (1024 * 1024)).clamp(512, 4096)
     }
 
     /// The server as a program to start.
@@ -240,10 +246,6 @@ impl Server {
     /// Start a server and wait until it has loaded its model and listens.
     /// Blocking.
     pub fn start(launch: &Launch<'_>) -> Result<Self, StartError> {
-        Self::start_within(launch, LOAD_TIMEOUT)
-    }
-
-    fn start_within(launch: &Launch<'_>, timeout: Duration) -> Result<Self, StartError> {
         let key = process::new_key();
         let (process, log) =
             ManagedProcess::start(&launch.program(&key)).map_err(StartError::Spawn)?;
@@ -253,7 +255,7 @@ impl Server {
             key,
             processor: launch.processor,
         };
-        let (port, on_graphics) = server.wait_until_listening(&log, timeout)?;
+        let (port, on_graphics) = server.wait_until_listening(&log, launch)?;
         server.port = port;
         if !on_graphics {
             server.processor = Processor::Cpu;
@@ -269,13 +271,16 @@ impl Server {
     fn wait_until_listening(
         &self,
         lines: &Receiver<String>,
-        timeout: Duration,
+        launch: &Launch<'_>,
     ) -> Result<(u16, bool), StartError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + launch.load_timeout;
         let mut log = StartLog::default();
         loop {
+            if launch.stop.is_cancelled() {
+                return Err(StartError::Stopped);
+            }
             let left = deadline.saturating_duration_since(Instant::now());
-            match lines.recv_timeout(left) {
+            match lines.recv_timeout(left.min(STOP_CHECK)) {
                 Ok(line) => {
                     if let Some(port) = log.read(line) {
                         return Ok((port, log.on_graphics));
@@ -285,6 +290,7 @@ impl Server {
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(log.failure(self.process.end(STOP_TIMEOUT)))
                 }
+                Err(RecvTimeoutError::Timeout) if left > STOP_CHECK => {}
                 Err(RecvTimeoutError::Timeout) => return Err(StartError::TimedOut),
             }
         }
@@ -317,6 +323,8 @@ mod tests {
     use super::*;
 
     fn launch<'a>(engine: &'a Engine, guard: &'a GuardCommand) -> Launch<'a> {
+        static STOP: std::sync::LazyLock<CancellationToken> =
+            std::sync::LazyLock::new(CancellationToken::new);
         Launch {
             engine,
             model: Path::new("/models/a b.gguf"),
@@ -326,6 +334,8 @@ mod tests {
             processor: Processor::Graphics,
             devices: None,
             idle_unload: IDLE_UNLOAD,
+            load_timeout: LOAD_TIMEOUT,
+            stop: &STOP,
             guard,
         }
     }
@@ -401,7 +411,11 @@ mod tests {
         let mut launch = launch(&engine, &guard);
         for (gib, mib) in [(4u64, 512), (8, 512), (16, 1024), (32, 2048), (128, 4096)] {
             launch.memory_bytes = gib << 30;
-            assert_eq!(launch.prompt_cache_mib(), mib, "{gib} GiB");
+            assert_eq!(
+                pair(&launch.args(), "--cache-ram"),
+                Some(mib.to_string()),
+                "{gib} GiB"
+            );
         }
     }
 

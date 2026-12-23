@@ -10,7 +10,7 @@ import { RUNTIME_PROGRESS_EVENT, agentApi } from '../agent/agentApi';
 import type { RuntimeProgress } from '../agent/agentApi';
 import { announceModelChange } from '../modelPicker/modelApi';
 import type { BuiltInRequest, BuiltInStatus, DownloadProgress } from './builtinCard';
-import { NO_REQUEST } from './builtinCard';
+import { NO_REQUEST, settled } from './builtinCard';
 
 const CHANGED_EVENT = 'builtin-model-changed';
 const PROGRESS_EVENT = 'builtin-model-progress';
@@ -27,6 +27,8 @@ let state: BuiltInState = { status: null, request: NO_REQUEST, loadError: null }
 let sample: BuiltInState | null = null;
 const listeners = new Set<() => void>();
 let reads = 0;
+/** The person stopped the request that runs now. */
+let stopAsked = false;
 
 function set(next: Partial<BuiltInState>) {
   state = { ...state, ...next };
@@ -44,12 +46,15 @@ function text(error: unknown): string {
   return typeof message === 'string' ? message : String(error);
 }
 
+/** The error of what the person stopped, in this window or another (`agent_session_commands.rs`, `STOPPED`). */
+const isStopped = (error: unknown) => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'stopped';
+
 async function reload(): Promise<void> {
   // Only the last read counts: an earlier one may answer after it.
   const read = ++reads;
   try {
     const status = await invoke<BuiltInStatus>('builtin_model_status');
-    if (read === reads) set({ status, loadError: null });
+    if (read === reads) set({ status, request: settled(status, state.request), loadError: null });
   } catch (error) {
     if (read === reads) set({ loadError: text(error) });
   }
@@ -61,33 +66,38 @@ async function reload(): Promise<void> {
  */
 async function use(id: string, onRuntime: () => void): Promise<void> {
   if (state.request.using !== null) return;
+  stopAsked = false;
   set({ request: { ...NO_REQUEST, using: id } });
   try {
     await agentApi.installRuntime();
     onRuntime();
+    if (stopAsked) {
+      set({ request: NO_REQUEST });
+      return;
+    }
     set({ request: { ...state.request, runtime: null } });
     await invoke<BuiltInStatus>('builtin_model_use', { id });
     await reload();
     set({ request: NO_REQUEST });
     announceModelChange();
   } catch (error) {
-    // A download the person stopped did not fail.
-    const failure = state.request.stopping ? null : { model: id, reason: text(error) };
+    const failure = isStopped(error) ? null : { model: id, reason: text(error) };
     await reload();
     set({ request: { ...NO_REQUEST, failure } });
   }
 }
 
-async function stopDownload(): Promise<void> {
+/** Stop getting a model ready, at whichever step it is. */
+async function stop(): Promise<void> {
+  stopAsked = true;
   set({ request: { ...state.request, stopping: true } });
   try {
-    await invoke<BuiltInStatus>('builtin_model_stop_download');
+    await invoke<BuiltInStatus>('builtin_model_stop');
   } catch (error) {
-    set({ request: { ...state.request, stopping: false, failure: { model: null, reason: text(error) } } });
+    set({ request: { ...state.request, failure: { model: null, reason: text(error) } } });
   }
   await reload();
-  // Asked for in another run of the window: no request of this one ends with it.
-  if (state.request.using === null) set({ request: { ...state.request, stopping: false } });
+  set({ request: { ...state.request, stopping: false } });
 }
 
 /** Delete a downloaded model, or take an own file off the list. */
@@ -116,7 +126,7 @@ async function addFile(path: string, onRuntime: () => void): Promise<void> {
   await use(id, onRuntime);
 }
 
-export const builtInModels = { reload, use, stopDownload, remove, addFile };
+export const builtInModels = { reload, use, stop, remove, addFile };
 
 /** Show a sample status until it is taken away again (null). */
 export function showSampleStatus(status: BuiltInStatus | null) {

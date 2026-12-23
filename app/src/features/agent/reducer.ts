@@ -135,6 +135,8 @@ export type FailureCode =
   | 'session_closed'
   /** A download could not connect (offline, DNS, a firewall). */
   | 'offline'
+  /** The person stopped it: not a failure. */
+  | 'stopped'
   | 'runtime_error';
 
 export interface TranscriptState {

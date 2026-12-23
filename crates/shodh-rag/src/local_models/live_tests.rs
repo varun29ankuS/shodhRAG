@@ -59,17 +59,12 @@ fn entry(name: &str) -> (PathBuf, Vec<OsString>) {
 
 fn models_in(dir: &Path) -> LocalModels {
     let (program, args) = entry("guard_entry");
-    LocalModels {
-        own_sampling: Some(ALWAYS_THE_SAME),
-        ..LocalModels::new(
-            dir,
-            GuardCommand {
-                program,
-                args,
-                env: Vec::new(),
-            },
-        )
-    }
+    let guard = GuardCommand {
+        program,
+        args,
+        env: Vec::new(),
+    };
+    LocalModels::new(dir, guard).with_own_sampling(ALWAYS_THE_SAME)
 }
 
 /// Where the engine and [`SMALL`] are, after downloading what is missing.
@@ -364,6 +359,67 @@ async fn a_failing_graphics_card_leaves_the_processor() {
         .await
         .unwrap();
     assert_eq!(answer.status().as_u16(), 200);
+}
+
+/// A graphics card that takes too long leaves the processor too.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the pinned llama.cpp server and a model"]
+async fn a_slow_graphics_card_leaves_the_processor() {
+    let _turn = TURN.lock().await;
+    let (dir, id) = installed().await;
+    let models = Arc::new(LocalModels {
+        graphics_wait: Duration::ZERO,
+        ..models_in(&dir)
+    });
+    let connection = models.connect(&id).await.unwrap();
+    assert_eq!(connection.processor(), Processor::Cpu);
+    assert_eq!(
+        models.graphics_failure(),
+        Some(StartError::TimedOut.to_string())
+    );
+}
+
+/// A server that ends by itself on the graphics card starts on the processor next,
+/// and stays there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the pinned llama.cpp server and a model"]
+async fn a_graphics_card_that_fails_during_an_answer_is_not_used_again() {
+    let _turn = TURN.lock().await;
+    let (dir, id) = installed().await;
+    let models = Arc::new(models_in(&dir));
+    drop(models.connect(&id).await.unwrap());
+    {
+        let mut running = lock(&models.running);
+        let running = Arc::get_mut(running.as_mut().unwrap()).unwrap();
+        // The runner may have no card: what matters is that the server says it ran on
+        // one, and that its process ends without Shodh taking it away.
+        running.server.processor = Processor::Graphics;
+        running.server.stop();
+    }
+    let again = models.connect(&id).await.unwrap();
+    assert_eq!(again.processor(), Processor::Cpu);
+    assert!(models.graphics_failure().is_some());
+}
+
+/// A start can be stopped: it ends at once, without a failure, and can be tried again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the pinned llama.cpp server and a model"]
+async fn a_start_can_be_stopped() {
+    let _turn = TURN.lock().await;
+    let (dir, id) = installed().await;
+    let models = Arc::new(models_in(&dir));
+    let stop = async {
+        while !matches!(models.state(), RunState::Starting { .. }) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        models.cancel_start();
+    };
+    let (started, waiting, ()) = tokio::join!(models.connect(&id), models.connect(&id), stop);
+    assert_eq!(started.map(|_| ()), Err(LocalModelError::Cancelled));
+    assert_eq!(waiting.map(|_| ()), Err(LocalModelError::Cancelled));
+    assert_eq!(models.state(), RunState::Stopped);
+    assert!(models.connection().is_none());
+    models.connect(&id).await.unwrap();
 }
 
 struct Killed(Child);

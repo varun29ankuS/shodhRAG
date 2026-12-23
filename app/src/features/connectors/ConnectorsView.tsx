@@ -27,6 +27,10 @@ import { GitHubMark } from './GitHubLogo';
 import { GitHubPage } from './GitHubPage';
 import { EMPTY_GITHUB_WIZARD, type GitHubWizardState } from './GitHubSetup';
 import { useGitHubStatus } from './useGitHubStatus';
+import { tallyPill, tallyTileAction } from './tallyModel';
+import { TallyMark } from './TallyMark';
+import { TallyPage } from './TallyPage';
+import { useTallyStatus } from './useTallyStatus';
 import { PageFrame } from '../../components/shell/PageFrame';
 
 /** A connector in the gallery: its mark, name, one line, its state and one action. */
@@ -116,6 +120,7 @@ export default function ConnectorsView() {
   const slack = useSlackStatus();
   const telegram = useTelegramStatus();
   const github = useGitHubStatus();
+  const tally = useTallyStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
@@ -174,7 +179,9 @@ export default function ConnectorsView() {
       lede="Nothing connects until you set it up"
       heading={!page}
     >
-        {page?.connector === 'slack' ? (
+        {page?.connector === 'tally' ? (
+          <TallyPage tally={tally} onBack={back} />
+        ) : page?.connector === 'slack' ? (
           <SlackPage
             slack={slack}
             wizard={wizard}
@@ -207,6 +214,20 @@ export default function ConnectorsView() {
             <ul ref={tilesRef} aria-label="Connectors" className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {CONNECTORS.map(info => {
                 const open = () => show({ connector: info.id, tab: null });
+                if (info.id === 'tally') {
+                  const status = tally.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<TallyMark size="md" />}
+                      pill={status ? tallyPill(status) : null}
+                      action={status ? tallyTileAction(status) : 'Open'}
+                      loadError={tally.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
                 if (info.id === 'github') {
                   const status = github.status;
                   return (

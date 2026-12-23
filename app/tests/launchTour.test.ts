@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -149,7 +149,7 @@ test('the issue views have their scenes, on sample issues written once, with the
   assert.deepEqual(list('ISSUE_SCENES'), scenes);
   for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
   // None opens a conversation, and each keeps the sidebar, whose chats are checked.
-  assert.match(probe, /SCENES_WITHOUT_CONVERSATION\.contains\(&view\) \|\| ISSUE_SCENES\.contains\(&view\)/);
+  assert.match(probe, /SCENES_WITHOUT_CONVERSATION\.contains\(&view\)\s*\|\| ISSUE_SCENES\.contains\(&view\)/);
   assert.match(probe, /if without_conversation\(view\) \{\s*None/);
   assert.match(probe, /let sidebar = !scene \|\| without_conversation\(view\);\s*if sidebar && !chats_have_room\(fit\.chats\)/);
   // Fixed ids, inserted only when absent, and changed only when first made.
@@ -188,4 +188,14 @@ test('the built-in model scenes show the card from the sample the probe sends, a
   assert.ok(host.includes(`const BUILT_IN_SCENES = new Set([${scenes.map(s => `'${s}'`).join(', ')}]);`));
   // Every scene and view sets it, so the next one shows this computer's own status again.
   assert.match(host, /if \(payload\.kind === 'show'\) showSampleStatus\(isRecord\(payload\.builtIn\) \? [^:]+ : null\);/);
+});
+
+test('the Tally connector has its scenes, from a sample no other scene shows', () => {
+  const scenes = list('TALLY_SCENES');
+  assert.deepEqual(scenes, ['tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
+  assert.ok(host.includes(`const TALLY_SCENES = new Set([${scenes.map(s => `'${s}'`).join(', ')}]);`));
+  // Every view sets the sample, so the next one shows this computer's own connection again.
+  assert.match(host, /if \(payload\.kind === 'show'\) showSampleTally\(isRecord\(payload\.tally\) \? [^:]+ : null\);/);
+  // The tiles come last, so Connectors is back at them for the next theme's view.
+  assert.equal(scenes.at(-1), 'tally-tiles');
 });

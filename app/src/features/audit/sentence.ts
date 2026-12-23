@@ -476,6 +476,10 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         text(str(p.bot) ? `@${str(p.bot)}` : 'The bot'),
         ...(p.forgot === true ? [text(' · its conversations forgotten')] : []),
       ]);
+    case 'tally_connect':
+      return sentence('connector', 'Tally connected', [strong(plural(num(p.companies) ?? 0, 'company', 'companies')), text(' Shodh may read')]);
+    case 'tally_disconnect':
+      return sentence('connector', 'Tally disconnected', [text('Shodh no longer reads it')]);
     default:
       break;
   }

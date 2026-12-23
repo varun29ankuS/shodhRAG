@@ -280,7 +280,10 @@ fn attachment_in(
 }
 
 fn attachment_name(part: &mail_parser::MessagePart<'_>, number: usize) -> String {
-    let name = text::one_line(part.attachment_name().unwrap_or_default(), 200);
+    // Only the last part of a path: which folder a file goes to is never the sender's.
+    let whole = part.attachment_name().unwrap_or_default();
+    let last = whole.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = text::one_line(last, 200);
     if !name.is_empty() {
         name
     } else if mime_of(part).starts_with("message/") {
@@ -416,7 +419,7 @@ mod tests {
         let m = read(&raw, true);
         assert_eq!(m.body, "See attached");
         assert_eq!(m.attachments.len(), 2, "{:?}", m.attachments);
-        assert_eq!(m.attachments[0].name, "../../invoice.pdf");
+        assert_eq!(m.attachments[0].name, "invoice.pdf");
         assert_eq!(m.attachments[0].size, 5);
         assert_eq!(m.attachments[1].name, "message-2.eml");
         let (listed, bytes) = attachment(&raw, 1).unwrap();

@@ -10481,7 +10481,6 @@ dependencies = [
  "tokio",
  "tokio-native-tls",
  "tokio-rustls",
- "url",
  "uuid",
 ]
 

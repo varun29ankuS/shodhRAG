@@ -589,6 +589,7 @@ export const en = {
   "ask.emailPrompt.broken": "Email not shown whole",
   "ask.emailPrompt.brokenDetail": "It cannot be sent from here.",
   "ask.emailPrompt.cc": "Cc",
+  "ask.emailPrompt.esc": "Esc",
   "ask.emailPrompt.files": "Files",
   "ask.emailPrompt.from": "From",
   "ask.emailPrompt.kb": "{size} KB",

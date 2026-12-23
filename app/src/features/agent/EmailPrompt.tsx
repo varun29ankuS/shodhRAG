@@ -163,7 +163,7 @@ export function EmailPrompt({
           className={cn('inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text-secondary bg-shodh-raised-2 hover:bg-shodh-pressed hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}
         >
           {sends ? tr('ask.emailPrompt.noSend') : tr('ask.emailPrompt.noDraft')}
-          <kbd className="font-mono text-caption opacity-70">Esc</kbd>
+          <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>
         </button>
       </div>
     </div>

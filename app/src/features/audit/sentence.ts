@@ -504,6 +504,7 @@ function repoAccess(p: Record<string, unknown>): string {
 // ── Sources ──────────────────────────────────────────────────────
 
 const SOURCE_TITLES: Record<string, string> = {
+  email_attachment: 'Email attachment saved',
   index_folder: 'Folder indexed',
   add: 'Folder added',
   add_file: 'File added',

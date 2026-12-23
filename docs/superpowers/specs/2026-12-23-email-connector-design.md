@@ -6,7 +6,7 @@ Date: 2026-12-23. Status: built on `feat/email`. Code: `crates/shodh-mail/` (pro
 
 ## 1. What it does
 
-Two tiles, one connector: **Gmail** (app password) and **Other email** (address, password, server). One mailbox each.
+Two tiles, one connector: **Gmail** (app password) and **Other email** (address, password, server). One mailbox at a time.
 The assistant searches and reads mail, summarises, drafts replies, makes a task from a message (`create_task`), and
 saves an attachment to the Library. Sending always asks the person, with everything that will be sent on screen.
 
@@ -45,9 +45,11 @@ The tool is `email_send { draft_id }`. The model cannot pass text to it.
    prompt's time. When the connection breaks after the text was sent, Shodh says it may have been sent and does not
    try again.
 
-Saving a draft to the mailbox's Drafts folder (`email_save_draft`) takes the same path.
+Saving a draft to the mailbox's Drafts folder (`email_save_draft`) takes the same path; its Bcc stays in it.
 
-A copy goes to the Sent folder when the provider does not keep one itself (Gmail and Yahoo do).
+A chat on a paired phone can search, read and draft, and is told that sending is done on the computer.
+
+A copy goes to the Sent folder when the provider does not keep one itself (Gmail does; elsewhere Shodh looks for the message in Sent first and adds it only if it is not there).
 
 ## 4. Untrusted mail
 
@@ -61,9 +63,10 @@ A copy goes to the Sent folder when the provider does not keep one itself (Gmail
   HTML part is read, because that is what a mail app shows the person.
 - **Attachments to send** must be named by the person in their own message, and must be files of the Library. An
   email asking for a file cannot pick one.
-- A recipient the person did not write, and who is not in the message being answered, is marked "New address".
+- A recipient the person did not write, and who is not in the message being answered, is marked "New".
 - Saved attachments get a cleaned name inside the chosen Library folder, never a path, never over an existing file;
-  programs and scripts are refused.
+  only documents and pictures are saved (PDF, Word, Excel, PowerPoint, CSV, text, PNG, JPEG, GIF, WebP, TIFF), and
+  only when their content is what the name says.
 
 ## 5. Finding the server
 
@@ -88,12 +91,14 @@ STARTTLS, or signs in by itself before it, gets nothing.
 
 ## 7. Limits
 
-20 results a search, 10 messages a read, 25 MB for a message or an attachment, 2 MB of a message read for its text,
-100 recipients, 20 attachments, 100,000 characters of text, 100 drafts. Every command has a byte budget and a timeout, so a server cannot fill the memory.
+50 results a search (10 unless asked), 10 messages a read, 50 MB for a message or an attachment, 3 MB of a message
+read for its text, 200,000 characters given to the model, 100 recipients, 20 attachments of 18 MB together, 100,000
+characters of text to send, 100 drafts. Every command has a byte budget and a timeout, so a server cannot fill the memory.
 
 ## 8. Known limits
 
 - On Windows, commands the person approves in Code mode are not sandboxed yet, so such a command could read the
   password store. The same is true of every saved key.
 - Gmail does not say when 2-Step Verification is off; setup asks, and offers Google's page for it.
+- A refused sign-in is not tried again by itself (repeated refusals can lock an account): the person does.
 - App passwords give access to the whole mailbox: the limits above are Shodh's, not Google's.

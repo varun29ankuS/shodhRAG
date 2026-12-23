@@ -742,6 +742,19 @@ jobs:
       - name: Tests (workspace but the app, all targets)
         run: cargo test --workspace --exclude shodh-rag-app --all-targets --no-fail-fast
 
+      # The email connector against a real mail server (Dovecot and Postfix in a
+      # container pinned by digest): reading leaves every message unread, what
+      # was approved arrives byte for byte, and a certificate for another name,
+      # a wrong password or a server without TLS is refused.
+      - uses: ./.github/actions/mail-server
+
+      - name: Email against a real mail server
+        env:
+          SHODH_TEST_MAIL_HOST: mail.shodh.test
+        run: |
+          cargo test --workspace --exclude shodh-rag-app --test live -- --ignored --test-threads=1
+          cargo test --workspace --exclude shodh-rag-app --lib -- --ignored connectors::email
+
       # The pinned Linux agent runtime downloads, starts and answers (Tests
       # says what each of the three checks).
       - name: The agent runtime

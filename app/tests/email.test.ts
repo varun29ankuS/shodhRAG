@@ -137,7 +137,7 @@ test('the prompt shows the whole message, or offers no yes', () => {
   for (const part of ['mail.to}', 'mail.cc}', 'mail.bcc}', 'mail.subject', 'mail.files.map', 'mail.text']) assert.ok(prompt.includes(part), part);
   assert.match(prompt, /noRef\.current\?\.focus/);
   assert.doesNotMatch(prompt, /\.slice\(|truncate|line-clamp/);
-  // One scroll area. When the yes counts is tested in a browser (tests-browser/approvals.mjs).
+  // One scroll area. When the yes counts is tested in a browser (tests-browser/approvals.test.mjs).
   assert.doesNotMatch(prompt, /max-h-|overflow-y/);
   assert.equal(prompt.split('onYes?.()').length - 1, 1, 'one way to say yes');
 });

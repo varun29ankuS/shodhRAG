@@ -436,7 +436,7 @@ jobs:
       # tool through the agent runtime. Also: the server's key, its unloading, the
       # processor when the graphics card fails, and its end when Shodh is killed.
       - name: Built-in models against the real server and the agent runtime
-        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests::
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
 
       # Against the real agent runtime: a Code session's host tool that is
       # discoverable on its own (the code map's, the Artifacts tab's) is offered
@@ -560,7 +560,7 @@ jobs:
         run: cargo test --package shodh-rag --lib local_models
 
       - name: Built-in models against the real server and the agent runtime
-        run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests::
+        run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify

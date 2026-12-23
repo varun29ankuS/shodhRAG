@@ -197,7 +197,8 @@ mod tests {
         assert_eq!(mode(&endpoint.socket), 0o600);
         let (served, client) = tokio::join!(listener.accept(), connect(&endpoint));
         let client = client.unwrap();
-        served.unwrap();
+        // Kept open: macOS names the peer of a connected socket only.
+        let _served = served.unwrap();
         // Both ends run this check with their own user id; another id fails it.
         assert!(check_peer(&client, this_user()).is_ok());
         assert!(check_peer(&client, this_user() + 1).is_err());

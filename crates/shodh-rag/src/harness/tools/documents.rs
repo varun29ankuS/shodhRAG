@@ -1394,7 +1394,11 @@ mod tests {
             read_chars(super::super::MAX_MODEL_OUTPUT_CHARS),
             MAX_RANGE_CHARS
         );
-        let parsed = doc(&"A sentence of the lease.\n\n".repeat(1_000), &[]);
+        // Each sentence is its own: passages with the same text share a number.
+        let lease: String = (0..1_000)
+            .map(|n| format!("Sentence {n} of the lease.\n\n"))
+            .collect();
+        let parsed = doc(&lease, &[]);
         let read = render(&parsed, &[], Selection::Beginning, read_chars(most)).unwrap();
         let next = read_chars(most);
         assert!(read

@@ -402,7 +402,7 @@ mod tests {
             ..file
         };
         let other = ModelFile {
-            sha256: MODELS[1].source.sha256,
+            sha256: curated("qwen3.5-9b").unwrap().source.sha256,
             ..file
         };
         assert_eq!(

@@ -18,6 +18,7 @@
 //! command the user approves in Code mode runs as the user and could read this password from
 //! the credential store, as with the GitHub sign-in ([`super::github`]).
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -174,6 +175,39 @@ impl EmailState {
         }
     }
 
+    /// Keeps `client` for the calls to come, unless the mailbox may not be used any more:
+    /// Local-only mode or a disconnect may have come while it was made. The settings are read
+    /// after it is in place, so that a change made later finds it there and lets it go
+    /// ([`settings_changed`]).
+    async fn keep(&self, client: Arc<MailClient>) -> Result<AppSettings, String> {
+        let settings_of = client.settings().clone();
+        let before = self
+            .client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(client);
+        if let Some(before) = before {
+            tauri::async_runtime::spawn(async move { before.disconnect().await });
+        }
+        let settings = self.settings().await;
+        let refused = match &settings {
+            Err(e) => Some(e.clone()),
+            Ok(s) if s.policy.local_only => Some(LOCAL_ONLY.to_string()),
+            Ok(s) => {
+                let account = s.connectors.email.account.as_ref();
+                (account.map(|a| &a.settings) != Some(&settings_of))
+                    .then(|| NOT_CONNECTED.to_string())
+            }
+        };
+        match refused {
+            None => settings,
+            Some(why) => {
+                self.drop_client();
+                Err(why)
+            }
+        }
+    }
+
     /// The client of `account`, with its password from the credential store.
     async fn client(&self, account: &EmailAccount) -> Result<Arc<MailClient>, String> {
         let current = || {
@@ -199,7 +233,7 @@ impl EmailState {
             account.settings.clone(),
             Credential::Password(password),
         ));
-        *self.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.clone());
+        self.keep(client.clone()).await?;
         Ok(client)
     }
 }
@@ -312,8 +346,8 @@ pub fn settings_changed(app: &AppHandle, settings: &AppSettings) {
     emit_status(app);
 }
 
-/// When the app exits. A message being handed over is not waited for: the draft stays, and
-/// says that it may have been sent only when that was seen.
+/// When the app exits. A message being handed over is not waited for: its draft stays, and
+/// has said that it may have been sent since before the first byte left.
 pub fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<EmailState>() {
         state.stop_connecting();
@@ -547,27 +581,11 @@ async fn connect(
     credential: Credential,
 ) -> Result<EmailStatus, EmailProblem> {
     let _op = state.op.lock().await;
-    let before = state.settings().await?;
-    if before.policy.local_only {
-        return Err(EmailProblem::new("local_only", LOCAL_ONLY));
-    }
-    let stop = CancellationToken::new();
-    *state.connecting.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
     let client = Arc::new(MailClient::new(
         account.settings.clone(),
         credential.clone(),
     ));
-    let signed_in = tokio::select! {
-        _ = stop.cancelled() => Err(EmailProblem::new("cancelled", "Stopped.")),
-        done = tokio::time::timeout(CONNECT_LIMIT, client.check()) => {
-            done.unwrap_or(Err(MailError::Timeout)).map_err(EmailProblem::from)
-        }
-    };
-    state
-        .connecting
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    let signed_in = sign_in(state, client.check()).await;
     if let Err(problem) = signed_in {
         client.disconnect().await;
         audit_change(
@@ -582,20 +600,59 @@ async fn connect(
     let Credential::Password(password) = credential;
     let user = password_user(&address);
     vault(move || crate::api_key_store::store_secret(&user, &password)).await?;
-    let previous = before.connectors.email.account.map(|a| a.settings.address);
-    let settings = save(state, Some(account)).await?;
+    let previous = state.settings().await?.connectors.email.account;
+    let previous = previous.map(|a| a.settings.address);
+    let saved = save(state, Some(account)).await?;
     if let Some(old) = previous.filter(|old| !old.eq_ignore_ascii_case(&address)) {
         let user = password_user(&old);
         if let Err(e) = vault(move || crate::api_key_store::remove_secret(&user)).await {
             tracing::warn!(target: "shodh::email", error = %e, "the earlier mailbox's password could not be deleted");
         }
     }
-    state.drop_client();
-    *state.client.lock().unwrap_or_else(|e| e.into_inner()) = Some(client);
     state.set_problem(None);
+    // Local-only mode switched on by now: the mailbox is connected, and off with the rest.
+    let settings = match state.keep(client).await {
+        Ok(settings) => settings,
+        Err(_) => state.settings().await.unwrap_or(saved),
+    };
     audit_change(audit, "email_connect", json!({ "address": address }));
     broadcast(app, &settings);
     Ok(status_of(&settings, state))
+}
+
+fn local_only(settings: &AppSettings) -> Result<(), EmailProblem> {
+    if settings.policy.local_only {
+        return Err(EmailProblem::new("local_only", LOCAL_ONLY));
+    }
+    Ok(())
+}
+
+/// Waits for `check`, the sign-in to both servers. Local-only mode is looked at once the sign-in can be stopped, so
+/// that switching it on stops it, and again when the servers have answered: nothing is kept
+/// then.
+async fn sign_in(
+    state: &EmailState,
+    check: impl Future<Output = Result<(), MailError>>,
+) -> Result<(), EmailProblem> {
+    let stop = CancellationToken::new();
+    *state.connecting.lock().unwrap_or_else(|e| e.into_inner()) = Some(stop.clone());
+    let signed_in = async {
+        local_only(&state.settings().await?)?;
+        tokio::select! {
+            _ = stop.cancelled() => return Err(EmailProblem::new("cancelled", "Stopped.")),
+            done = tokio::time::timeout(CONNECT_LIMIT, check) => {
+                done.unwrap_or(Err(MailError::Timeout))?;
+            }
+        }
+        local_only(&state.settings().await?)
+    }
+    .await;
+    state
+        .connecting
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    signed_in
 }
 
 /// Stops the sign-in the setup waits for.
@@ -616,6 +673,10 @@ pub async fn email_disconnect(
 ) -> Result<EmailStatus, String> {
     state.stop_connecting();
     let _op = state.op.lock().await;
+    // First: refused while a message is being sent, and then nothing has changed.
+    if delete_drafts {
+        state.drafts.clear().map_err(|e| e.to_string())?;
+    }
     let settings = state.settings().await?;
     if let Some(account) = &settings.connectors.email.account {
         let user = password_user(&account.settings.address);
@@ -633,9 +694,6 @@ pub async fn email_disconnect(
     state.drop_client();
     state.set_problem(None);
     let settings = save(&state, None).await?;
-    if delete_drafts {
-        state.drafts.clear().map_err(|e| e.to_string())?;
-    }
     broadcast(&app, &settings);
     Ok(status_of(&settings, &state))
 }
@@ -716,7 +774,7 @@ pub async fn email_delete_draft(
 #[serde(rename_all = "camelCase")]
 pub struct EmailActivity {
     pub at: String,
-    /// `search`, `read`, `send`, `save_draft`, `save_attachment`, `declined`, `connect`,
+    /// `search`, `read`, `send`, `sent_copy`, `save_draft`, `save_attachment`, `declined`, `connect`,
     /// `disconnect`, `connect_failed`.
     pub action: String,
     pub ok: bool,
@@ -1052,6 +1110,85 @@ mod tests {
         ] {
             assert!(!text.contains("the-secret"), "{text}");
         }
+    }
+
+    /// A state whose settings on disk have `account` and Local-only mode as given.
+    async fn state_with(account: Option<EmailAccount>, local_only: bool) -> TestState {
+        let dir = tempfile::tempdir().unwrap();
+        let state = EmailState::new(dir.path());
+        SettingsStore::in_dir(dir.path())
+            .update(|s| {
+                s.policy.local_only = local_only;
+                s.connectors.email.account = account;
+                Ok(())
+            })
+            .unwrap();
+        TestState { state, _dir: dir }
+    }
+
+    struct TestState {
+        state: EmailState,
+        _dir: tempfile::TempDir,
+    }
+
+    #[tokio::test]
+    async fn a_client_is_kept_only_while_the_mailbox_may_be_used() {
+        let (account, credential) = typed("asha@example.com", None, "x").checked().unwrap();
+        let client = || {
+            Arc::new(MailClient::new(
+                account.settings.clone(),
+                credential.clone(),
+            ))
+        };
+        let kept = |s: &EmailState| s.client.lock().unwrap().is_some();
+        let test = state_with(Some(account.clone()), false).await;
+        test.state.keep(client()).await.unwrap();
+        assert!(kept(&test.state));
+        // Switched on, or disconnected, while the client was being made.
+        for (saved, local_only, why) in [
+            (Some(account.clone()), true, LOCAL_ONLY),
+            (None, false, NOT_CONNECTED),
+        ] {
+            let test = state_with(saved, local_only).await;
+            assert_eq!(test.state.keep(client()).await.unwrap_err(), why);
+            assert!(!kept(&test.state), "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn local_only_mode_ends_a_sign_in_before_during_and_after() {
+        let test = state_with(None, true).await;
+        let asked = std::cell::Cell::new(false);
+        let refused = sign_in(&test.state, async {
+            asked.set(true);
+            Ok(())
+        })
+        .await;
+        assert_eq!(refused.unwrap_err().code, "local_only");
+        assert!(!asked.get(), "a server was contacted in Local-only mode");
+
+        // Switched on while the servers were asked: the switch stops the sign-in.
+        let test = state_with(None, false).await;
+        let stopped = sign_in(&test.state, async {
+            test.state.stop_connecting();
+            std::future::pending().await
+        })
+        .await;
+        assert_eq!(stopped.unwrap_err().code, "cancelled");
+
+        // Or the servers had just said yes.
+        let late = sign_in(&test.state, async {
+            SettingsStore::in_dir(&test.state.data_dir)
+                .update(|s| {
+                    s.policy.local_only = true;
+                    Ok(())
+                })
+                .unwrap();
+            Ok(())
+        })
+        .await;
+        assert_eq!(late.unwrap_err().code, "local_only");
+        assert!(test.state.connecting.lock().unwrap().is_none());
     }
 
     #[test]

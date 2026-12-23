@@ -638,7 +638,14 @@ pub enum ToolError {
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure that names somebody. The model and the step on screen get both; the
+    /// one-line summary, which the logs keep, only `what`.
+    #[error("{what} {who}")]
+    FailedFor { what: String, who: String },
 }
+
+/// The key of a failed step's detail the transcript shows after its summary.
+const FAILED_FOR: &str = "failedFor";
 
 impl ToolError {
     /// Short label for the transcript.
@@ -648,7 +655,16 @@ impl ToolError {
             ToolError::InvalidArguments { .. } => INVALID_ARGUMENTS_SUMMARY.to_string(),
             ToolError::NotAllowed { .. } => "Not allowed for this profile".to_string(),
             ToolError::BudgetExhausted { .. } => "Tool budget exhausted".to_string(),
+            ToolError::FailedFor { what, .. } => truncate_chars(what, 160),
             other => truncate_chars(&other.to_string(), 160),
+        }
+    }
+
+    /// What only the screen shows of it.
+    fn detail(&self) -> Option<Value> {
+        match self {
+            ToolError::FailedFor { who, .. } => Some(serde_json::json!({ FAILED_FOR: who })),
+            _ => None,
         }
     }
 }
@@ -757,6 +773,10 @@ pub trait HostTool: Send + Sync {
     ) -> Result<ApprovalPreview, ToolError> {
         self.preview(args).await
     }
+    /// The prompt [`HostTool::preview_in`] was made for ended without a yes: declined,
+    /// expired, stopped, or never shown. What was kept for the call is dropped here. Called at
+    /// most once a call, and never before [`HostTool::execute`].
+    fn prompt_closed(&self, _ctx: &ToolContext) {}
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
@@ -1347,6 +1367,22 @@ struct PendingApprovalGuard<'a> {
     armed: bool,
 }
 
+/// Tells a tool that its prompt ended without a yes, however it ended: the future that waits
+/// for the answer may just be dropped.
+struct PromptGuard<'a> {
+    ctx: &'a ToolContext,
+    tool: &'a dyn HostTool,
+    armed: bool,
+}
+
+impl Drop for PromptGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tool.prompt_closed(self.ctx);
+        }
+    }
+}
+
 impl Drop for PendingApprovalGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
@@ -1629,7 +1665,7 @@ impl ToolRegistry {
                 ok: false,
                 text_for_model: error.to_string(),
                 summary: error.summary(),
-                detail: None,
+                detail: error.detail(),
                 invalid_arguments: matches!(error, ToolError::InvalidArguments { .. }),
             },
         };
@@ -1769,6 +1805,11 @@ impl ToolRegistry {
                 }),
             );
         } else if needs_approval || confirm {
+            let mut prompt = PromptGuard {
+                ctx,
+                tool: tool.as_ref(),
+                armed: true,
+            };
             let preview = tool.preview_in(&args, ctx).await?;
             let label = preview
                 .label
@@ -1827,7 +1868,7 @@ impl ToolRegistry {
                 audit_payload::approval(name, &label, tool.tier(), decision, who),
             );
             match decision {
-                ApprovalDecision::Approved => {}
+                ApprovalDecision::Approved => prompt.armed = false,
                 ApprovalDecision::Denied => return Err(ToolError::Declined(label)),
                 ApprovalDecision::TimedOut => {
                     return Err(ToolError::Declined(format!(

@@ -3,13 +3,11 @@ import { FileText, Mail, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { formatNumber } from '../../i18n/format';
 import { tr } from '../../i18n/tr';
+import { APPROVAL_SETTLE_MS } from './approvalGuard';
 import { revealInMail, type EmailPerson, type EmailPreview } from './emailPreview';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-surface';
-
-/** Longer than the time systems allow between the clicks of a double click by default. */
-const DOUBLE_CLICK_MS = 700;
 
 /** The prompt that shows a whole message (the launch tour looks for it). */
 export const EMAIL_PROMPT = 'email-prompt';
@@ -68,7 +66,8 @@ function fileSize(bytes: number): string {
  * Sending an email, or saving a draft to the mailbox: every recipient, the subject, the
  * files and the whole text, as they leave. "Don't send" has the focus, so nothing is sent
  * by an Enter meant for something else. The buttons stay in view while the message scrolls,
- * and there is a yes only once its end has been on screen; until then the button goes on.
+ * and there is a yes only once its end has been on screen for a moment (the wait of
+ * `approvalGuard`, which starts when the prompt does); until then the button goes on.
  */
 export function EmailPrompt({
   mail,
@@ -91,25 +90,23 @@ export function EmailPrompt({
   const endRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
-  const movedAt = useRef(-Infinity);
+  const seenAt = useRef(Infinity);
   useEffect(() => {
     const end = endRef.current;
     if (!end) return;
     const observer = new IntersectionObserver(entries => {
       // The buttons come before `end`, so it shows only when they cover nothing.
-      if (entries.some(entry => entry.intersectionRatio > 0)) setSeen(true);
+      if (!entries.some(entry => entry.intersectionRatio > 0)) return;
+      seenAt.current = Math.min(seenAt.current, performance.now());
+      setSeen(true);
     }, { threshold: [0, 0.25, 0.5, 1] });
     observer.observe(end);
     return () => observer.disconnect();
   }, []);
   const press = () => {
-    if (!seen) {
-      movedAt.current = performance.now();
-      showMore(endRef.current, footerRef.current?.offsetHeight ?? 0);
-      // The button may just have turned into the yes: a double click is not one.
-    } else if (performance.now() - movedAt.current > DOUBLE_CLICK_MS) {
-      onYes?.();
-    }
+    if (!seen) showMore(endRef.current, footerRef.current?.offsetHeight ?? 0);
+    // The button may just have turned into the yes, under a click already on its way.
+    else if (performance.now() - seenAt.current >= APPROVAL_SETTLE_MS) onYes?.();
   };
   const sends = mail?.action !== 'saveDraft';
   const recipients = mail ? mail.to.length + mail.cc.length + mail.bcc.length : 0;
@@ -121,6 +118,10 @@ export function EmailPrompt({
       role="group"
       aria-label={title}
       data-testid={EMAIL_PROMPT}
+      // A key held down answers nothing: not this prompt, nor the ones that follow it.
+      onKeyDown={event => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      }}
       className={cn('ask-rise rounded-xl border border-shodh-warning/60 bg-shodh-surface flex flex-col gap-2.5', compact ? 'p-2.5' : 'p-3.5')}
     >
       <div className="flex items-start gap-2">
@@ -189,11 +190,9 @@ export function EmailPrompt({
           <button
             type="button"
             onClick={press}
-            // Nor is a key held down.
-            onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
             className={cn(
               'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
-              seen ? 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover' : 'border border-shodh-border text-shodh-text hover:bg-shodh-raised-2',
+              seen ? 'approval-settle bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover' : 'border border-shodh-border text-shodh-text hover:bg-shodh-raised-2',
               FOCUS_RING,
             )}
           >

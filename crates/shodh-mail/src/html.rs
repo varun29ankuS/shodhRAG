@@ -26,6 +26,8 @@ const MAX_NESTING: usize = 2_000;
 /// How many style rules are applied, and how long a selector may be.
 const MAX_RULES: usize = 300;
 const MAX_SELECTOR: usize = 200;
+/// How many declarations of one rule are read.
+const MAX_DECLARATIONS: usize = 100;
 /// Rules times elements that may be matched.
 const MAX_MATCHES: usize = 6_000_000;
 /// The longest link target written out.
@@ -524,7 +526,7 @@ fn declarations(style: &str) -> Vec<Declaration> {
                 important,
             }
         })
-        .take(100)
+        .take(MAX_DECLARATIONS)
         .collect()
 }
 
@@ -574,17 +576,24 @@ fn stylesheet(document: &Document) -> (Rules, bool) {
         .filter(|n| n.is_element())
         .collect();
     let mut budget = MAX_MATCHES;
-    let blocks = blocks(&strip_comments(&css), 0);
-    let mut all = blocks.len() <= MAX_RULES;
+    let mut blocks = Vec::new();
+    let read = rules_of(&strip_comments(&css), 0, &mut blocks);
+    let mut all = read && blocks.len() <= MAX_RULES;
     for (selector, body) in blocks.into_iter().take(MAX_RULES) {
+        // More than `declarations` takes, or a rule nested in this one.
+        if body.matches(';').count() > MAX_DECLARATIONS || (body.contains('{') && touches(&body)) {
+            all = false;
+        }
         let found: Vec<Declaration> = declarations(&body)
             .into_iter()
             .filter(|d| LOOKED_AT.contains(&d.property.as_str()))
             .collect();
-        if found.is_empty() || selector.len() > MAX_SELECTOR || selector.contains(":has") {
+        if found.is_empty() {
             continue;
         }
-        let Ok(matcher) = Matcher::new(&selector) else {
+        let Some(matcher) = matcher(&selector) else {
+            // What it would have hidden is not known, unless it is no element's own text.
+            all &= only_generated(&selector);
             continue;
         };
         if budget < elements.len() {
@@ -604,6 +613,52 @@ fn stylesheet(document: &Document) -> (Rules, bool) {
     (rules, all)
 }
 
+/// The elements a rule is for; `None` when that is not looked at. A list with a part about
+/// generated content (`a, a::before`) is the rest of it.
+fn matcher(selector: &str) -> Option<Matcher> {
+    if selector.len() > MAX_SELECTOR || selector.contains(":has") {
+        return None;
+    }
+    if let Ok(matcher) = Matcher::new(selector) {
+        return Some(matcher);
+    }
+    let parts: Vec<&str> = selector.split(',').collect();
+    let kept: Vec<&str> = parts
+        .iter()
+        .copied()
+        .filter(|part| !only_generated(part))
+        .collect();
+    if kept.is_empty() || kept.len() == parts.len() {
+        return None;
+    }
+    Matcher::new(&kept.join(",")).ok()
+}
+
+/// Whether every part of a selector is about something other than an element's own text:
+/// content the style sheet makes (`::before`), a scroll bar, a selection.
+fn only_generated(selector: &str) -> bool {
+    selector.split(',').all(|part| {
+        let part = part.trim().to_ascii_lowercase();
+        match part.rsplit_once("::") {
+            // These two are the element's own text.
+            Some((_, name)) => {
+                !name.starts_with("first-line")
+                    && !name.starts_with("first-letter")
+                    && !name.starts_with("slotted")
+                    && !name.starts_with("part")
+            }
+            None => part.ends_with(":before") || part.ends_with(":after"),
+        }
+    })
+}
+
+/// Whether CSS that is not read has a declaration of a property that is looked at.
+fn touches(css: &str) -> bool {
+    css.split([';', '{', '}'])
+        .filter_map(|part| part.split_once(':'))
+        .any(|(property, _)| LOOKED_AT.contains(&property.trim().to_ascii_lowercase().as_str()))
+}
+
 fn strip_comments(css: &str) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -619,9 +674,9 @@ fn strip_comments(css: &str) -> String {
 }
 
 /// `selector { declarations }` pairs, those inside an `@media` that applies to a normal window
-/// included.
-fn blocks(css: &str, depth: usize) -> Vec<(String, String)> {
-    let mut out = Vec::new();
+/// included. Whether nothing that could matter was left out.
+fn rules_of(css: &str, depth: usize, out: &mut Vec<(String, String)>) -> bool {
+    let mut all = true;
     let mut rest = css;
     while let Some(open) = rest.find('{') {
         // A statement like `@import url(x);` before the selector is not part of it.
@@ -645,22 +700,31 @@ fn blocks(css: &str, depth: usize) -> Vec<(String, String)> {
         }
         let body = &rest[open + 1..end];
         if let Some(condition) = head.strip_prefix("@media") {
-            if depth < 3 && applies(&condition.to_ascii_lowercase()) {
-                out.extend(blocks(body, depth + 1));
+            if applies(&condition.to_ascii_lowercase()) {
+                all &= if depth < 3 {
+                    rules_of(body, depth + 1, out)
+                } else {
+                    !touches(body)
+                };
             }
-        } else if head.starts_with("@supports") || head.starts_with("@layer") {
-            if depth < 3 {
-                out.extend(blocks(body, depth + 1));
-            }
+        } else if depth < 3 && (head.starts_with("@supports") || head.starts_with("@layer")) {
+            all &= rules_of(body, depth + 1, out);
         } else if !head.starts_with('@') {
             out.push((head.to_string(), body.to_string()));
+        } else if !["@font-face", "@page", "@property", "@counter-style"]
+            .iter()
+            .any(|known| head.starts_with(known))
+            && !head.contains("keyframes")
+        {
+            // `@container` and what else may come: whether it holds is not known.
+            all &= !touches(body);
         }
         if out.len() > MAX_RULES {
             break;
         }
         rest = rest.get(end + 1..).unwrap_or_default();
     }
-    out
+    all
 }
 
 /// Whether an `@media` condition holds for a mail window on a computer: not print, not a dark
@@ -861,6 +925,48 @@ mod tests {
         ] {
             assert_eq!(text(shown), "SHOWN", "{shown}");
         }
+    }
+
+    #[test]
+    fn a_rule_that_could_hide_text_and_is_not_understood_is_said() {
+        let partial = |css: &str| {
+            let read = visible_text(&format!("<style>{css}</style><p class=\"x\">Hello</p>"));
+            assert!(read.text.is_empty() || read.text.contains("Hello"), "{css}");
+            read.partial
+        };
+        let long = format!(".x{}", " > .y".repeat(1_000));
+        let many = "margin:0;".repeat(200);
+        for css in [
+            "p:has(b){display:none}",
+            ".x:nth-col(2){display:none}",
+            "p::first-line{font-size:0}",
+            "@container (width > 1px){.x{display:none}}",
+            "@layer a{@layer b{@layer c{@layer d{.x{display:none}}}}}",
+            "@media screen{@media screen{@media screen{@media screen{.x{opacity:0}}}}}",
+            ".x{color:red; b{display:none}}",
+            &format!("{long}{{display:none}}"),
+            &format!(".y{{{many}display:none}}"),
+        ] {
+            assert!(partial(css), "{css}");
+        }
+        for css in [
+            "p:has(b){margin:0}",
+            ".x::before{display:none}",
+            "p::-webkit-scrollbar{width:0}",
+            "a:hover{color:red}",
+            "@font-face{font-family:a;src:url(a)}",
+            "@keyframes k{from{opacity:0}to{opacity:1}}",
+            "@container (width > 1px){.x{margin:0}}",
+            "@media print{@container a{.x{display:none}}}",
+        ] {
+            assert!(!partial(css), "{css}");
+        }
+        // The part of a list about generated content does not lose the rest.
+        let read = visible_text(
+            "<style>.h,.h::before{display:none}</style><p>Hello</p><p class=\"h\">SECRET</p>",
+        );
+        assert_eq!(read.text, "Hello");
+        assert!(!read.partial);
     }
 
     #[test]

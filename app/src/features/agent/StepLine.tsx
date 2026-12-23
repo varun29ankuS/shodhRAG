@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { ApprovalPrompt } from './ApprovalPrompt';
 import { CommandPanel } from './CommandPanel';
+import { revealInMail } from './emailPreview';
 import { formatMs, prettyJson } from './format';
 import { awaitingRetry, passagesFromDetail, webSourcesFromDetail } from './reducer';
 import type { TranscriptStep } from './reducer';
@@ -140,6 +141,9 @@ export function StepLine({ step, steps, onDecide, compact = false, depth = 0, li
   const resultParts: string[] = [];
   if (retried) resultParts.push(retrying ? RETRYING_SUMMARY : RETRIED_SUMMARY);
   else if (step.summary) resultParts.push(step.summary);
+  // Whom it failed for: only here, never in the summary the logs keep.
+  const failedFor = failed ? detailString(step.detail, 'failedFor') : null;
+  if (failedFor) resultParts.push(revealInMail(failedFor));
   if (step.durationMs !== null && !running && !waiting) resultParts.push(formatMs(step.durationMs));
   const result = running ? step.progress : resultParts.join(' · ');
   const stateText = running ? 'running' : waiting ? 'waiting for your approval' : failed ? 'failed' : retrying ? 'retrying' : retried ? 'retried' : 'done';

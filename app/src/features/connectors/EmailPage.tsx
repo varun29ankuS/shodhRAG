@@ -21,7 +21,7 @@ import {
   type EmailTile,
   type EmailWizardState,
 } from './emailModel';
-import { EmailMark } from './EmailLogos';
+import { EmailMark } from './EmailMark';
 import { EmailSetup, ProblemCard, openPage } from './EmailSetup';
 import { EMAIL_TABS, emailTabLabel, moveTab } from './navigation';
 import { stalePill } from './slackModel';
@@ -310,7 +310,7 @@ export function EmailPage({
       </nav>
       {status && loadError && <StaleNotice error={loadError} onRetry={retry} />}
       <header className="flex items-start gap-3.5">
-        <EmailMark tile={tile} size="lg" />
+        <EmailMark size="lg" />
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h2 className="m-0 text-title font-semibold text-shodh-text">{name}</h2>

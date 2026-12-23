@@ -2,6 +2,29 @@
 
 use std::io;
 
+/// The recipient a server refused, for the person's screen. Its printed form does not have the
+/// address, so that a log cannot get it by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefusedRecipient(String);
+
+impl RefusedRecipient {
+    /// The one with this address.
+    pub fn new(address: impl Into<String>) -> Self {
+        Self(address.into())
+    }
+
+    /// The address. Not for logs.
+    pub fn address(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RefusedRecipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefusedRecipient([REDACTED])")
+    }
+}
+
 /// Why mail could not be read or sent. The words are for the person (and the assistant): no
 /// server text, address or message content is in them, so they can be shown and logged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -62,7 +85,7 @@ pub enum MailError {
     TooLarge(u32),
     /// The server refused one of the recipients; nothing was sent.
     #[error("The server refused a recipient, so nothing was sent.")]
-    RecipientRefused,
+    RecipientRefused(RefusedRecipient),
     /// The server refused the message; nothing was sent.
     #[error("The server refused the message, so nothing was sent.")]
     MessageRefused,
@@ -96,7 +119,7 @@ impl MailError {
             Self::NoSuchFolder => "no_such_folder",
             Self::NoSuchMessage => "no_such_message",
             Self::TooLarge(_) => "too_large",
-            Self::RecipientRefused => "recipient_refused",
+            Self::RecipientRefused(_) => "recipient_refused",
             Self::MessageRefused => "message_refused",
             Self::MaybeSent => "maybe_sent",
             Self::Invalid(_) => "invalid",
@@ -242,6 +265,17 @@ mod tests {
         ] {
             assert_eq!(MailError::from_sign_in(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn a_refused_recipient_is_not_in_what_is_logged() {
+        let error = MailError::RecipientRefused(RefusedRecipient::new("asha@example.com"));
+        let printed = format!("{error} {error:?} {}", error.code());
+        assert!(!printed.contains("asha"), "{printed}");
+        let MailError::RecipientRefused(who) = error else {
+            unreachable!()
+        };
+        assert_eq!(who.address(), "asha@example.com");
     }
 
     #[test]

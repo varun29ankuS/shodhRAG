@@ -682,13 +682,11 @@ impl Mailbox {
                         status,
                         outcome,
                     } if *tag == id => {
-                        return match (status, &outcome.code) {
-                            (Status::Ok, _) => Ok(found),
-                            (_, Some(ResponseCode::BadCharset(_))) => Err(MailError::SearchCharset),
-                            _ if utf8 => Err(MailError::SearchCharset),
-                            _ => Err(MailError::from_refusal(
-                                outcome.information.as_deref().unwrap_or_default(),
-                            )),
+                        let charset = matches!(outcome.code, Some(ResponseCode::BadCharset(_)));
+                        let said = outcome.information.as_deref().unwrap_or_default();
+                        return match status {
+                            Status::Ok => Ok(found),
+                            _ => Err(search_refusal(charset, utf8, said)),
                         };
                     }
                     Response::Data {
@@ -700,6 +698,16 @@ impl Mailbox {
             }
         })
         .await
+    }
+}
+
+/// Why a server refused a search. A limit on the account comes first: with it, nothing is
+/// known about the script the text is in.
+fn search_refusal(bad_charset: bool, utf8: bool, said: &str) -> MailError {
+    match MailError::from_refusal(said) {
+        MailError::RateLimited => MailError::RateLimited,
+        _ if bad_charset || utf8 => MailError::SearchCharset,
+        other => other,
     }
 }
 
@@ -847,6 +855,24 @@ fn decode_folder(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_is_said_before_a_script_that_cannot_be_searched() {
+        let limits = [
+            "[OVERQUOTA] Account exceeded command or bandwidth limits. (Failure)",
+            "[LIMIT] Too many commands",
+        ];
+        for said in limits {
+            for (charset, utf8) in [(false, true), (true, true), (false, false)] {
+                let error = search_refusal(charset, utf8, said);
+                assert_eq!(error, MailError::RateLimited, "{said}");
+            }
+        }
+        let of = |charset, utf8| search_refusal(charset, utf8, "Could not parse command");
+        assert_eq!(of(false, true), MailError::SearchCharset);
+        assert_eq!(of(true, false), MailError::SearchCharset);
+        assert_eq!(of(false, false), MailError::Refused);
+    }
 
     #[test]
     fn a_query_cannot_start_a_second_command() {

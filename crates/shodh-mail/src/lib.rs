@@ -8,7 +8,8 @@
 //! - A folder is opened with `EXAMINE` and messages are fetched with `BODY.PEEK`: reading
 //!   changes no flag. No code sends `STORE`, `EXPUNGE`, `MOVE`, `COPY` or `DELETE`.
 //! - [`smtp::send`] sends the bytes and the envelope it is given, unchanged.
-//! - Errors ([`MailError`]) never hold message text, a password or an address.
+//! - Errors ([`MailError`]) print no message text, password or address. The one a server
+//!   refused is in [`RefusedRecipient`], to be asked for by name.
 
 pub mod address;
 pub mod client;
@@ -23,7 +24,7 @@ pub mod settings;
 pub mod smtp;
 pub mod text;
 
-pub use error::MailError;
+pub use error::{MailError, RefusedRecipient};
 
 /// The result of anything that talks to a mail server.
 pub type Result<T> = std::result::Result<T, MailError>;

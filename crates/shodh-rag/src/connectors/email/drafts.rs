@@ -54,7 +54,8 @@ pub struct Draft {
     pub known: Vec<String>,
     #[serde(default)]
     pub files: Vec<DraftFile>,
-    /// The connection broke while it was being sent, so it may have arrived.
+    /// It was handed to the server and no answer was seen (the connection broke, the app
+    /// closed), so it may have arrived. Written before the first byte goes out.
     #[serde(default)]
     pub maybe_sent: bool,
 }
@@ -107,7 +108,15 @@ pub enum DraftError {
 struct State {
     drafts: Option<Vec<Draft>>,
     /// Drafts handed to the server now.
-    sending: Vec<String>,
+    sending: Vec<Sending>,
+}
+
+/// A draft on its way.
+#[derive(Clone)]
+struct Sending {
+    id: String,
+    /// What [`Draft::maybe_sent`] was before this attempt.
+    maybe_before: bool,
 }
 
 /// Replaces a file as a whole.
@@ -133,7 +142,7 @@ impl DraftStore {
     /// leaves them as they were.
     fn with<T>(
         &self,
-        change: impl FnOnce(&mut Vec<Draft>, &mut Vec<String>) -> Result<(T, bool), DraftError>,
+        change: impl FnOnce(&mut Vec<Draft>, &mut Vec<Sending>) -> Result<(T, bool), DraftError>,
     ) -> Result<T, DraftError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let current = match state.drafts.take() {
@@ -147,14 +156,20 @@ impl DraftStore {
             },
         };
         let mut next = current.clone();
-        let result = change(&mut next, &mut state.sending).and_then(|(value, changed)| {
+        let mut sending = state.sending.clone();
+        let result = change(&mut next, &mut sending).and_then(|(value, changed)| {
             if changed {
                 let bytes = serde_json::to_vec_pretty(&next).map_err(io::Error::from)?;
                 (self.write)(&self.path, &bytes)?;
             }
             Ok(value)
         });
-        state.drafts = Some(if result.is_ok() { next } else { current });
+        if result.is_ok() {
+            state.drafts = Some(next);
+            state.sending = sending;
+        } else {
+            state.drafts = Some(current);
+        }
         result
     }
 
@@ -175,7 +190,7 @@ impl DraftStore {
     /// Saves `draft` as a new revision: a new one, or in place of the revision it was made from.
     pub fn save(&self, mut draft: Draft) -> Result<Draft, DraftError> {
         self.with(|drafts, sending| {
-            if sending.contains(&draft.id) {
+            if sending.iter().any(|s| s.id == draft.id) {
                 return Err(DraftError::Sending);
             }
             let place = drafts.iter().position(|d| d.id == draft.id);
@@ -198,7 +213,7 @@ impl DraftStore {
     /// The person deletes a draft.
     pub fn delete(&self, id: &str) -> Result<(), DraftError> {
         self.with(|drafts, sending| {
-            if sending.iter().any(|s| s == id) {
+            if sending.iter().any(|s| s.id == id) {
                 return Err(DraftError::Sending);
             }
             let before = drafts.len();
@@ -210,50 +225,76 @@ impl DraftStore {
         })
     }
 
-    /// Takes exactly this revision for sending; nothing else can send, change or delete it
-    /// until [`DraftStore::sent`] or [`DraftStore::not_sent`].
-    pub fn begin_send(&self, id: &str, revision: u64) -> Result<(), DraftError> {
+    /// Takes exactly this revision for the server; nothing else can send, change or delete it
+    /// until [`DraftStore::sent`] or [`DraftStore::not_sent`]. With `goes_out` it is a message
+    /// to others, and the file says that it may have been sent from now on: whatever happens
+    /// to the app, the person is not asked to send it again as if nothing had happened. When
+    /// that cannot be written, this fails and nothing may be sent.
+    pub fn begin_send(&self, id: &str, revision: u64, goes_out: bool) -> Result<(), DraftError> {
         self.with(|drafts, sending| {
-            let draft = drafts.iter().find(|d| d.id == id).ok_or(DraftError::Gone)?;
-            if sending.iter().any(|s| s == id) {
+            let draft = drafts
+                .iter_mut()
+                .find(|d| d.id == id)
+                .ok_or(DraftError::Gone)?;
+            if sending.iter().any(|s| s.id == id) {
                 return Err(DraftError::Sending);
             }
             if draft.revision != revision {
                 return Err(DraftError::Changed);
             }
-            sending.push(id.to_string());
-            Ok(((), false))
+            sending.push(Sending {
+                id: id.to_string(),
+                maybe_before: draft.maybe_sent,
+            });
+            let write = goes_out && !draft.maybe_sent;
+            draft.maybe_sent |= goes_out;
+            Ok(((), write))
         })
     }
 
-    /// It was sent: the draft goes.
+    /// It was sent: the draft goes. When it cannot be removed it stays, and still says that
+    /// it may have been sent.
     pub fn sent(&self, id: &str) -> Result<(), DraftError> {
-        self.end_send(id);
-        self.delete(id)
+        let removed = self.with(|drafts, sending| {
+            sending.retain(|s| s.id != id);
+            drafts.retain(|d| d.id != id);
+            Ok(((), true))
+        });
+        if removed.is_err() {
+            self.end_send(id);
+        }
+        removed
     }
 
-    /// It was not sent, or (`maybe`) nobody knows: the draft stays and says so.
+    /// It was not sent, or (`maybe`) nobody knows. The draft stays; when it certainly was not
+    /// sent, it says what it said before: an earlier attempt may still have arrived.
     pub fn not_sent(&self, id: &str, maybe: bool) -> Result<(), DraftError> {
-        self.end_send(id);
-        if !maybe {
+        let Some(attempt) = self.end_send(id).filter(|_| !maybe) else {
             return Ok(());
-        }
+        };
         self.with(|drafts, _| {
-            if let Some(draft) = drafts.iter_mut().find(|d| d.id == id) {
-                draft.maybe_sent = true;
-            }
+            let draft = drafts.iter_mut().find(|d| d.id == id);
+            let Some(draft) = draft.filter(|d| d.maybe_sent != attempt.maybe_before) else {
+                return Ok(((), false));
+            };
+            draft.maybe_sent = attempt.maybe_before;
             Ok(((), true))
         })
     }
 
-    fn end_send(&self, id: &str) {
+    fn end_send(&self, id: &str) -> Option<Sending> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.sending.retain(|s| s != id);
+        let at = state.sending.iter().position(|s| s.id == id)?;
+        Some(state.sending.swap_remove(at))
     }
 
-    /// Forgets every draft (the mailbox was disconnected and the person asked for it).
+    /// Forgets every draft (the mailbox is being disconnected and the person asked for it).
+    /// Refused while one is being sent: whether it arrived could not be said any more.
     pub fn clear(&self) -> Result<(), DraftError> {
-        self.with(|drafts, _| {
+        self.with(|drafts, sending| {
+            if !sending.is_empty() {
+                return Err(DraftError::Sending);
+            }
             let any = !drafts.is_empty();
             drafts.clear();
             Ok(((), any))
@@ -287,7 +328,7 @@ mod tests {
         assert_eq!(saved.revision, 1);
         let again = store(dir.path());
         assert_eq!(again.get(&saved.id).unwrap(), saved);
-        again.begin_send(&saved.id, 1).unwrap();
+        again.begin_send(&saved.id, 1, true).unwrap();
         again.sent(&saved.id).unwrap();
         assert!(matches!(again.get(&saved.id), Err(DraftError::Gone)));
         assert!(store(dir.path()).list().unwrap().is_empty());
@@ -306,25 +347,84 @@ mod tests {
             .unwrap();
         assert!(matches!(store.save(one.clone()), Err(DraftError::Changed)));
         assert!(matches!(
-            store.begin_send(&one.id, one.revision),
+            store.begin_send(&one.id, one.revision, true),
             Err(DraftError::Changed)
         ));
-        store.begin_send(&two.id, two.revision).unwrap();
+        store.begin_send(&two.id, two.revision, true).unwrap();
         for refused in [
-            store.begin_send(&two.id, two.revision).unwrap_err(),
+            store.begin_send(&two.id, two.revision, true).unwrap_err(),
             store.delete(&two.id).unwrap_err(),
             store.save(two.clone()).unwrap_err(),
+            store.clear().unwrap_err(),
         ] {
             assert!(matches!(refused, DraftError::Sending));
         }
         store.not_sent(&two.id, true).unwrap();
         assert!(store.get(&two.id).unwrap().maybe_sent);
-        store.begin_send(&two.id, two.revision).unwrap();
+        store.begin_send(&two.id, two.revision, true).unwrap();
         store.sent(&two.id).unwrap();
         assert!(matches!(
-            store.begin_send(&two.id, two.revision),
+            store.begin_send(&two.id, two.revision, true),
             Err(DraftError::Gone)
         ));
+    }
+
+    #[test]
+    fn the_file_says_it_may_have_been_sent_before_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let on_disk = |id: &str| store(dir.path()).get(id).unwrap().maybe_sent;
+        let first = store(dir.path());
+        let draft = first.save(Draft::new()).unwrap();
+        // The app ends here: the next start reads the file.
+        first.begin_send(&draft.id, 1, true).unwrap();
+        assert!(on_disk(&draft.id));
+        // Certainly refused: as before.
+        first.not_sent(&draft.id, false).unwrap();
+        assert!(!on_disk(&draft.id));
+        // One attempt nobody knows about, then one certainly refused: the first still may
+        // have arrived.
+        first.begin_send(&draft.id, 1, true).unwrap();
+        first.not_sent(&draft.id, true).unwrap();
+        first.begin_send(&draft.id, 1, true).unwrap();
+        first.not_sent(&draft.id, false).unwrap();
+        assert!(on_disk(&draft.id));
+        // Into the mailbox's own Drafts folder: nothing went out.
+        let own = first.save(Draft::new()).unwrap();
+        first.begin_send(&own.id, 1, false).unwrap();
+        assert!(!on_disk(&own.id));
+        first.not_sent(&own.id, false).unwrap();
+        assert!(!on_disk(&own.id));
+    }
+
+    thread_local! {
+        static DISK_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn without_the_mark_on_disk_nothing_is_begun_and_a_draft_that_stays_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("email_drafts.json");
+        let store = DraftStore::new(path, |path, bytes| {
+            if DISK_FULL.get() {
+                return Err(io::Error::other("disk full"));
+            }
+            std::fs::write(path, bytes)
+        });
+        let draft = store.save(Draft::new()).unwrap();
+        DISK_FULL.set(true);
+        assert!(matches!(
+            store.begin_send(&draft.id, 1, true),
+            Err(DraftError::Io(_))
+        ));
+        DISK_FULL.set(false);
+        assert!(!store.get(&draft.id).unwrap().maybe_sent);
+        // Not taken by the attempt that failed.
+        store.begin_send(&draft.id, 1, true).unwrap();
+        DISK_FULL.set(true);
+        assert!(store.sent(&draft.id).is_err());
+        DISK_FULL.set(false);
+        assert!(store.get(&draft.id).unwrap().maybe_sent);
+        store.delete(&draft.id).unwrap();
     }
 
     #[test]

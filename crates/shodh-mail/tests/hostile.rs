@@ -191,6 +191,84 @@ async fn a_certificate_nobody_vouches_for_is_refused_before_the_password() {
     }
 }
 
+/// Reads one TLS record; its content.
+async fn record(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+    let mut head = [0; 5];
+    stream.read_exact(&mut head).await.ok()?;
+    let mut body = vec![0; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+    stream.read_exact(&mut body).await.ok()?;
+    Some(body)
+}
+
+/// A server's answer to `hello` that settles on TLS 1.`minor`, with a cipher the client offers.
+fn server_hello(hello: &[u8], minor: u8) -> Vec<u8> {
+    // Type, length, version, random; then the session id and the ciphers, each with a length.
+    let session = usize::from(hello[38]);
+    let at = 39 + session;
+    let ciphers = usize::from(u16::from_be_bytes([hello[at], hello[at + 1]]));
+    let offered: Vec<u16> = hello[at + 2..at + 2 + ciphers]
+        .chunks(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+        .collect();
+    // AES-CBC with SHA-1 exists in every version up to 1.2.
+    let cipher = [0xc014, 0xc013, 0xc00a, 0xc009, 0x0035, 0x002f]
+        .into_iter()
+        .find(|c| offered.contains(c))
+        .or_else(|| offered.iter().copied().find(|c| c >> 8 == 0xc0))
+        .expect("no cipher for this test is offered");
+    let mut body = vec![3, minor + 1];
+    body.extend([7; 32]);
+    body.push(0);
+    body.extend(cipher.to_be_bytes());
+    body.push(0);
+    // Secure renegotiation, which a client may insist on.
+    body.extend([0, 5, 0xff, 1, 0, 1, 0]);
+    let mut out = vec![22, 3, minor + 1];
+    out.extend(u16::try_from(body.len() + 4).unwrap().to_be_bytes());
+    out.extend([2, 0, 0, u8::try_from(body.len()).unwrap()]);
+    out.extend(body);
+    out
+}
+
+/// What a client does with a server that settles on TLS 1.`minor`: whether it gives up at
+/// once, and the error the caller gets.
+async fn with_version(imap_server: bool, minor: u8) -> (bool, MailError) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let hello = record(&mut stream).await.unwrap();
+        stream
+            .write_all(&server_hello(&hello, minor))
+            .await
+            .unwrap();
+        // A client that takes the version waits for the certificate.
+        let next = tokio::time::timeout(Duration::from_secs(3), record(&mut stream)).await;
+        next.is_ok()
+    });
+    let server = Server::tls("127.0.0.1", port);
+    let error = if imap_server {
+        imap::connect(&server, USER, &credential()).await.err()
+    } else {
+        smtp::check(&server, USER, &credential()).await.err()
+    };
+    (task.await.unwrap(), error.expect("it was accepted"))
+}
+
+#[tokio::test]
+async fn tls_before_1_2_is_refused() {
+    for imap_server in [true, false] {
+        for old in [0, 1] {
+            let (gave_up, error) = with_version(imap_server, old).await;
+            assert!(gave_up, "TLS 1.{old} was taken (IMAP: {imap_server})");
+            assert_eq!(error, MailError::NotSecure, "TLS 1.{old}");
+        }
+        // The same answer with 1.2 is not what is refused above.
+        let (gave_up, _) = with_version(imap_server, 2).await;
+        assert!(!gave_up, "TLS 1.2 was refused (IMAP: {imap_server})");
+    }
+}
+
 #[tokio::test]
 async fn nobody_listening_is_offline() {
     let port = {

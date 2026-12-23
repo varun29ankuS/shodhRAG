@@ -2,9 +2,10 @@
 //! same path over a real server is the `live_` test at the end.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use shodh_mail::imap::{Folder, Hits, Raw};
+use shodh_mail::RefusedRecipient;
 use tokio::sync::{mpsc, Notify};
 
 use super::*;
@@ -31,6 +32,9 @@ struct Mailbox {
     fail: Mutex<Option<MailError>>,
     /// When set, a send waits for it.
     hold: Mutex<Option<Arc<Notify>>>,
+    /// The server has the message before the wait, and only its answer is missing.
+    accepts_first: AtomicBool,
+    no_copy: AtomicBool,
     started: Notify,
 }
 
@@ -81,6 +85,11 @@ impl MailAccess for Mailbox {
     }
     async fn send(&self, message: &Ready) -> Result<(), MailError> {
         let hold = self.hold.lock().unwrap().clone();
+        if self.accepts_first.load(Ordering::SeqCst) {
+            self.sent.lock().unwrap().push(message.clone());
+            self.started.notify_one();
+            std::future::pending::<()>().await;
+        }
         self.started.notify_one();
         if let Some(hold) = hold {
             hold.notified().await;
@@ -92,6 +101,9 @@ impl MailAccess for Mailbox {
         Ok(())
     }
     async fn keep_sent_copy(&self, _: &Ready) -> Result<(), MailError> {
+        if self.no_copy.load(Ordering::SeqCst) {
+            return Err(MailError::NoSuchFolder);
+        }
         self.copies.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -148,6 +160,7 @@ impl EmailHost for Host {
 
 struct Chat {
     host: Arc<Host>,
+    shared: Arc<Shared>,
     registry: Arc<ToolRegistry>,
     gate: Arc<ApprovalGate>,
     profile: AgentProfile,
@@ -157,7 +170,11 @@ struct Chat {
     _dir: tempfile::TempDir,
 }
 
+/// Refuses while a file `disk-full` is beside `path`.
 fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if path.with_file_name("disk-full").exists() {
+        return Err(std::io::Error::other("disk full"));
+    }
     std::fs::write(path, bytes)
 }
 
@@ -173,12 +190,14 @@ fn chat_with(mail: Arc<dyn MailAccess>, from: &str, words: &str) -> Chat {
         connected: Mutex::new(Ok(parse_recipient(from).unwrap())),
         saved: Mutex::default(),
     });
+    let shared = Shared::new(host.clone());
     let mut registry = ToolRegistry::new();
-    for tool in email_tools(host.clone(), true) {
+    for tool in tools_over(&shared, true) {
         registry.register(tool).unwrap();
     }
     Chat {
         host,
+        shared,
         registry: Arc::new(registry),
         gate: Arc::new(ApprovalGate::default()),
         profile: AgentProfile {
@@ -291,6 +310,31 @@ impl Chat {
             .as_str()
             .unwrap()
             .to_string()
+    }
+
+    /// How many prompts' content is kept.
+    fn kept(&self) -> usize {
+        self.shared.pending.lock().unwrap().len()
+    }
+
+    /// The draft as the app would find it after a restart.
+    fn on_disk(&self, id: &str) -> Draft {
+        DraftStore::new(self.host.folder.join("drafts.json"), write)
+            .get(id)
+            .unwrap()
+    }
+
+    /// Starts a send of `id` and says yes in its prompt.
+    async fn approve_send(&self, id: &str) -> tokio::task::JoinHandle<DispatchOutcome> {
+        let (task, mut rx, step) = self.start(EMAIL_SEND, json!({"draft_id": id}));
+        let Some(AgentEvent::ApprovalRequested { preview, .. }) = rx.recv().await else {
+            panic!("it must ask");
+        };
+        let token = preview[REVIEW_TOKEN_KEY].as_str().unwrap();
+        while self.gate.resolve_reviewed(&step, token).is_err() {
+            tokio::task::yield_now().await;
+        }
+        task
     }
 
     fn audited(&self) -> String {
@@ -591,14 +635,7 @@ async fn stopping_the_chat_does_not_cut_a_message_in_half() {
         .await;
     let hold = Arc::new(Notify::new());
     *mailbox.hold.lock().unwrap() = Some(hold.clone());
-    let (task, mut rx, step) = chat.start(EMAIL_SEND, json!({"draft_id": id}));
-    let Some(AgentEvent::ApprovalRequested { preview, .. }) = rx.recv().await else {
-        panic!("it must ask");
-    };
-    let token = preview[REVIEW_TOKEN_KEY].as_str().unwrap();
-    while chat.gate.resolve_reviewed(&step, token).is_err() {
-        tokio::task::yield_now().await;
-    }
+    let task = chat.approve_send(&id).await;
     mailbox.started.notified().await;
     task.abort();
     let _ = task.await;
@@ -619,7 +656,7 @@ async fn stopping_the_chat_does_not_cut_a_message_in_half() {
 #[tokio::test]
 async fn a_failed_send_keeps_the_draft_and_says_when_it_may_have_arrived() {
     for (error, maybe) in [
-        (MailError::RecipientRefused, false),
+        (MailError::MessageRefused, false),
         (MailError::MaybeSent, true),
     ] {
         let (chat, mailbox) = chat("send it to asha@example.com");
@@ -636,6 +673,119 @@ async fn a_failed_send_keeps_the_draft_and_says_when_it_may_have_arrived() {
             .call(EMAIL_SEND, json!({"draft_id": id}), Answer::No)
             .await;
         assert_eq!(shown.unwrap()[PREVIEW_KEY]["maybeSent"], maybe);
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_ends_while_sending_leaves_a_draft_that_says_so() {
+    let (chat, mailbox) = chat("send it to asha@example.com");
+    let id = chat
+        .draft(json!({"to": ["asha@example.com"], "body": "x"}))
+        .await;
+    assert!(!chat.on_disk(&id).maybe_sent);
+    mailbox.accepts_first.store(true, Ordering::SeqCst);
+    let _task = chat.approve_send(&id).await;
+    // The server has it; its answer never comes. This is where the app ends.
+    mailbox.started.notified().await;
+    assert_eq!(mailbox.sent(), 1);
+    assert!(chat.on_disk(&id).maybe_sent);
+}
+
+#[tokio::test]
+async fn nothing_is_sent_when_the_draft_cannot_be_marked_first() {
+    let (chat, mailbox) = chat("send it to asha@example.com");
+    let id = chat
+        .draft(json!({"to": ["asha@example.com"], "body": "x"}))
+        .await;
+    let full = chat.host.folder.join("disk-full");
+    std::fs::write(&full, "").unwrap();
+    let (_, refused) = chat
+        .call(EMAIL_SEND, json!({"draft_id": id}), Answer::Yes)
+        .await;
+    assert!(!refused.ok);
+    assert_eq!(mailbox.sent(), 0);
+
+    // Sent, but the draft cannot be removed: it stays marked, and the person hears of it.
+    std::fs::remove_file(&full).unwrap();
+    let hold = Arc::new(Notify::new());
+    *mailbox.hold.lock().unwrap() = Some(hold.clone());
+    let task = chat.approve_send(&id).await;
+    mailbox.started.notified().await;
+    std::fs::write(&full, "").unwrap();
+    hold.notify_one();
+    let outcome = task.await.unwrap();
+    assert!(outcome.ok, "{}", outcome.text_for_model);
+    assert_eq!(outcome.summary, "Sent; its draft was not removed");
+    assert!(outcome
+        .text_for_model
+        .contains("draft could not be removed"));
+    assert_eq!(mailbox.sent(), 1);
+    assert!(chat.on_disk(&id).maybe_sent);
+}
+
+#[tokio::test]
+async fn a_refused_recipient_is_named_on_screen_and_not_in_the_logs() {
+    let (chat, mailbox) = chat("send it");
+    let id = chat
+        .draft(json!({"to": ["asha@example.com"], "body": "x"}))
+        .await;
+    let error = MailError::RecipientRefused(RefusedRecipient::new("who@refused.example"));
+    *mailbox.fail.lock().unwrap() = Some(error.clone());
+    let (_, outcome) = chat
+        .call(EMAIL_SEND, json!({"draft_id": id}), Answer::Yes)
+        .await;
+    assert!(!outcome.ok);
+    assert!(outcome.text_for_model.contains("who@refused.example"));
+    assert_eq!(
+        outcome.detail,
+        Some(json!({"failedFor": "who@refused.example"}))
+    );
+    assert_eq!(outcome.summary, error.to_string());
+    let log = chat.audited();
+    assert!(log.contains("recipient_refused"), "{log}");
+    assert!(!log.contains("refused.example"), "{log}");
+}
+
+#[tokio::test]
+async fn a_missing_copy_in_sent_is_said() {
+    let (chat, mailbox) = chat("send it to asha@example.com");
+    let id = chat
+        .draft(json!({"to": ["asha@example.com"], "body": "x"}))
+        .await;
+    mailbox.no_copy.store(true, Ordering::SeqCst);
+    let (_, outcome) = chat
+        .call(EMAIL_SEND, json!({"draft_id": id}), Answer::Yes)
+        .await;
+    assert!(outcome.ok, "it was sent");
+    assert_eq!(outcome.summary, "Sent; no copy in Sent");
+    assert!(outcome.text_for_model.contains("Tell the user"));
+    let log = chat.audited();
+    assert!(log.contains("\"action\":\"sent_copy\""), "{log}");
+    assert!(chat.host.drafts.list().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_prompt_that_ends_without_a_yes_leaves_nothing_behind() {
+    let (chat, _) = chat("send asha@example.com the Q3 report");
+    let id = chat.draft(letter()).await;
+    let args = json!({"draft_id": id});
+    let bill = json!({"id": "7.1.INBOX", "number": 1, "folder": "Papers/Bills"});
+    for (tool, args) in [(EMAIL_SEND, &args), (EMAIL_SAVE_ATTACHMENT, &bill)] {
+        // Declined.
+        chat.call(tool, args.clone(), Answer::No).await;
+        assert_eq!(chat.kept(), 0, "{tool} declined");
+        // The chat was stopped, or its window closed.
+        let (task, mut rx, _) = chat.start(tool, args.clone());
+        let asked = rx.recv().await;
+        assert!(matches!(asked, Some(AgentEvent::ApprovalRequested { .. })));
+        assert_eq!(chat.kept(), 1);
+        task.abort();
+        let _ = task.await;
+        assert_eq!(chat.kept(), 0, "{tool} stopped");
+        // Nobody answered: the clock runs ahead to the prompt's end.
+        let (task, _rx, _) = chat.start(tool, args.clone());
+        assert!(!task.await.unwrap().ok);
+        assert_eq!(chat.kept(), 0, "{tool} expired");
     }
 }
 

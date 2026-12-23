@@ -10,7 +10,7 @@ use shodh_mail::client::MailClient;
 use shodh_mail::compose::{build, File, Outgoing, Ready};
 use shodh_mail::imap::{Hits, MessageRef, Place, Query};
 use shodh_mail::settings::{Credential, Server, Settings};
-use shodh_mail::{message, MailError};
+use shodh_mail::{message, MailError, RefusedRecipient};
 
 const PASSWORD: &str = "test pass \"wörd\" \\1";
 
@@ -189,7 +189,9 @@ async fn live_a_refused_recipient_stops_the_whole_message() {
     );
     assert_eq!(
         client("ravi").send(&ready).await,
-        Err(MailError::RecipientRefused)
+        Err(MailError::RecipientRefused(RefusedRecipient::new(
+            "nobody-here@shodh.test"
+        )))
     );
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(

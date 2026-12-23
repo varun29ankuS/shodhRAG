@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters, TlsVersion};
 use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
 use lettre::transport::smtp::extension::ClientId;
 use lettre::transport::smtp::response::Severity;
 use tokio::time::timeout;
 
+use crate::error::RefusedRecipient;
 use crate::settings::{Credential, Security, Server};
 use crate::{MailError, Result};
 
@@ -60,10 +61,14 @@ async fn deliver(
         .await
         .map_err(|e| refusal(e, MailError::MessageRefused))?;
     for recipient in recipients {
+        let refused = MailError::RecipientRefused(RefusedRecipient::new(recipient.to_string()));
         let accepted = step(connection.command(Rcpt::new(recipient, vec![]))).await;
         if let Err(error) = accepted {
             let _ = timeout(STEP, connection.abort()).await;
-            return Err(refusal(error, MailError::RecipientRefused));
+            return Err(match error {
+                Failure::Smtp(e) if about_their_mailbox(&e) => refused,
+                error => refusal(error, refused),
+            });
         }
     }
     let ready = step(connection.command(Data))
@@ -95,9 +100,11 @@ async fn sign_in(
     credential: &Credential,
 ) -> Result<AsyncSmtpConnection> {
     server.check()?;
-    // Certificate and host name checks are on by default, TLS 1.2 is the least; no call here
-    // turns any of it off.
-    let tls = TlsParameters::new_native(server.host.clone()).map_err(|_| MailError::NotSecure)?;
+    // Certificate and host name checks are on by default; no call here turns them off.
+    let tls = TlsParameters::builder(server.host.clone())
+        .set_min_tls_version(TlsVersion::Tlsv12)
+        .build_native()
+        .map_err(|_| MailError::NotSecure)?;
     // The computer's name is nobody's business: an address literal is the standard stand-in.
     let hello = ClientId::Ipv4(std::net::Ipv4Addr::LOCALHOST);
     let at = (server.host.as_str(), server.port);
@@ -187,6 +194,39 @@ fn refusal(failure: Failure, refused: MailError) -> MailError {
     }
 }
 
+/// Whether a refused recipient was refused for their own mailbox (full, or getting too much
+/// mail), which says nothing of the person's account: a status of the mailbox class (RFC 3463,
+/// `x.2.x`), or, from a server that sends none, words that say so.
+fn about_their_mailbox(error: &lettre::transport::smtp::Error) -> bool {
+    if !error.is_permanent() && !error.is_transient() {
+        return false;
+    }
+    let text = words(error).to_ascii_lowercase();
+    match enhanced_class(&text) {
+        Some(class) => class == 2,
+        None => {
+            ["mailbox", "over quota", "overquota", "inbox"]
+                .iter()
+                .any(|w| text.contains(w))
+                && !["sending", "daily", "hour"]
+                    .iter()
+                    .any(|w| text.contains(w))
+        }
+    }
+}
+
+/// The class in the first enhanced status code of `text`: 2 in `4.2.2`.
+fn enhanced_class(text: &str) -> Option<u16> {
+    text.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find_map(|word| {
+            let mut parts = word.split('.');
+            let (kind, class, detail) = (parts.next()?, parts.next()?, parts.next()?);
+            let number = |p: &str| (p.len() <= 3).then(|| p.parse::<u16>().ok()).flatten();
+            let ours = matches!(kind, "4" | "5") && parts.next().is_none();
+            number(detail).filter(|_| ours).and_then(|_| number(class))
+        })
+}
+
 /// The server's words, only to be looked at.
 fn words(error: &lettre::transport::smtp::Error) -> String {
     let mut out = error.to_string();
@@ -260,10 +300,25 @@ mod tests {
     /// What the server got: its commands, and the message with the protocol's dots undone.
     type Got = (Vec<String>, Vec<u8>);
 
+    fn refused(address: &str) -> MailError {
+        MailError::RecipientRefused(RefusedRecipient::new(address))
+    }
+
     /// A server that refuses `refuse` and answers the finished message with `end` (`None`:
     /// hangs up).
     async fn run(
         refuse: &'static str,
+        end: Option<&'static str>,
+        recipients: &[&str],
+        bytes: &[u8],
+    ) -> (Result<()>, Got) {
+        run_refusing(refuse, "550 no", end, recipients, bytes).await
+    }
+
+    /// [`run`], with the words of the refusal.
+    async fn run_refusing(
+        refuse: &'static str,
+        refusal: &'static str,
         end: Option<&'static str>,
         recipients: &[&str],
         bytes: &[u8],
@@ -281,7 +336,7 @@ mod tests {
                 let line = line.trim_end().to_string();
                 commands.push(line.clone());
                 let answer = if !refuse.is_empty() && line.contains(refuse) {
-                    "550 no"
+                    refusal
                 } else if line == "DATA" {
                     io.write_all(b"354 go\r\n").await.unwrap();
                     loop {
@@ -360,8 +415,42 @@ mod tests {
             MESSAGE,
         )
         .await;
-        assert_eq!(result, Err(MailError::RecipientRefused));
+        assert_eq!(result, Err(refused("hidden@example.net")));
         assert!(message.is_empty() && !commands.iter().any(|c| c == "DATA"));
+    }
+
+    #[tokio::test]
+    async fn a_recipients_full_mailbox_is_not_a_limit_on_the_persons_account() {
+        let theirs = [
+            "452 4.2.2 The email account that you tried to reach is over quota",
+            "552 5.2.2 Mailbox is full",
+            "552 5.2.2 <hidden@example.net>: quota exceeded (mailbox for user is full)",
+            "450 4.2.1 The user is receiving mail at a rate that is too many",
+            "552 Mailbox full, quota exceeded",
+            "550 5.1.1 No such user",
+        ];
+        let ours = [
+            "550 5.4.5 Daily user sending quota exceeded",
+            "452 4.5.3 Too many recipients",
+            "450 4.7.1 <hidden@example.net>: Recipient address rejected: Quota Exceeded",
+            "451 You reached the hourly sending quota of this mailbox",
+        ];
+        let answers = theirs
+            .map(|t| (t, refused("hidden@example.net")))
+            .into_iter()
+            .chain(ours.map(|t| (t, MailError::RateLimited)));
+        for (answer, want) in answers {
+            let (result, (_, message)) = run_refusing(
+                "hidden@",
+                answer,
+                Some("250 queued"),
+                &["asha@example.com", "hidden@example.net"],
+                MESSAGE,
+            )
+            .await;
+            assert_eq!(result, Err(want), "{answer}");
+            assert!(message.is_empty());
+        }
     }
 
     #[tokio::test]

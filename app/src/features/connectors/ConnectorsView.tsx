@@ -28,7 +28,7 @@ import { GitHubPage } from './GitHubPage';
 import { EMPTY_GITHUB_WIZARD, type GitHubWizardState } from './GitHubSetup';
 import { useGitHubStatus } from './useGitHubStatus';
 import { emailPill, emailTileAction, EMPTY_EMAIL_WIZARD, type EmailTabId, type EmailWizardState } from './emailModel';
-import { EmailMark } from './EmailLogos';
+import { EmailMark } from './EmailMark';
 import { EmailPage } from './EmailPage';
 import { useEmailSample, useEmailStatus } from './useEmailStatus';
 import { PageFrame } from '../../components/shell/PageFrame';
@@ -233,7 +233,7 @@ export default function ConnectorsView() {
                     <ConnectorTile
                       key={info.id}
                       info={info}
-                      mark={<EmailMark tile={info.id} />}
+                      mark={<EmailMark />}
                       pill={status ? emailPill(status, info.id) : null}
                       action={status ? emailTileAction(status, info.id) : 'Open'}
                       loadError={email.loadError}

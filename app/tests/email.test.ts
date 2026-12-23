@@ -137,16 +137,9 @@ test('the prompt shows the whole message, or offers no yes', () => {
   for (const part of ['mail.to}', 'mail.cc}', 'mail.bcc}', 'mail.subject', 'mail.files.map', 'mail.text']) assert.ok(prompt.includes(part), part);
   assert.match(prompt, /noRef\.current\?\.focus/);
   assert.doesNotMatch(prompt, /\.slice\(|truncate|line-clamp/);
-  // One scroll area, buttons in view, and a yes only after the end of the message was.
+  // One scroll area. When the yes counts is tested in a browser (tests-browser/approvals.mjs).
   assert.doesNotMatch(prompt, /max-h-|overflow-y/);
-  assert.match(prompt, /sticky bottom-0/);
-  assert.match(prompt, /if \(!seen\) \{[^}]*showMore\([\s\S]*?\} else if \(performance\.now\(\) - movedAt\.current > DOUBLE_CLICK_MS\) \{\s*onYes\?\.\(\);/);
   assert.equal(prompt.split('onYes?.()').length - 1, 1, 'one way to say yes');
-  assert.match(prompt, /onClick=\{press\}/);
-  assert.match(prompt, /event\.repeat\) event\.preventDefault/);
-  assert.ok(prompt.indexOf('ref={endRef}') > prompt.indexOf('ref={footerRef}'));
-  // Another message starts unseen.
-  assert.match(read('../src/features/agent/ApprovalPrompt.tsx'), /<EmailPrompt\s+key=\{token/);
 });
 
 test('no key and no Inbox button says yes to a message', () => {

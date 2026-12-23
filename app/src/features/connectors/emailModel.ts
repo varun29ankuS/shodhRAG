@@ -264,6 +264,8 @@ const ACTIVITY: Record<string, [done: () => string, failed: () => string]> = {
   search: [() => tr('connectors.emailActivity.search'), () => tr('connectors.emailActivity.searchFailed')],
   read: [() => tr('connectors.emailActivity.read'), () => tr('connectors.emailActivity.readFailed')],
   send: [() => tr('connectors.emailActivity.send'), () => tr('connectors.emailActivity.sendFailed')],
+  // Recorded only when the copy is missing.
+  sent_copy: [() => tr('connectors.emailActivity.noSentCopy'), () => tr('connectors.emailActivity.noSentCopy')],
   save_draft: [() => tr('connectors.emailActivity.saveDraft'), () => tr('connectors.emailActivity.saveDraftFailed')],
   save_attachment: [() => tr('connectors.emailActivity.saveAttachment'), () => tr('connectors.emailActivity.saveAttachmentFailed')],
   declined: [() => tr('connectors.emailActivity.declined'), () => tr('connectors.emailActivity.declined')],

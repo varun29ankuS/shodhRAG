@@ -621,6 +621,7 @@ export const en = {
   "connectors.emailActivity.connectFailed": "Sign-in refused",
   "connectors.emailActivity.declined": "You said no",
   "connectors.emailActivity.disconnect": "Disconnected",
+  "connectors.emailActivity.noSentCopy": "No copy in Sent",
   "connectors.emailActivity.read": "Read mail",
   "connectors.emailActivity.readFailed": "Mail not read",
   "connectors.emailActivity.saveAttachment": "Saved an attachment",

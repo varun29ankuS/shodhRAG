@@ -72,7 +72,10 @@ const DEFAULT_RESULTS: usize = 10;
 const MAX_READ: usize = 10;
 /// The most people of one header shown to the model.
 const PEOPLE_SHOWN: usize = 20;
-/// How long what a prompt showed is kept for its call: longer than any prompt waits.
+/// How long putting a copy into Sent may take before the person is told it is missing.
+const SENT_COPY_LIMIT: Duration = Duration::from_secs(45);
+/// How long what a prompt showed is good for: longer than any prompt waits. It is dropped as
+/// soon as the prompt ends without a yes.
 const PENDING_KEPT: Duration = Duration::from_secs(APPROVAL_TIMEOUT.as_secs() + 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +145,15 @@ struct Shared {
     pending: Mutex<HashMap<String, Kept>>,
 }
 
+impl Shared {
+    fn new(host: Arc<dyn EmailHost>) -> Arc<Self> {
+        Arc::new(Self {
+            host,
+            pending: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
 /// One email tool.
 pub struct EmailTool {
     kind: Kind,
@@ -151,10 +163,10 @@ pub struct EmailTool {
 /// The tools of one chat. `person`: it is one of this app's own window, where the person can
 /// approve sending; without it those tools do not exist.
 pub fn email_tools(host: Arc<dyn EmailHost>, person: bool) -> Vec<Arc<dyn HostTool>> {
-    let shared = Arc::new(Shared {
-        host,
-        pending: Mutex::new(HashMap::new()),
-    });
+    tools_over(&Shared::new(host), person)
+}
+
+fn tools_over(shared: &Arc<Shared>, person: bool) -> Vec<Arc<dyn HostTool>> {
     Kind::ALL
         .into_iter()
         .filter(|kind| person || !kind.for_the_person())
@@ -390,6 +402,30 @@ fn audit_of(action: &str, ready: &Ready, result: &Result<(), MailError>) -> Valu
     })
 }
 
+/// How a message that was sent ended up on this side.
+#[derive(Default)]
+struct Aftermath {
+    /// It has no copy in the mailbox's Sent folder, as far as anyone knows.
+    no_copy: bool,
+    /// Its draft could not be removed.
+    draft_stays: bool,
+}
+
+/// What the assistant and the step say after a message was sent.
+fn sent_words(after: &Aftermath) -> (String, String) {
+    let mut said = vec!["The message was sent."];
+    let mut summary = vec!["Sent"];
+    if after.no_copy {
+        said.push("No copy could be put in the mailbox's Sent folder. Tell the user.");
+        summary.push("no copy in Sent");
+    }
+    if after.draft_stays {
+        said.push("Its draft could not be removed from Shodh. Tell the user it was sent, so that they do not send it again.");
+        summary.push("its draft was not removed");
+    }
+    (said.join(" "), summary.join("; "))
+}
+
 impl EmailTool {
     fn host(&self) -> &Arc<dyn EmailHost> {
         &self.shared.host
@@ -414,6 +450,10 @@ impl EmailTool {
             MailError::NoSuchFolder | MailError::NoSuchMessage => {
                 ToolError::NotFound(error.to_string())
             }
+            MailError::RecipientRefused(who) => ToolError::FailedFor {
+                what: error.to_string(),
+                who: who.address().to_string(),
+            },
             e if e.needs_sign_in() => ToolError::Unavailable(format!(
                 "{error} Ask the user to open Connectors and fix the email sign-in."
             )),
@@ -732,14 +772,16 @@ impl EmailTool {
                 "Another mailbox is connected now, so nothing was sent.".into(),
             ));
         }
+        let sending = self.kind == Kind::Send;
         self.host()
             .drafts()
-            .begin_send(&draft, revision)
+            .begin_send(&draft, revision, sending)
             .map_err(draft_error)?;
-        let sending = self.kind == Kind::Send;
         let host = self.host().clone();
         let ctx = ctx.clone();
+        let id = draft.clone();
         let result = tokio::spawn(async move {
+            let mut after = Aftermath::default();
             let result = if sending {
                 account.mail.send(&ready).await
             } else {
@@ -756,33 +798,48 @@ impl EmailTool {
             };
             if let Err(e) = kept {
                 tracing::warn!(target: "shodh::email", error = %e, "the drafts could not be updated");
+                after.draft_stays = sending && result.is_ok();
             }
             if sending && result.is_ok() && !account.keeps_sent_copy {
-                // Not waited for: the message is sent, whatever happens to its copy.
-                tokio::spawn(async move {
-                    if let Err(e) = account.mail.keep_sent_copy(&ready).await {
-                        tracing::warn!(target: "shodh::email", error = e.code(), "no copy in Sent");
-                    }
-                });
+                let copy = tokio::time::timeout(
+                    SENT_COPY_LIMIT,
+                    account.mail.keep_sent_copy(&ready),
+                );
+                if let Err(e) = copy.await.unwrap_or(Err(MailError::Timeout)) {
+                    after.no_copy = true;
+                    ctx.audit(
+                        AuditEventType::Email,
+                        json!({ "action": "sent_copy", "ok": false, "error": e.code() }),
+                    );
+                }
             }
-            result
+            result.map(|()| after)
         })
-        .await
-        .map_err(|_| {
-            ToolError::Failed("Sending stopped unexpectedly. Ask the user to check Sent.".into())
-        })?;
-        self.mail(result)?;
+        .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(_) => {
+                // Whether it left is not known; the draft says so and can be used again.
+                if let Err(e) = self.host().drafts().not_sent(&id, sending) {
+                    tracing::warn!(target: "shodh::email", error = %e, "the drafts could not be updated");
+                }
+                return Err(ToolError::Failed(
+                    "Sending stopped unexpectedly. Ask the user to check Sent.".into(),
+                ));
+            }
+        };
+        let after = self.mail(result)?;
         let (said, summary) = if sending {
-            ("The message was sent.", "Sent")
+            sent_words(&after)
         } else {
             (
-                "The draft is in the mailbox's Drafts folder too. Nothing was sent.",
-                "Saved to Drafts",
+                "The draft is in the mailbox's Drafts folder too. Nothing was sent.".into(),
+                "Saved to Drafts".into(),
             )
         };
         Ok(ToolOutput {
-            text_for_model: said.into(),
-            summary_for_ui: summary.into(),
+            text_for_model: said,
+            summary_for_ui: summary,
             detail: None,
         })
     }
@@ -1058,6 +1115,15 @@ impl HostTool for EmailTool {
 
     fn needs_person(&self) -> bool {
         self.kind.for_the_person()
+    }
+
+    /// What the prompt showed (the message, its attachments) goes with it.
+    fn prompt_closed(&self, ctx: &ToolContext) {
+        self.shared
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key(ctx));
     }
 
     /// What changes something asks, in every mode.

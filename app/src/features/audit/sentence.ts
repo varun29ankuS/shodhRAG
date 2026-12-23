@@ -715,6 +715,8 @@ function emailEvent(p: Record<string, unknown>): EventSentence {
   switch (p.action) {
     case 'send':
       return sentence('connector', ok ? 'Sent an email' : 'Email not sent', join([whom, why]));
+    case 'sent_copy':
+      return sentence('connector', ok ? 'Copied a sent email to Sent' : 'No copy of a sent email in Sent', join([why]));
     case 'save_draft':
       return sentence('connector', ok ? 'Saved a draft to the mailbox' : 'Draft not saved to the mailbox', join([whom, why]));
     case 'save_attachment':

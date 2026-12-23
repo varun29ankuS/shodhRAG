@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use shodh_rag::harness::web::SafeClient;
 use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus};
 use shodh_rag::research::citations::graph::GraphSize;
+use shodh_rag::research::citations::identity::KnownPaper;
 use shodh_rag::research::citations::views::{
     concept_view, find, graph_view, paper_view, ConceptView, GraphView, PaperView,
 };
@@ -152,7 +153,13 @@ pub async fn paper_graph_build(
     .await;
     let built = services
         .citations
-        .build(&files, &services.results, &resolver, &progress)
+        .build_knowing(
+            &files,
+            &known_papers(&app).await,
+            &services.results,
+            &resolver,
+            &progress,
+        )
         .await;
     let item = match &built {
         Ok(report) => inbox_commands::work_item(
@@ -185,6 +192,59 @@ pub async fn paper_graph_build(
     let report = built?;
     broadcast_change(&app, "graph", None);
     Ok(report)
+}
+
+/// What the user's reference manager says about PDFs in the Library.
+async fn known_papers(app: &AppHandle) -> std::collections::HashMap<String, KnownPaper> {
+    match crate::connectors::zotero::service(app) {
+        Some(service) => service.known_papers().await,
+        None => std::collections::HashMap::new(),
+    }
+}
+
+/// The user's reference manager corrected a paper: the graph follows, from the scans and
+/// answers it has, with nothing parsed or looked up. A graph never built stays unbuilt, and
+/// a build going on now is left to finish: the next change or build catches up.
+pub async fn reference_data_changed(app: &AppHandle) {
+    let Some(_guard) = BuildingGuard::acquire() else {
+        return;
+    };
+    let Ok(services) = app.state::<ResearchState>().services().await else {
+        return;
+    };
+    if !matches!(services.citations.report().await, Ok(Some(_))) {
+        return;
+    }
+    let (scans, _) = crate::paper_alerts::library_sources(app).await;
+    let scanned: std::collections::HashSet<String> = scans
+        .iter()
+        .filter_map(|scan| {
+            let scan: serde_json::Value = serde_json::from_str(scan).ok()?;
+            Some(shodh_rag::research::path_key(scan["filePath"].as_str()?))
+        })
+        .collect();
+    let files: Vec<String> = indexed_pdfs(&app.state::<crate::rag_commands::RagState>().rag)
+        .await
+        .into_iter()
+        .filter(|file| scanned.contains(file))
+        .map(|file| disk_spelling(&file))
+        .collect();
+    let built = services
+        .citations
+        .build_knowing(
+            &files,
+            &known_papers(app).await,
+            &services.results,
+            &Resolver::cache_only(services.db.clone()),
+            &|_| {},
+        )
+        .await;
+    match built {
+        Ok(_) => broadcast_change(app, "graph", None),
+        Err(e) => {
+            tracing::warn!(target: "shodh::research", error = %e, "the citation graph does not follow a correction yet")
+        }
+    }
 }
 
 /// The resolver of a build: online only when the user asked for it and the stored

@@ -9,6 +9,6 @@ export function ConnectorIcon({ connector, className }: { connector: string; cla
   if (connector === 'telegram') return <TelegramLogo className={className} />;
   if (connector === 'slack') return <SlackLogo className={className} />;
   if (connector === 'github') return <GitHubLogo className={className} />;
-  if (connector === 'calendar') return <PlainSign connector={connector} className={className} />;
+  if (connector === 'calendar' || connector === 'zotero') return <PlainSign connector={connector} className={className} />;
   return null;
 }

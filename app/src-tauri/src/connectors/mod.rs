@@ -12,6 +12,7 @@ pub mod slack_notices;
 mod slack_usage;
 pub mod telegram;
 pub mod telegram_notices;
+pub mod zotero;
 
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ pub struct ConnectorsPrefs {
     pub telegram: telegram::TelegramPrefs,
     pub github: github::GitHubPrefs,
     pub calendar: calendar::CalendarPrefs,
+    pub zotero: zotero::ZoteroPrefs,
 }
 
 /// Waits up to `limit` for a connector's loop that was told to stop to end, and aborts it

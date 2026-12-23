@@ -7,3 +7,4 @@ pub mod github;
 pub mod outside;
 pub mod slack;
 pub mod telegram;
+pub mod zotero;

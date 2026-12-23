@@ -59,13 +59,13 @@ export interface ConnectorPage {
 /** A page without tabs has one place. */
 const PLAIN_TABS: readonly ConnectorTabId[] = ['overview'];
 
-const CONNECTOR_IDS: readonly ConnectorId[] = ['slack', 'telegram', 'github', 'calendar'];
+const CONNECTOR_IDS: readonly ConnectorId[] = ['slack', 'telegram', 'github', 'calendar', 'zotero'];
 
 /** The tabs of `connector`'s page. */
 export function tabsOf(connector: ConnectorId): readonly ConnectorTabId[] {
   if (connector === 'telegram') return TELEGRAM_TABS;
   if (connector === 'github') return GITHUB_TABS;
-  if (connector === 'calendar') return PLAIN_TABS;
+  if (connector === 'calendar' || connector === 'zotero') return PLAIN_TABS;
   return SLACK_TABS;
 }
 
@@ -75,14 +75,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The connector page the focus of an assistant navigation to Connectors names:
- * `slack`, `telegram`, `calendar` or `github`, optionally with `:<tab>` (GitHub also
+ * `slack`, `telegram`, `calendar`, `zotero` or `github`, optionally with `:<tab>` (GitHub also
  * `:<tab>:<owner/name>`, the repository highlighted). Anything else opens the gallery.
  */
 export function connectorFocus(focus: string | null | undefined): ConnectorPage | null {
   if (!focus) return null;
   const github = githubFocus(focus);
   if (github) return { connector: 'github', tab: github.tab, item: github.item };
-  const match = /^(slack|telegram|calendar)(?::([a-z]+))?$/.exec(focus);
+  const match = /^(slack|telegram|calendar|zotero)(?::([a-z]+))?$/.exec(focus);
   if (!match) return null;
   const connector = match[1] as ConnectorId;
   const tab = match[2] ?? null;

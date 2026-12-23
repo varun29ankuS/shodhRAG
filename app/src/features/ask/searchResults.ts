@@ -123,18 +123,19 @@ export function documentHit(path: string, page: number | null, passage: string |
   };
 }
 
-export type AppRecordKind = 'task' | 'event' | 'calendar' | 'note';
+export type AppRecordKind = 'task' | 'event' | 'calendar' | 'note' | 'zotero';
 
-/** In-app records are indexed under pseudo-sources (`calendar://task/<id>`, `note://<id>`), not files. */
+/** In-app records are indexed under pseudo-sources (`calendar://task/<id>`, `note://<id>`) and Zotero's entries under their link, not files. */
 export function appRecordKind(path: string): AppRecordKind | null {
-  const match = /^(calendar|note):\/\/([^/]*)/i.exec(path);
+  const match = /^(calendar|note|zotero):\/\/([^/]*)/i.exec(path);
   if (!match) return null;
-  if (match[1].toLowerCase() === 'note') return 'note';
+  const scheme = match[1].toLowerCase();
+  if (scheme === 'note' || scheme === 'zotero') return scheme;
   const sub = match[2].toLowerCase();
   return sub === 'task' || sub === 'event' ? sub : 'calendar';
 }
 
-const RECORD_NOUN: Record<AppRecordKind, string> = { task: 'Task', event: 'Event', calendar: 'Calendar', note: 'Note' };
+const RECORD_NOUN: Record<AppRecordKind, string> = { task: 'Task', event: 'Event', calendar: 'Calendar', note: 'Note', zotero: 'Zotero' };
 
 /** "Task: File GST return"; never the record's id. */
 export function recordLabel(kind: AppRecordKind, title: string | null | undefined): string {

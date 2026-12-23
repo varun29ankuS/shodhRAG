@@ -136,6 +136,9 @@ const CONNECTOR_SCENES = new Map<string, ConnectorId>([
   ['connector-calendar-setup', 'calendar'],
   ['connector-calendar', 'calendar'],
   ['connector-calendar-error', 'calendar'],
+  ['connector-zotero-setup', 'zotero'],
+  ['connector-zotero', 'zotero'],
+  ['connector-zotero-error', 'zotero'],
 ]);
 
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */

@@ -32,11 +32,12 @@ mod research;
 pub(crate) use research::download_into;
 mod settings;
 mod sources;
-mod tauri_host;
+pub(crate) mod tauri_host;
 mod visuals;
 mod web;
 mod whats_new;
 mod workspaces;
+mod zotero;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -183,6 +184,14 @@ pub trait HostEffects: Send + Sync {
     async fn linked_calendars(&self) -> Option<Arc<crate::connectors::calendar::Service>> {
         None
     }
+    /// The papers of the user's Zotero, read-only.
+    fn zotero(&self) -> Option<Arc<crate::connectors::zotero::Service>> {
+        None
+    }
+    /// Show the item `link` names in the Zotero app.
+    fn open_in_zotero(&self, _link: &str) -> Result<(), String> {
+        Err("Zotero cannot be opened here.".into())
+    }
     /// An automation changed: the automations' loop looks again.
     fn automations_changed(&self) {}
     /// The Library's folders kept in sync now, as `(source id, folder)`.
@@ -309,6 +318,7 @@ pub fn build_registry(host: Arc<AgentHost>) -> Result<ToolRegistry, RegistryErro
     registry.register(Arc::new(ShowAuditTool::new(host.audit.clone())))?;
     registry.register(Arc::new(ShowSourceTool::new(rag)))?;
     calendar::register(&mut registry, &host)?;
+    zotero::register(&mut registry, &host)?;
     issues::register(&mut registry, &host)?;
     proposals::register(&mut registry, &host)?;
     history::register(&mut registry, &host)?;
@@ -421,6 +431,9 @@ pub(crate) mod testing {
         pub repeat_clock: Arc<crate::task_repeat::testing::TestClock>,
         /// Calendars linked in this host's data folder, with no password store.
         pub linked_calendars: Arc<crate::connectors::calendar::Service>,
+        /// A connected Zotero, when the test has one, and the items shown in it.
+        pub zotero: Mutex<Option<Arc<crate::connectors::zotero::Service>>>,
+        pub opened: Mutex<Vec<String>>,
         /// What's new over this host's `shodh.db`, on the same clock.
         pub whats_new: Arc<crate::whats_new::WhatsNew>,
         /// Paper alerts over this host's `shodh.db`, with no network.
@@ -485,6 +498,19 @@ pub(crate) mod testing {
         }
         async fn linked_calendars(&self) -> Option<Arc<crate::connectors::calendar::Service>> {
             Some(self.linked_calendars.clone())
+        }
+        fn zotero(&self) -> Option<Arc<crate::connectors::zotero::Service>> {
+            self.zotero
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+        fn open_in_zotero(&self, link: &str) -> Result<(), String> {
+            self.opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(link.to_string());
+            Ok(())
         }
         async fn whats_new(&self) -> Option<Arc<crate::whats_new::WhatsNew>> {
             Some(self.whats_new.clone())
@@ -639,6 +665,8 @@ pub(crate) mod testing {
             review_target: Mutex::default(),
             design_checks: Mutex::default(),
             linked_calendars: Arc::new(crate::connectors::calendar::testing::service(dir.path())),
+            zotero: Mutex::default(),
+            opened: Mutex::default(),
             whats_new: Arc::new(crate::whats_new::testing::whats_new(
                 dir.path(),
                 repeat_clock.clone(),

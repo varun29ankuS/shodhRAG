@@ -529,7 +529,7 @@ test('the Connectors view sits after Workspaces and lists Slack, Telegram and Gi
   assert.equal(VIEW_TABS[workspaces + 1], 'connectors');
   assert.equal(VIEW_TAB_LABELS.connectors, 'Connectors');
   assert.equal(normalizeViewTab('connectors'), 'connectors');
-  assert.deepEqual(CONNECTORS.map(c => c.id), ['slack', 'telegram', 'github', 'calendar']);
+  assert.deepEqual(CONNECTORS.map(c => c.id), ['slack', 'telegram', 'github', 'calendar', 'zotero']);
 });
 
 test('the agent can open the Connectors view, and its list matches the shell', () => {

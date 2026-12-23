@@ -241,6 +241,10 @@
           "proposal_states",
           "proposal_undismiss",
           "quit_ready",
+          "read_clipboard_image",
+          "read_source_bytes",
+          "read_source_table",
+          "read_source_text",
           "recall_open",
           "recall_remove_session",
           "recall_save_settings",
@@ -248,10 +252,6 @@
           "recall_search",
           "recall_status",
           "recall_sync_now",
-          "read_clipboard_image",
-          "read_source_bytes",
-          "read_source_table",
-          "read_source_text",
           "removed_library_sources",
           "rename_conversation",
           "rename_subtask",
@@ -406,7 +406,14 @@
           "workspaces_set_instructions",
           "workspaces_source_health",
           "workspaces_templates",
-          "workspaces_update"
+          "workspaces_update",
+          "zotero_choose",
+          "zotero_disconnect",
+          "zotero_look",
+          "zotero_open",
+          "zotero_start_over",
+          "zotero_status",
+          "zotero_sync"
         ]
       }
     }

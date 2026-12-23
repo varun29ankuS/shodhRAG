@@ -88,12 +88,7 @@ impl EngineState {
                 ledger: OnceCell::new(),
                 automations: OnceCell::new(),
                 wake: Notify::new(),
-                // The reminders are planned, and the table fills checked (once the model
-                // settings are loaded), as soon as the loop runs.
-                due_now: Mutex::new(HashSet::from([
-                    SystemWork::ReminderPlan,
-                    SystemWork::TableTick,
-                ])),
+                due_now: Mutex::new(due_at_start()),
             }),
         }
     }
@@ -654,6 +649,14 @@ pub fn wake(app: &AppHandle) {
     }
 }
 
+/// The work that plans its own next time, looked at as soon as the loop runs (the table
+/// fills once the model settings are loaded). Its due time is taken when a run starts, so
+/// one that was cut off by closing the app has none left to come back at.
+fn due_at_start() -> HashSet<SystemWork> {
+    let plans_itself = |work: &SystemWork| work.schedule().is_none();
+    SystemWork::ALL.into_iter().filter(plans_itself).collect()
+}
+
 /// Makes a piece of the app's work due now (its state changed: the calendar, a table's
 /// fill), and wakes the loop. A no-op before the loop exists.
 pub fn due_now(app: &AppHandle, work: SystemWork) {
@@ -1001,6 +1004,23 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn work_cut_off_by_closing_the_app_comes_back_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = EngineStore::open(&dir.path().join("shodh.db"), None).unwrap();
+        let now = local(23, 8, 0);
+        crate::system_jobs::ensure_jobs(&store, now).unwrap();
+        let zotero = SystemWork::Zotero.job_id();
+        store.set_due_at_most(&zotero, now).unwrap();
+        // A run takes the time, and the app closes before it sets the next one.
+        assert!(store.take_due(&zotero, now).unwrap().is_some());
+        assert_eq!(store.job(&zotero).unwrap().unwrap().next_due_at, None);
+        let at_start = due_at_start();
+        assert!(at_start.contains(&SystemWork::Zotero));
+        assert!(at_start.contains(&SystemWork::LinkedCalendars));
+        assert!(!at_start.contains(&SystemWork::CodeMapReconcile));
+    }
+
     fn recording(kind: JobKind) -> Arc<Recording> {
         Arc::new(Recording {
             kind,
@@ -1026,6 +1046,7 @@ mod tests {
             SystemWork::ReminderPlan.lane(),
             SystemWork::CodeMapReconcile.lane(),
             SystemWork::LinkedCalendars.lane(),
+            SystemWork::Zotero.lane(),
         ];
         for _ in 0..500 {
             if kinds

@@ -240,6 +240,7 @@ fn display_name(path: &str, result: &ComprehensiveResult) -> String {
             ("calendar", Some("event")) => "Event",
             ("calendar", _) => "Calendar",
             ("note", _) => "Note",
+            ("zotero", _) => "Zotero",
             _ => "",
         };
         return match (kind, title) {

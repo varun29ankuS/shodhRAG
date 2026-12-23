@@ -272,3 +272,56 @@ async fn online_builds_match_by_identifier_once_and_reuse_the_cache() {
     );
     assert_eq!((again.added, again.updated), (0, 0));
 }
+
+#[tokio::test]
+async fn what_the_reference_manager_says_goes_before_what_was_read_and_needs_no_new_parse() {
+    use super::identity::{KnownPaper, TitleSource};
+    use std::collections::HashMap;
+
+    let f = fixture_store().await;
+    let service = CitationService::new(f.store.clone(), f.db.clone(), GraphSlot::default());
+    let offline = Resolver::cache_only(f.db.clone());
+    let folder = tempfile::tempdir().unwrap();
+    let pdf = folder.path().join("scan0001.pdf");
+    crate::connectors::zotero::testing::write_pdf(&pdf, "A heading that is not the title");
+    let files = [pdf.display().to_string()];
+    let build = |known: HashMap<String, KnownPaper>| {
+        let (service, files, results, offline) = (&service, &files, &f.results, &offline);
+        async move {
+            let report = service
+                .build_knowing(files, &known, results, offline, &nothing)
+                .await
+                .unwrap();
+            let graph = service.graph(results).await.unwrap();
+            let own: Vec<_> = graph.papers().iter().filter(|p| p.in_library).collect();
+            assert_eq!(own.len(), 1);
+            (report.parsed, own[0].title.clone(), own[0].doi.clone())
+        }
+    };
+    let (parsed, title, _) = build(HashMap::new()).await;
+    assert_eq!(parsed, 1);
+    assert_ne!(title.as_deref(), Some("Delta rule transformers"));
+
+    let known = KnownPaper {
+        title: "Delta rule transformers".into(),
+        year: Some(2024),
+        doi: Some("10.1000/delta".into()),
+        ..KnownPaper::default()
+    };
+    let by_path = HashMap::from([(crate::research::path_key(&files[0]), known.clone())]);
+    let (parsed, title, doi) = build(by_path).await;
+    assert_eq!(parsed, 0, "a correction parses nothing again");
+    assert_eq!(title.as_deref(), Some("Delta rule transformers"));
+    assert_eq!(doi.as_deref(), Some("10.1000/delta"));
+
+    // What it leaves out stays as read, and one identifier never joins another's.
+    let mut read = LocalIdentity {
+        arxiv_id: Some("2406.06484".into()),
+        abstract_text: Some("As read".into()),
+        ..LocalIdentity::default()
+    };
+    read.correct(&known);
+    assert_eq!(read.arxiv_id, None);
+    assert_eq!(read.abstract_text.as_deref(), Some("As read"));
+    assert_eq!(read.title_source, Some(TitleSource::ReferenceManager));
+}

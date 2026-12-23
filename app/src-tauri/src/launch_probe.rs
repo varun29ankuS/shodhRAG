@@ -507,6 +507,9 @@ pub const TOUR_SCENES: &[&str] = &[
     "connector-calendar-setup",
     "connector-calendar",
     "connector-calendar-error",
+    "connector-zotero-setup",
+    "connector-zotero",
+    "connector-zotero-error",
 ];
 /// The connector scenes: a connector's page set up, linked and in trouble, from a sample
 /// status (`connectors::samples`), so no account is needed.
@@ -514,6 +517,9 @@ pub const CONNECTOR_SCENES: &[&str] = &[
     "connector-calendar-setup",
     "connector-calendar",
     "connector-calendar-error",
+    "connector-zotero-setup",
+    "connector-zotero",
+    "connector-zotero-error",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -1975,7 +1981,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 98, "9 views and 40 scenes, in 2 themes");
+        assert_eq!(count, 104, "9 views and 43 scenes, in 2 themes");
         for scene in CONNECTOR_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
             assert!(crate::connectors::samples::statuses(scene).is_some());

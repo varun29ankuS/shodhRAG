@@ -88,6 +88,18 @@ impl OmpModel {
     }
 }
 
+impl OmpModel {
+    /// The address of the local server (LM Studio, Ollama) this model is reached at.
+    pub fn local_server_address(&self) -> Option<String> {
+        self.env.iter().find_map(|(name, value)| match value {
+            EnvValue::Plain(address) if LOCAL_SERVER_VARS.contains(&name.as_str()) => {
+                Some(address.clone())
+            }
+            _ => None,
+        })
+    }
+}
+
 /// The variables that carry a local server's address to the runtime.
 const LOCAL_SERVER_VARS: [&str; 2] = ["OLLAMA_HOST", LM_STUDIO_URL_VAR];
 
@@ -484,6 +496,7 @@ mod tests {
             select_model(&external(ApiProvider::LmStudio, "", "qwen3-8b"), |_| None).unwrap();
         assert_eq!(selected.model_arg, "lm-studio/qwen3-8b");
         assert_eq!(selected.env[0].0, LM_STUDIO_URL_VAR);
+        assert!(selected.local_server_address().is_some());
         assert!(selected.is_local);
         assert!(!selected.uses_accounts);
     }

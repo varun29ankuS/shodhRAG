@@ -344,11 +344,16 @@ impl Endpoint {
     /// A digest of [`Self::provider_config`]: a session started with another
     /// address or model list is not reused.
     pub fn config_digest(&self) -> u64 {
-        let digest = Sha256::digest(self.provider_config().to_string().as_bytes());
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(&digest[..8]);
-        u64::from_le_bytes(bytes)
+        config_digest(&self.provider_config())
     }
+}
+
+/// A digest of a provider's block of `models.yml`.
+pub(super) fn config_digest(config: &Value) -> u64 {
+    let digest = Sha256::digest(config.to_string().as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(bytes)
 }
 
 fn clean_name(name: &str) -> Option<String> {

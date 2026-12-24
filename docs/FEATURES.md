@@ -271,7 +271,7 @@ A key saved in the app is used before a key from an environment variable.
 
 Local models:
 - **Built-in:** click **Download** in **Settings → Models**. Shodh suggests a model for your computer's memory; no other app is needed.
-- **Ollama:** run `ollama pull <model>`, then set `SHODH_LLM_PROVIDER=ollama` or pick it in **Settings → Models**.
+- **Ollama:** run `ollama pull <model>`, then start Shodh with `SHODH_LLM_PROVIDER=ollama` and `SHODH_LLM_MODEL=<model>` (it cannot be picked in **Settings → Models** yet). Start Ollama with `OLLAMA_CONTEXT_LENGTH=32768`: its usual window is too small for Shodh's instructions.
 - **LM Studio:** load a model in LM Studio and pick it under **Settings → Models → Run locally**.
 
 ### Separate profile (demo or testing)

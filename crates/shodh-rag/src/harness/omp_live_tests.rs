@@ -991,6 +991,74 @@ async fn chat_completions_server(calls: Arc<Mutex<Vec<ChatCall>>>) -> u16 {
     port
 }
 
+/// Against the real agent runtime, in a folder where it has saved no model list yet (a
+/// fresh install): a model of LM Studio and one of Ollama, written to `models.yml` as the
+/// app writes them, answer. omp looks a session's model up before it asks a local server
+/// for its models, and ended with "Model … not found".
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_local_servers_model_answers_on_a_fresh_install() {
+    use super::local_server::{api_root, LocalServers};
+    use crate::llm::ApiProvider;
+    let network: Log = Arc::default();
+    let proxy = refusing_proxy(&network).await;
+    for (provider, api, var, path) in [
+        (
+            ProviderId::LmStudio,
+            ApiProvider::LmStudio,
+            super::model::LM_STUDIO_URL_VAR,
+            "/v1",
+        ),
+        (ProviderId::Ollama, ApiProvider::Ollama, "OLLAMA_HOST", ""),
+    ] {
+        let calls: Arc<Mutex<Vec<ChatCall>>> = Arc::default();
+        let port = chat_completions_server(calls.clone()).await;
+        let data = tempfile::tempdir().unwrap();
+        let binary = live_binary(data.path()).await;
+        let model = "local-model:4b";
+        let address = format!("http://127.0.0.1:{port}{path}");
+        let mut servers = LocalServers::new();
+        let base = api_root(provider, &address).unwrap();
+        servers.add(provider, base, false, model, None);
+        let layout = OmpLayout::new(data.path());
+        layout
+            .write_models_config(servers.add_to(None).as_ref())
+            .unwrap();
+
+        let selected = super::model::select_model(
+            &crate::llm::LLMMode::External {
+                provider: api,
+                api_key: String::new(),
+                model: model.into(),
+            },
+            |_| None,
+        )
+        .unwrap();
+        let mut launch = spec_with(binary, data.path(), port, proxy, None);
+        launch
+            .model
+            .env
+            .retain(|(name, _)| !name.starts_with("ANTHROPIC_"));
+        launch
+            .model
+            .env
+            .push((var.to_string(), EnvValue::Plain(address)));
+        launch.model.model_arg = selected.model_arg;
+        launch.model.provider_label = selected.provider_label;
+
+        let frames = run_prompt(&launch, "agent_end").await;
+        assert_eq!(reply(&frames), "hi there", "{provider:?}");
+        let seen = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            seen.iter()
+                .any(|c| c.body["model"] == model
+                    && c.line.starts_with("POST /v1/chat/completions ")),
+            "{provider:?}: {seen:#?}"
+        );
+    }
+    assert_only_the_provider_was_contacted(&network);
+}
+
 /// Against the real agent runtime: an OpenAI-compatible endpoint written to omp's
 /// `models.yml` the way the app writes it is called through chat completions (not
 /// the Responses API) at its address, with the key from the session's environment

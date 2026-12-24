@@ -433,6 +433,11 @@ jobs:
       - name: OpenAI-compatible endpoint against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
 
+      # Against the real agent runtime in a new folder: it looks a session's model up
+      # before it asks LM Studio or Ollama for theirs, and refused to start.
+      - name: Local servers' models against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_local_servers_model_answers_on_a_fresh_install
+
       # Built-in models, the whole path: the pinned llama.cpp server and a small
       # real model are downloaded as the app downloads them, and the model calls a
       # tool through the agent runtime. Also: the server's key, its unloading, the
@@ -752,12 +757,13 @@ jobs:
         run: cargo test --workspace --exclude shodh-rag-app --all-targets --no-fail-fast
 
       # The pinned Linux agent runtime downloads, starts and answers (Tests
-      # says what each of the three checks).
+      # says what each of these checks).
       - name: The agent runtime
         run: >
           cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact
           harness::omp_live_tests::a_system_prompt_longer_than_a_command_line_reaches_omp_whole
           harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
+          harness::omp_live_tests::a_local_servers_model_answers_on_a_fresh_install
           harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
 
       - name: ONNX Runtime came from the cache

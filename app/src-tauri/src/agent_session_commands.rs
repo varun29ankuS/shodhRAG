@@ -2028,8 +2028,9 @@ pub(crate) fn fixed_text(
     (prompt, prefix)
 }
 
-/// Get the agent runtime ready in the background while a built-in model starts: the
-/// session after it then starts in about a second. It is given nothing of the model or
+/// Get the agent runtime ready in the background while a built-in model starts, or once it
+/// is installed (its first run unpacks 190 MB): the session after it then starts in about
+/// a second. It is given nothing of the model or
 /// the user ([`shodh_rag::harness::sidecar::warm_up`]), and what fails only costs time.
 pub(crate) fn warm_runtime(data_dir: &std::path::Path) {
     let binary = resolve_binary_path(data_dir);
@@ -2631,6 +2632,29 @@ async fn start_attempt(
     let local_only = settings.policy.local_only;
     if local_only && !model.is_local {
         return Err(HarnessError::LocalOnlyCloudModel(model.model_arg.clone()).into());
+    }
+    // LM Studio or Ollama: the runtime is told of the model before it starts, as of an
+    // endpoint's.
+    if let LLMMode::External {
+        provider,
+        model: model_id,
+        ..
+    } = &mode
+    {
+        if let (Some(provider), Some(address)) =
+            (ProviderId::from_api(provider), model.local_server_address())
+        {
+            let digest = crate::connect_commands::local_model_for_session(
+                &app_data_dir(&app)?,
+                &settings.models.clone().sanitized(),
+                provider,
+                &address,
+                model_id.trim(),
+            )
+            .await
+            .map_err(AgentCommandError::invalid)?;
+            model.config_digest = Some(digest);
+        }
     }
     let on_device = model.is_local;
     let model_arg = model.model_arg.clone();
@@ -5086,6 +5110,7 @@ pub async fn agent_install_runtime(
             "path": installed.path.display().to_string(),
         }),
     ));
+    warm_runtime(&dir);
     Ok(RuntimeInstall {
         path: installed.path.display().to_string(),
         version: OMP_VERSION,

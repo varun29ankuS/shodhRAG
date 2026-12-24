@@ -19,6 +19,7 @@ pub mod error;
 pub mod events;
 pub mod grounding;
 pub mod lmstudio;
+pub mod local_server;
 pub mod mcp;
 pub mod model;
 pub mod model_catalog;

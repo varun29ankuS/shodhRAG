@@ -516,7 +516,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   const report = status.search;
   if (!report) {
     return {
-      short: 'Not measured yet',
+      short: 'Ready',
       sentence: 'Search has not run yet; its speed is measured the first time it does.',
       tone: 'idle',
     };
@@ -524,7 +524,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   const where = report.accelerator === 'cpu' ? 'CPU' : 'GPU';
   if (report.pagesPerMinute === null || report.speed === null) {
     return {
-      short: `${where} · speed not measured`,
+      short: where,
       sentence: `Search runs on ${runsOnText(report)}; its speed could not be measured.`,
       tone: report.accelerator === 'cpu' ? 'warn' : 'good',
     };
@@ -532,7 +532,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   if (showsDegraded(status, report)) {
     const recent = report.recentPagesPerMinute ?? report.pagesPerMinute;
     return {
-      short: `${where} · slower than usual`,
+      short: `${where} · slowed`,
       sentence: `The search model runs on ${runsOnText(report)} but slower than usual: ${pagesPerMinuteText(recent)} instead of ${pagesPerMinuteText(report.pagesPerMinute)}. Other programs may be busy, or the computer may be on battery or too warm.`,
       tone: 'warn',
     };

@@ -260,17 +260,17 @@ test('the strip says where search runs and how fast, in plain words', () => {
   assert.equal(gpu.short, 'GPU · fast');
   assert.equal(gpu.tone, 'good');
   assert.match(gpu.sentence, /graphics card \(Radeon 780M\), fast: ≈4,300 pages a minute/);
-  assert.equal(searchSummary(status({ search: null })).short, 'Not measured yet');
+  assert.equal(searchSummary(status({ search: null })).short, 'Ready');
   assert.equal(searchSummary(status({ searchInstalled: false })).short, 'Not set up');
   assert.equal(searchSummary(null).tone, 'idle');
   const unmeasured = searchSummary(status({ search: report({ pagesPerMinute: null, speed: null }) }));
-  assert.equal(unmeasured.short, 'CPU · speed not measured');
+  assert.equal(unmeasured.short, 'CPU');
 });
 
 test('slower than usual is shown only while the model is loaded and indexing runs', () => {
   const slowed = report({ speed: 'ok', pagesPerMinute: 400, degraded: true, recentPagesPerMinute: 150 });
   const shown = searchSummary(status({ search: slowed }));
-  assert.equal(shown.short, 'CPU · slower than usual');
+  assert.equal(shown.short, 'CPU · slowed');
   assert.equal(shown.tone, 'warn');
   assert.match(shown.sentence, /≈150 pages a minute instead of ≈400 pages a minute/);
   assert.equal(searchSummary(status({ search: { ...slowed, loaded: false } })).short, 'CPU · moderate');

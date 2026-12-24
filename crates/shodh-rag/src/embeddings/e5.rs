@@ -540,6 +540,8 @@ struct Active {
     cpu: Option<Session>,
     /// The model was dropped: a Core ML session prepared after is not used.
     dropped: bool,
+    /// The lengths of [`LONE_TEXT_LENGTHS`] `session` has run, and so compiled.
+    compiled: Vec<usize>,
 }
 
 impl Active {
@@ -560,6 +562,21 @@ fn fixed_shape(accelerator: Accelerator, on_gpu: bool) -> Option<FixedShape> {
 /// an integrated card (Iris Xe), against 0.15 s at a length it knows. Batches keep their
 /// own shape: their inference takes longer than the compile, and padding slowed them.
 const LONE_TEXT_LENGTHS: [usize; 5] = [32, 64, 128, 256, 512];
+
+/// The longest of [`LONE_TEXT_LENGTHS`] compiled ahead of a question: about 90 words.
+/// Few questions are longer, and every length takes seconds of the graphics card.
+const LONGEST_COMMON_QUESTION: usize = 128;
+
+/// The lengths to run ahead of a question on `accelerator`, of which `compiled` ran.
+fn lengths_to_compile(accelerator: Accelerator, compiled: &[usize]) -> Vec<usize> {
+    if accelerator != Accelerator::DirectMl {
+        return Vec::new();
+    }
+    LONE_TEXT_LENGTHS
+        .into_iter()
+        .filter(|len| *len <= LONGEST_COMMON_QUESTION && !compiled.contains(len))
+        .collect()
+}
 
 /// The shape `sequences` run at on `accelerator` when they are one text on DirectML.
 fn lone_text_shape(accelerator: Accelerator, sequences: &[&[u32]]) -> Option<FixedShape> {
@@ -1426,6 +1443,7 @@ impl E5Embeddings {
             device: chosen.device,
             cpu: None,
             dropped: false,
+            compiled: Vec::new(),
         }));
         let preparing = match (prepare, core_ml_path, core_ml_cache) {
             (true, Some(core_ml_model), Some(core_ml_cache)) => Prepare {
@@ -1520,6 +1538,23 @@ impl E5Embeddings {
                 self.variant.file_name(),
             );
         }
+    }
+
+    /// Runs the model once at each length a question commonly has, so the question does
+    /// not wait for a graphics card to compile it. Lengths that ran already cost nothing.
+    pub fn prepare_for_questions(&self) -> Result<()> {
+        // Every other session runs all lengths alike: once is enough (and is kept).
+        self.embed_query("ready")?;
+        let words = self.tokenizer.encode("query: ready", true)?;
+        let to_compile = {
+            let active = self.active.lock();
+            lengths_to_compile(active.accelerator, &active.compiled)
+        };
+        for len in to_compile {
+            let ids: Vec<u32> = words.iter().copied().cycle().take(len).collect();
+            self.embed_token_batch(&[ids.as_slice()], E5Mode::Query)?;
+        }
+        Ok(())
     }
 
     pub fn embed_with_mode(&self, text: &str, mode: E5Mode) -> Result<Vec<f32>> {
@@ -1645,6 +1680,8 @@ impl E5Embeddings {
             let mut active = self.active.lock();
             let shape = active.shape();
             let lone = lone_text_shape(active.accelerator, all_token_ids);
+            // Its time is the compiler's, not the card's: it is not reported as speed.
+            let compiles = lone.filter(|s| active.on_gpu && !active.compiled.contains(&s.tokens));
             let Active {
                 session,
                 on_gpu,
@@ -1672,7 +1709,10 @@ impl E5Embeddings {
                         self.moved_to_cpu(device, error);
                         Ok((value, None))
                     }
-                    Ok((value, None)) => Ok((value, Some(()))),
+                    Ok((value, None)) => {
+                        active.compiled.extend(compiles.map(|s| s.tokens));
+                        Ok((value, compiles.is_none().then_some(())))
+                    }
                     Err(e) => Err(e),
                 }
             }
@@ -1851,6 +1891,17 @@ mod tests {
         assert_eq!(lone_text_shape(Accelerator::DirectMl, &[]), None);
         assert_eq!(lone_text_shape(Accelerator::Cpu, &[&ids]), None);
         assert_eq!(lone_text_shape(Accelerator::CoreMl, &[&ids]), None);
+    }
+
+    #[test]
+    fn common_question_lengths_are_compiled_once_ahead_of_a_question() {
+        let left = |compiled: &[usize]| lengths_to_compile(Accelerator::DirectMl, compiled);
+        assert_eq!(left(&[]), [32, 64, 128]);
+        assert_eq!(left(&[32, 512]), [64, 128]);
+        assert!(left(&[128, 32, 64]).is_empty());
+        for other in [Accelerator::Cpu, Accelerator::CoreMl] {
+            assert!(lengths_to_compile(other, &[]).is_empty());
+        }
     }
 
     /// Core ML's compiled model is kept per file and shape; folders of other

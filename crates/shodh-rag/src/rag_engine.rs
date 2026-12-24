@@ -2337,19 +2337,18 @@ impl RAGEngine {
         self.embedder.clone()
     }
 
-    /// Loads the E5 model ahead of a question and runs a short query, so the question's
-    /// own does not wait for the load or for a graphics card to compile the model.
-    /// Returns whether it was loaded now: `false` when it was loaded already or is not
-    /// installed. Blocking (seconds): call from a blocking thread, without the engine lock.
+    /// Loads the E5 model ahead of a question and runs it at the lengths questions have, so
+    /// the question's own does not wait for the load or for a graphics card to compile the
+    /// model (indexing loads it, but runs other lengths). Returns whether the model is ready:
+    /// `false` when it is not installed or did not run. Blocking (seconds): call from a
+    /// blocking thread, without the engine lock.
     pub fn warm_up(embedder: &SharedEmbedder) -> bool {
-        if embedder.is_loaded() {
-            return false;
-        }
         let Some(model) = embedder.get() else {
             return false;
         };
-        if let Err(e) = model.embed_query("ready") {
+        if let Err(e) = model.prepare_for_questions() {
             tracing::warn!(error = %format!("{e:#}"), "The search model did not run ahead of a question");
+            return false;
         }
         true
     }

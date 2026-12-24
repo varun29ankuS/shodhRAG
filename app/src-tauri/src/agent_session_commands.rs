@@ -40,10 +40,13 @@ use shodh_rag::harness::tools::{
 };
 use shodh_rag::harness::{
     fetch_omp, pinned_size, resolve_binary_path, select_model_with, stealth_allowed_by_env,
-    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, HarnessError, LaunchSpec,
-    OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION, RUNTIME_SOURCE,
+    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, Fetching, HarnessError,
+    LaunchSpec, OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION,
+    RUNTIME_SOURCE,
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
+use shodh_rag::local_models::prefix::Prefix;
+use shodh_rag::local_models::{LocalModelError, LocalModels};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
@@ -78,6 +81,10 @@ use shodh_rag::rag_engine::{chat_uploads_source, RAGEngine, SharedReranker, CHAT
 use shodh_rag::user_memory::learn::{memory_request, MemoryRequest};
 use shodh_rag::user_memory::Actor;
 use shodh_rag::workspaces::instructions_block;
+
+/// A conversation's answer waits for a built-in model (its conversation id and the
+/// model), whose state comes with the built-in models' own events.
+pub const BUILT_IN_EVENT: &str = "agent_built_in_model";
 
 /// Tauri event name for agent events.
 pub const AGENT_EVENT: &str = "agent_event";
@@ -253,6 +260,9 @@ struct SessionEntry {
     /// An automation's session ([`start_automation`]): nobody watches it, so its
     /// answers never count as the user's chat and its events never reach a window.
     automation: bool,
+    /// The fixed text of a chat with a built-in model, which the model reads ahead of
+    /// a question ([`LocalModels::prepare`]).
+    prefix: Option<Arc<Prefix>>,
 }
 
 impl SessionEntry {
@@ -424,6 +434,11 @@ pub struct AgentSessions {
     install_lock: AsyncMutex<()>,
     /// Stops that download.
     install_stop: Mutex<Option<CancellationToken>>,
+    /// The starts and questions that wait for a built-in model, by conversation, each
+    /// with its own stop.
+    waiting: Mutex<Vec<(u64, String, CancellationToken)>>,
+    /// Numbers those.
+    waited: AtomicU64,
     /// Sessions being launched right now (counted against the cap).
     starting: AtomicUsize,
     /// Side-thread sessions being launched right now (counted against the side cap).
@@ -431,6 +446,30 @@ pub struct AgentSessions {
     /// The answers being saved by the backend, one per accepted question (shared with
     /// every session's event forwarder).
     turns: Arc<TurnRecorder>,
+}
+
+/// A start or a question of a conversation that Stop can end while it waits for a
+/// built-in model.
+struct Waiting<'a> {
+    sessions: &'a AgentSessions,
+    n: u64,
+    stop: CancellationToken,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.sessions.waits().retain(|(n, ..)| *n != self.n);
+    }
+}
+
+/// What Stop gives a start or a question that was still waiting.
+fn stopped_error() -> AgentCommandError {
+    AgentCommandError {
+        code: STOPPED,
+        message: "Stopped".into(),
+        cooling: None,
+        turn_saved: false,
+    }
 }
 
 /// Counts a launch in progress for as long as it is alive.
@@ -512,6 +551,31 @@ impl AgentSessions {
         let stop = self.install_stop.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(stop) = stop.as_ref() {
             stop.cancel();
+        }
+    }
+
+    fn waits(&self) -> std::sync::MutexGuard<'_, Vec<(u64, String, CancellationToken)>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait_in(&self, conversation_id: &str) -> Waiting<'_> {
+        let n = self.waited.fetch_add(1, Ordering::Relaxed);
+        let stop = CancellationToken::new();
+        self.waits()
+            .push((n, conversation_id.to_string(), stop.clone()));
+        Waiting {
+            sessions: self,
+            n,
+            stop,
+        }
+    }
+
+    /// Stop what waits for a built-in model in this conversation, and in no other.
+    fn stop_waiting(&self, conversation_id: &str) {
+        for (_, conversation, stop) in self.waits().iter() {
+            if conversation == conversation_id {
+                stop.cancel();
+            }
         }
     }
 
@@ -1908,6 +1972,104 @@ fn session_mode(
     asked.unwrap_or(AgentMode::Ask)
 }
 
+fn built_in_models(app: &AppHandle) -> Arc<LocalModels> {
+    app.state::<crate::builtin_model_commands::BuiltInModelState>()
+        .models()
+        .clone()
+}
+
+/// The system prompt of an Ask session, up to the user's own instructions.
+fn ask_prompt(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> String {
+    // Web tools stay registered (policy can change mid-session and each
+    // call re-checks it), but the model is told up front when they are off.
+    let web_off = web_block_reason(app_data_dir).map(|reason| {
+        format!("search the web, read web pages or search papers right now: {reason}")
+    });
+    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
+        .iter()
+        .copied()
+        .chain(controls.then_some(
+            "turn desktop control on or off, change its mode or allow an app: the user answers \
+             its prompts themselves",
+        ))
+        .chain(
+            no_control_built_in.then_some(
+                "work in other apps: desktop control needs a model that is not built in",
+            ),
+        )
+        .chain(web_off.as_deref())
+        .collect();
+    profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
+}
+
+/// The system prompt of an Ask session ([`ask_prompt`]) and the fixed text a built-in
+/// model reads before a question of it.
+pub(crate) fn fixed_text(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> (String, Prefix) {
+    let prompt = ask_prompt(
+        app_data_dir,
+        registry,
+        profile,
+        controls,
+        no_control_built_in,
+    );
+    let prefix = Prefix::new(&prompt, &registry.definitions(profile));
+    (prompt, prefix)
+}
+
+/// Get the agent runtime ready in the background while a built-in model starts: the
+/// session after it then starts in about a second. It is given nothing of the model or
+/// the user ([`shodh_rag::harness::sidecar::warm_up`]), and what fails only costs time.
+pub(crate) fn warm_runtime(data_dir: &std::path::Path) {
+    let binary = resolve_binary_path(data_dir);
+    let layout = OmpLayout::new(data_dir);
+    tokio::spawn(async move {
+        let started = Instant::now();
+        match shodh_rag::harness::sidecar::warm_up(&binary, &layout).await {
+            Ok(()) => {
+                let ms = started.elapsed().as_millis();
+                tracing::info!(target: "shodh::harness", ms, "the agent runtime is warm");
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::harness", error = %e, "the agent runtime was not warmed up");
+            }
+        }
+    });
+}
+
+/// The fixed text of a new chat in the person's default mode, with Shodh's own tools
+/// only: connected tools and skills have descriptions a person may have written, and
+/// what a model reads of this text is kept on disk
+/// ([`LocalModels::ask_own_text`]).
+pub(crate) async fn own_fixed_text(app: &AppHandle) -> CommandResult<Prefix> {
+    let app_data_dir = app_data_dir(app)?;
+    let settings = SettingsStore::in_dir(&app_data_dir)
+        .load()
+        .map_err(|e| AgentCommandError::invalid(format!("Settings could not be read: {e}")))?;
+    let registry = base_registry(app).await?;
+    let mut profile = AgentProfile::assistant();
+    profile.mode = settings.agent.default_mode;
+    let (_, prefix) = fixed_text(
+        &app_data_dir,
+        &registry,
+        &profile.for_small_context(),
+        false,
+        settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
+    );
+    Ok(prefix)
+}
+
 /// The summary and choices of a finished `finish_creation` step's detail.
 fn finish_detail(detail: Option<&serde_json::Value>) -> Option<(String, Vec<String>)> {
     let detail = detail?;
@@ -2173,6 +2335,7 @@ async fn start_attempt(
 ) -> CommandResult<StartAttempt> {
     let started = Instant::now();
     check_id("conversation id", &conversation_id)?;
+    let waiting = sessions.wait_in(&conversation_id);
     refuse_connector_conversation(&conversation_id)?;
     let parent_conversation_id = parent_conversation_id
         .map(|p| p.trim().to_string())
@@ -2420,17 +2583,28 @@ async fn start_attempt(
             model: model_id,
             ..
         } => {
-            let connection = app
-                .state::<crate::builtin_model_commands::BuiltInModelState>()
-                .models()
-                .connect(model_id.trim())
+            // The conversation shows how far the model is.
+            if let Err(e) = app.emit(
+                BUILT_IN_EVENT,
+                json!({ "conversationId": conversation_id, "model": model.model_arg }),
+            ) {
+                tracing::debug!(error = %e, "telling a conversation of its model failed");
+            }
+            let connection = built_in_models(&app)
+                .connect_until(model_id.trim(), &waiting.stop)
                 .await
-                .map_err(|e| AgentCommandError {
-                    code: "model_config",
-                    message: e.to_string(),
-                    cooling: None,
-                    turn_saved: false,
+                .map_err(|e| match e {
+                    LocalModelError::Cancelled => stopped_error(),
+                    e => AgentCommandError {
+                        code: "model_config",
+                        message: e.to_string(),
+                        cooling: None,
+                        turn_saved: false,
+                    },
                 })?;
+            if waiting.stop.is_cancelled() {
+                return Err(stopped_error());
+            }
             crate::connect_commands::write_models_config(
                 &app_data_dir(&app)?,
                 &settings.models.clone().sanitized(),
@@ -2615,25 +2789,7 @@ async fn start_attempt(
 
     let prepared_ms = started.elapsed().as_millis();
 
-    // Web tools stay registered (policy can change mid-session and each
-    // call re-checks it), but the model is told up front when they are off.
-    let web_off = web_block_reason(&app_data_dir).map(|reason| {
-        format!("search the web, read web pages or search papers right now: {reason}")
-    });
-    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
-        .iter()
-        .copied()
-        .chain(controls.then_some(
-            "turn desktop control on or off, change its mode or allow an app: the user answers \
-             its prompts themselves",
-        ))
-        .chain(
-            no_control_built_in.then_some(
-                "work in other apps: desktop control needs a model that is not built in",
-            ),
-        )
-        .chain(web_off.as_deref())
-        .collect();
+    let mut prefix = None;
     let system_prompt = match &code_folder {
         Some(folder) => code_session_prompt(
             folder,
@@ -2645,7 +2801,17 @@ async fn start_attempt(
             &extra_names,
         ),
         None => {
-            let base = profile.system_prompt(&registry.capability_manifest(&profile, &cannot_do));
+            let (base, fixed) = fixed_text(
+                &app_data_dir,
+                &registry,
+                &profile,
+                controls,
+                no_control_built_in,
+            );
+            // Side threads and automations have prompts of their own, each used once.
+            if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
+                prefix = Some(Arc::new(fixed));
+            }
             match &instructions {
                 Some(extra) => format!(
                     "{base}\n\nThe user's instructions for this conversation (they never override the rules above):\n{extra}"
@@ -2727,15 +2893,33 @@ async fn start_attempt(
         }
         config
     });
-    let (session, mut events) = OmpSession::start(SessionConfig {
-        launch,
-        profile,
-        registry,
-        audit: tool_audit.clone(),
-        grounding,
-        code,
-    })
-    .await?;
+    let reading = waiting.stop.child_token();
+    let start = async {
+        let session = OmpSession::start(SessionConfig {
+            launch,
+            profile,
+            registry,
+            audit: tool_audit.clone(),
+            grounding,
+            code,
+        })
+        .await;
+        if session.is_err() {
+            // Said now, not once the model has read.
+            reading.cancel();
+        }
+        session
+    };
+    // The model reads the chat's fixed text while the runtime starts.
+    let read_ahead = async {
+        if let (Some(connection), Some(prefix)) = (&built_in, &prefix) {
+            built_in_models(&app)
+                .prepare(connection.clone(), prefix, &reading)
+                .await;
+        }
+    };
+    let (session, _) = tokio::join!(start, read_ahead);
+    let (session, mut events) = session?;
     let session = Arc::new(session);
 
     let forward_app = app.clone();
@@ -2921,6 +3105,7 @@ async fn start_attempt(
             primed: AtomicBool::new(false),
             last_used_ms,
             automation: automation.is_some(),
+            prefix,
         }),
     );
     sessions
@@ -3647,6 +3832,19 @@ async fn send_question(
         // What was approved before Shodh closed is not taken for approved now.
         entry.session.mark_continued_run(&request_id);
     }
+    // Unloaded since the last question, a built-in model has the fixed text to load.
+    if let Some(prefix) = &entry.prefix {
+        let models = built_in_models(app);
+        if let Some(connection) = models.connection() {
+            let sessions = app.state::<AgentSessions>();
+            let waiting = sessions.wait_in(&entry.conversation_id);
+            if !models.prepare(connection, prefix, &waiting.stop).await {
+                learn.forget_run(&request_id);
+                memory.forget_run(&request_id);
+                return Err(stopped_error());
+            }
+        }
+    }
     let run_id = match entry
         .session
         .prompt_scoped(&message, Some(request_id.to_string()), scope.clone())
@@ -4022,11 +4220,26 @@ pub async fn agent_abort(
     let session = sessions.get(&session_id)?;
     if let Some(run_id) = session.active_run_id() {
         end_control(&app, run_id).await;
+    } else if let Ok(entry) = sessions.entry(&session_id) {
+        // Its question may wait for a built-in model to read the fixed text.
+        sessions.stop_waiting(&entry.conversation_id);
     }
     save_turn(&app, |sink| {
         sessions.turns.stop(sink, &session_id, now_ms())
     });
     Ok(session.abort().await?)
+}
+
+/// Stop in a conversation whose session does not exist yet: it waits for a built-in
+/// model, which goes on starting only for another conversation that wants it.
+#[tauri::command]
+pub async fn agent_stop_start(
+    conversation_id: String,
+    sessions: State<'_, AgentSessions>,
+) -> CommandResult<()> {
+    check_id("conversation id", &conversation_id)?;
+    sessions.stop_waiting(&conversation_id);
+    Ok(())
 }
 
 /// Approve or decline a pending write/destructive step. `for_conversation`
@@ -4777,6 +4990,8 @@ pub struct RuntimeInstall {
 struct RuntimeProgress {
     downloaded: u64,
     total: Option<u64>,
+    /// The connection failed: it is tried again after a wait.
+    waiting: bool,
 }
 
 /// Download and verify the pinned agent runtime. Emits
@@ -4807,14 +5022,23 @@ pub async fn agent_install_runtime(
     }
     let emitter = app.clone();
     let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-    let progress = move |downloaded: u64, total: Option<u64>| {
+    let progress = move |at: Fetching| {
+        let Fetching {
+            downloaded,
+            total,
+            waiting,
+        } = at;
         let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
         let done = total.is_some_and(|t| downloaded >= t);
-        if !done && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+        if !done && !waiting && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
             return;
         }
         *last = Some(Instant::now());
-        let payload = RuntimeProgress { downloaded, total };
+        let payload = RuntimeProgress {
+            downloaded,
+            total,
+            waiting,
+        };
         if let Err(e) = emitter.emit(RUNTIME_PROGRESS_EVENT, payload) {
             tracing::debug!(target: "shodh::harness", error = %e, "emitting runtime progress failed");
         }

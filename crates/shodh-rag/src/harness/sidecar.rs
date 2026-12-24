@@ -21,6 +21,7 @@ use super::code_mode::{
 };
 use super::error::HarnessError;
 use super::model::{EnvValue, OmpModel};
+use crate::download_retry::{self, Retries, Temporary};
 
 /// Pinned omp release.
 pub const OMP_VERSION: &str = "18.4.10";
@@ -272,19 +273,6 @@ fn is_runtime_part(name: &str) -> bool {
     name.starts_with(".omp-") && name.ends_with(".part") && !name.ends_with(".sha256.part")
 }
 
-/// Open the runtime download from byte `offset` (a Range request when resuming).
-async fn open_download(
-    client: &reqwest::Client,
-    url: &str,
-    offset: u64,
-) -> Result<reqwest::Response, HarnessError> {
-    let mut request = client.get(url);
-    if offset > 0 {
-        request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
-    }
-    request.send().await.map_err(|e| send_failure(url, e))
-}
-
 /// Feed the first `len` bytes of `path` (a kept part) to `hasher`.
 async fn hash_prefix(path: &Path, len: u64, hasher: &mut Sha256) -> Result<(), HarnessError> {
     use tokio::io::AsyncReadExt;
@@ -473,8 +461,7 @@ impl OmpLayout {
         Ok(())
     }
 
-    /// Create the directories and (re)write the overlay config.
-    pub fn prepare(&self) -> Result<(), HarnessError> {
+    fn create_folders(&self) -> Result<(), HarnessError> {
         for dir in [
             &self.home,
             &self.agent_dir,
@@ -484,6 +471,12 @@ impl OmpLayout {
         ] {
             std::fs::create_dir_all(dir)?;
         }
+        Ok(())
+    }
+
+    /// Create the directories and (re)write the overlay config.
+    pub fn prepare(&self) -> Result<(), HarnessError> {
+        self.create_folders()?;
         let overlay = serde_json::to_string_pretty(&overlay_config())?;
         let tmp = self.overlay.with_extension("yml.tmp");
         std::fs::write(&tmp, overlay)?;
@@ -746,6 +739,11 @@ pub fn provider_overlay_config(provider: &str) -> Value {
             "reserveTokens": crate::local_models::MAX_OUTPUT_TOKENS,
             "keepRecentTokens": 6000,
         });
+        // An argument omp adds to every tool, and the model's file name: words to read
+        // (and, for every call, to write) that change nothing. A step then shows its
+        // tool's own label.
+        config["tools"] = json!({ "intentTracing": false });
+        config["includeModelInPrompt"] = json!(false);
     }
     config
 }
@@ -1019,6 +1017,47 @@ pub async fn omp_settings(
     {
         return Ok(settings);
     }
+    let failed = |reason: String| {
+        HarnessError::CodeGuard(format!("omp's settings could not be read: {reason}"))
+    };
+    let output = list_settings(binary, layout).await?.map_err(failed)?;
+    if !output.status.success() {
+        return Err(failed(format!(
+            "{} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let settings: serde_json::Map<String, Value> =
+        serde_json::from_slice(&output.stdout).map_err(|e| failed(e.to_string()))?;
+    if settings.is_empty() {
+        return Err(failed("it listed none".to_string()));
+    }
+    write_if_changed(&cache, &serde_json::to_string(&settings)?)?;
+    Ok(settings)
+}
+
+/// Run omp once without a model, a key or anything of the user's, so that the system has
+/// checked and read the program when the first session starts: that start then takes a
+/// second instead of several.
+pub async fn warm_up(binary: &Path, layout: &OmpLayout) -> Result<(), HarnessError> {
+    verify_binary(binary).await?;
+    layout.create_folders()?;
+    let output = list_settings(binary, layout)
+        .await?
+        .map_err(HarnessError::Spawn)?;
+    if !output.status.success() {
+        return Err(HarnessError::Spawn(output.status.to_string()));
+    }
+    Ok(())
+}
+
+/// `omp config list --json` in an empty folder of the isolated home; the inner error says
+/// why it gave no answer.
+async fn list_settings(
+    binary: &Path,
+    layout: &OmpLayout,
+) -> Result<Result<std::process::Output, String>, HarnessError> {
     let cwd = layout.root.join("code").join("empty");
     std::fs::create_dir_all(&cwd)?;
     // No model and no credentials: listing settings needs neither.
@@ -1048,27 +1087,12 @@ pub async fn omp_settings(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let failed = |reason: String| {
-        HarnessError::CodeGuard(format!("omp's settings could not be read: {reason}"))
-    };
-    let output = tokio::time::timeout(Duration::from_secs(60), command.output())
-        .await
-        .map_err(|_| failed("it did not answer in time".to_string()))?
-        .map_err(|e| failed(e.to_string()))?;
-    if !output.status.success() {
-        return Err(failed(format!(
-            "{} ({})",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let settings: serde_json::Map<String, Value> =
-        serde_json::from_slice(&output.stdout).map_err(|e| failed(e.to_string()))?;
-    if settings.is_empty() {
-        return Err(failed("it listed none".to_string()));
-    }
-    write_if_changed(&cache, &serde_json::to_string(&settings)?)?;
-    Ok(settings)
+    Ok(
+        match tokio::time::timeout(Duration::from_secs(60), command.output()).await {
+            Ok(output) => output.map_err(|e| e.to_string()),
+            Err(_) => Err("it did not answer in time".to_string()),
+        },
+    )
 }
 
 /// Verify the binary, prepare the isolated layout and start omp.
@@ -1146,13 +1170,173 @@ pub struct InstalledRuntime {
     pub sha256: String,
 }
 
-/// Download progress: bytes received and, when the server reports it, the
-/// total size.
-pub type FetchProgress = dyn Fn(u64, Option<u64>) + Send + Sync;
+/// How far the runtime download is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fetching {
+    pub downloaded: u64,
+    /// The whole size, when it is known.
+    pub total: Option<u64>,
+    /// The connection failed: it is tried again after a wait.
+    pub waiting: bool,
+}
+
+/// Download progress, as bytes arrive and whenever it waits to go on.
+pub type FetchProgress = dyn Fn(Fetching) + Send + Sync;
+
+/// Why one try at the download ended.
+struct Interrupted {
+    error: HarnessError,
+    /// Trying again may work.
+    temporary: Option<Temporary>,
+}
+
+impl From<HarnessError> for Interrupted {
+    fn from(error: HarnessError) -> Self {
+        Self {
+            error,
+            temporary: None,
+        }
+    }
+}
+
+impl From<std::io::Error> for Interrupted {
+    fn from(error: std::io::Error) -> Self {
+        HarnessError::from(error).into()
+    }
+}
+
+/// The answer to a request, or why there is none. An error status is one, but for
+/// `allowed`.
+async fn answer(
+    request: reqwest::RequestBuilder,
+    url: &str,
+    allowed: Option<reqwest::StatusCode>,
+) -> Result<reqwest::Response, Interrupted> {
+    let response = request.send().await.map_err(|e| Interrupted {
+        temporary: download_retry::of_request(&e),
+        error: send_failure(url, e),
+    })?;
+    match response.error_for_status_ref() {
+        Err(e) if Some(response.status()) != allowed => Err(Interrupted {
+            temporary: download_retry::of_status(response.status(), response.headers()),
+            error: HarnessError::Download(format!("{url}: {e}")),
+        }),
+        _ => Ok(response),
+    }
+}
+
+/// Do `attempt`, and again after a wait while its failure may pass
+/// ([`download_retry`]). `part` is what arrived so far.
+async fn until_done<T, F>(
+    part: &Path,
+    progress: &FetchProgress,
+    attempt: impl Fn() -> F,
+) -> Result<T, HarnessError>
+where
+    F: std::future::Future<Output = Result<T, Interrupted>>,
+{
+    let mut retries = Retries::new(length(part).await);
+    loop {
+        let Interrupted { error, temporary } = match attempt().await {
+            Ok(done) => return Ok(done),
+            Err(interrupted) => interrupted,
+        };
+        let downloaded = length(part).await;
+        let Some(wait) = temporary.and_then(|t| retries.wait(t, downloaded)) else {
+            return Err(error);
+        };
+        tracing::warn!(target: "shodh::harness", %error, seconds = wait.as_secs(), "the agent runtime download was interrupted; it goes on after a wait");
+        progress(Fetching {
+            downloaded,
+            total: pinned_size(),
+            waiting: true,
+        });
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// The size of the file at `path`, 0 when there is none.
+async fn length(path: &Path) -> u64 {
+    tokio::fs::metadata(path).await.map_or(0, |m| m.len())
+}
+
+/// One try at the runtime: what is missing of `part` is appended to it. The SHA-256 of
+/// the whole file once it is complete.
+async fn receive(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    progress: &FetchProgress,
+) -> Result<String, Interrupted> {
+    const BEYOND: reqwest::StatusCode = reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
+    let kept = length(part).await;
+    let mut request = client.get(url);
+    if kept > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={kept}-"));
+    }
+    let mut response = answer(request, url, (kept > 0).then_some(BEYOND)).await?;
+    if response.status() == BEYOND {
+        // The kept part no longer matches the release: start over.
+        let _ = tokio::fs::remove_file(part).await;
+        response = answer(client.get(url), url, None).await?;
+    }
+    let resumed = kept > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    let start = if resumed { kept } else { 0 };
+    let total = response.content_length().map(|n| n + start);
+    let too_large = || HarnessError::Download(format!("{url}: the file is larger than expected"));
+    if total.unwrap_or(0) > MAX_DOWNLOAD_BYTES {
+        return Err(too_large().into());
+    }
+
+    let mut hasher = Sha256::new();
+    let mut file = if resumed {
+        // The kept bytes count toward the checksum like the new ones.
+        hash_prefix(part, start, &mut hasher).await?;
+        tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .await?
+    } else {
+        tokio::fs::File::create(part).await?
+    };
+    let report = |downloaded| {
+        progress(Fetching {
+            downloaded,
+            total,
+            waiting: false,
+        })
+    };
+    let mut written = start;
+    report(written);
+    let ended = loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break Ok(()),
+            Err(e) => {
+                break Err(Interrupted {
+                    error: stream_failure(url, e),
+                    temporary: Some(Temporary::default()),
+                })
+            }
+        };
+        written += chunk.len() as u64;
+        if written > MAX_DOWNLOAD_BYTES {
+            return Err(too_large().into());
+        }
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
+        report(written);
+    };
+    file.flush().await?;
+    file.sync_all().await?;
+    ended?;
+    Ok(hex::encode(hasher.finalize()))
+}
 
 /// Download the pinned omp release for this platform into
 /// `<app_data>/bin`, verify its SHA-256 and move it into place atomically.
-/// `progress` is called as bytes arrive.
+/// `progress` is called as bytes arrive. A failure that may pass is tried again from
+/// where the download stopped.
 pub async fn fetch_omp(
     app_data_dir: &Path,
     progress: &FetchProgress,
@@ -1168,25 +1352,29 @@ pub async fn fetch_omp(
     let client = reqwest::Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(30))
+        .read_timeout(crate::embeddings::model_store::DEFAULT_IDLE_TIMEOUT)
         .timeout(Duration::from_secs(15 * 60))
         .user_agent(concat!("shodh/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| HarnessError::Download(e.to_string()))?;
 
+    // One fixed name, so a download interrupted (the app closed, the network dropped)
+    // resumes where it stopped; leftovers of earlier builds' random names are removed.
+    sweep_stale_downloads(app_data_dir).await;
+    let temp = download_part_path(app_data_dir);
+
     let expected = match pinned_hash() {
         Some(hash) => hash.to_string(),
         None => {
             let url = format!("{RELEASE_BASE_URL}/{SHA256SUMS_ASSET}");
-            let sums = client
-                .get(&url)
-                .send()
-                .await
-                .map_err(|e| send_failure(&url, e))?
-                .error_for_status()
-                .map_err(|e| HarnessError::Download(format!("{url}: {e}")))?
-                .text()
-                .await
-                .map_err(|e| HarnessError::Download(format!("{url}: {e}")))?;
+            let sums = until_done(&temp, progress, || async {
+                let response = answer(client.get(&url), &url, None).await?;
+                response.text().await.map_err(|e| Interrupted {
+                    error: stream_failure(&url, e),
+                    temporary: Some(Temporary::default()),
+                })
+            })
+            .await?;
             hash_from_sums(&sums, asset).ok_or_else(|| {
                 HarnessError::UnsupportedPlatform(format!(
                     "the omp {OMP_VERSION} release has no {asset}"
@@ -1195,63 +1383,10 @@ pub async fn fetch_omp(
         }
     };
 
-    // One fixed name, so a download interrupted (the app closed, the network dropped)
-    // resumes where it stopped; leftovers of earlier builds' random names are removed.
-    sweep_stale_downloads(app_data_dir).await;
-    let temp = download_part_path(app_data_dir);
-    let kept = tokio::fs::metadata(&temp)
-        .await
-        .map(|m| m.len())
-        .unwrap_or(0);
     let url = format!("{RELEASE_BASE_URL}/{asset}");
-    let mut response = open_download(&client, &url, kept).await?;
-    if kept > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
-        // The kept part no longer matches the release: start over.
-        let _ = tokio::fs::remove_file(&temp).await;
-        response = open_download(&client, &url, 0).await?;
-    }
-    let mut response = response
-        .error_for_status()
-        .map_err(|e| HarnessError::Download(format!("{url}: {e}")))?;
-    let resumed = kept > 0 && response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let start = if resumed { kept } else { 0 };
-    let total = response.content_length().map(|n| n + start);
-    if total.unwrap_or(0) > MAX_DOWNLOAD_BYTES {
-        return Err(HarnessError::Download(format!(
-            "{url}: the file is larger than expected"
-        )));
-    }
-
     let result = async {
-        let mut hasher = Sha256::new();
-        let mut file = if resumed {
-            // The kept bytes count toward the checksum like the new ones.
-            hash_prefix(&temp, start, &mut hasher).await?;
-            tokio::fs::OpenOptions::new().append(true).open(&temp).await?
-        } else {
-            tokio::fs::File::create(&temp).await?
-        };
-        let mut written: u64 = start;
-        progress(written, total);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| stream_failure(&url, e))?
-        {
-            written += chunk.len() as u64;
-            if written > MAX_DOWNLOAD_BYTES {
-                return Err(HarnessError::Download(format!(
-                    "{url}: the file is larger than expected"
-                )));
-            }
-            hasher.update(&chunk);
-            file.write_all(&chunk).await?;
-            progress(written, total);
-        }
-        file.flush().await?;
-        file.sync_all().await?;
-        drop(file);
-        let actual = hex::encode(hasher.finalize());
+        let actual =
+            until_done(&temp, progress, || receive(&client, &url, &temp, progress)).await?;
         if !actual.eq_ignore_ascii_case(&expected) {
             tracing::warn!(target: "shodh::harness", %url, %expected, %actual, "the downloaded agent runtime failed its integrity check");
             return Err(HarnessError::HashMismatch {
@@ -1336,6 +1471,99 @@ mod tests {
             hex::encode(resumed.finalize()),
             hex::encode(whole.finalize())
         );
+    }
+
+    /// Serves `answers` over HTTP on this computer, one connection each, and returns the
+    /// address and the `Range` each request asked for.
+    async fn serve(answers: Vec<Vec<u8>>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/runtime", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move {
+            let mut ranges = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let range = request.lines().find_map(|l| l.strip_prefix("range: "));
+                ranges.push(range.unwrap_or_default().to_string());
+                stream.write_all(&answer).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+            ranges
+        });
+        (url, served)
+    }
+
+    /// Time is paused, so the client has no time limits of its own here.
+    fn plain_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_runtime_download_goes_on_by_itself() {
+        const BODY: &[u8] = b"the runtime, cut in the middle";
+        let http = |head: &str, body: &[u8]| {
+            let mut answer = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n").into_bytes();
+            answer.extend_from_slice(body);
+            answer
+        };
+        let size = BODY.len();
+        let (url, served) = serve(vec![
+            http(
+                "503 Service Unavailable\r\nRetry-After: 40\r\nContent-Length: 0",
+                b"",
+            ),
+            http(&format!("200 OK\r\nContent-Length: {size}"), &BODY[..10]),
+            http(
+                &format!("206 Partial Content\r\nContent-Length: {}", size - 10),
+                &BODY[10..],
+            ),
+        ])
+        .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let part = tmp.path().join("part");
+        let client = plain_client();
+        let waits = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = waits.clone();
+        let progress = move |p: Fetching| {
+            if p.waiting {
+                seen.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(p.downloaded);
+            }
+        };
+        let started = tokio::time::Instant::now();
+        let sha = until_done(&part, &progress, || {
+            receive(&client, &url, &part, &progress)
+        })
+        .await
+        .unwrap();
+        assert_eq!(sha, hex::encode(Sha256::digest(BODY)));
+        assert_eq!(std::fs::read(&part).unwrap(), BODY);
+        assert_eq!(served.await.unwrap(), ["", "", "bytes=10-"]);
+        assert_eq!(*waits.lock().unwrap_or_else(|e| e.into_inner()), [0, 10]);
+        assert!(started.elapsed() >= Duration::from_secs(45), "40 s, then 5");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_runtime_is_not_asked_for_again() {
+        let missing = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (url, served) = serve(vec![missing.to_vec()]).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let part = tmp.path().join("part");
+        let client = plain_client();
+        let progress = |p: Fetching| assert!(!p.waiting);
+        let error = until_done(&part, &progress, || {
+            receive(&client, &url, &part, &progress)
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, HarnessError::Download(_)), "{error}");
+        assert_eq!(served.await.unwrap(), [""]);
     }
 
     fn model() -> OmpModel {
@@ -1848,7 +2076,9 @@ mod tests {
         assert!(own.iter().any(|p| p == "shodh-custom"));
         // Only a built-in model's window needs its own compaction limits.
         assert!(provider_overlay_config("shodh-sarvam")["compaction"].is_null());
+        assert!(provider_overlay_config("shodh-sarvam")["tools"].is_null());
         let built_in = provider_overlay_config(crate::local_models::OMP_PROVIDER);
+        assert_eq!(built_in["tools"]["intentTracing"], json!(false));
         let limit = |name: &str| built_in["compaction"][name].as_u64().unwrap();
         assert!(
             limit("reserveTokens") + limit("keepRecentTokens")

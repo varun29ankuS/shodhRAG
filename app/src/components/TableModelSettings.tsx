@@ -96,7 +96,7 @@ export default function TableModelSettings() {
         <p className="m-0 mt-0.5 text-small text-shodh-text-muted">{description}</p>
         {status?.installing && (
           <p className="m-0 mt-1 text-caption text-shodh-text-secondary tabular-nums" role="status" aria-live="polite">
-            {percent !== null ? `Downloading… ${percent}%` : 'Installing…'}
+            {percent !== null ? `${progress?.phase === 'waiting' ? 'Reconnecting' : 'Downloading'}… ${percent}%` : 'Installing…'}
           </p>
         )}
         {error && (

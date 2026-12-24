@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 
 use super::*;
-use crate::embeddings::model_store::OpenedStream;
+use crate::embeddings::model_store::{OpenedStream, SourceError};
 
 const BODY: &[u8] = b"a model file, long enough to be cut in the middle of its download";
 
@@ -74,7 +74,7 @@ impl Source {
 
 #[async_trait]
 impl ByteSource for Source {
-    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, String> {
+    async fn open(&self, url: &str, offset: u64) -> Result<OpenedStream, SourceError> {
         use futures::StreamExt;
         lock(&self.asked).push((url.to_string(), offset));
         let body = self.files.get(url).ok_or("404")?;
@@ -137,7 +137,7 @@ async fn a_model_with_a_wrong_checksum_is_refused() {
     assert_eq!(models.on_disk(&model.source), OnDisk::No);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_interrupted_download_continues_where_it_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let models = models_with_engine(dir.path());
@@ -215,6 +215,35 @@ async fn a_stopped_download_ends_at_once_and_keeps_its_part() {
         .unwrap();
     assert_eq!(models.on_disk(&model.source), OnDisk::Yes);
     assert_eq!(whole.asked(), [(model.artifact().url, 30)], "it continued");
+}
+
+/// Stop ends the wait before the next try as well, which the card shows.
+#[tokio::test(start_paused = true)]
+async fn stopping_works_while_a_download_waits_to_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = models_with_engine(dir.path());
+    let model = small_model();
+    let source = Source {
+        cut_at: Some(30),
+        ..Source::of(&model.artifact(), BODY)
+    };
+    let steps = Mutex::new(Vec::new());
+    let stop_at_the_wait = |p: DownloadProgress| {
+        lock(&steps).push((p.step, p.bytes));
+        if p.step == DownloadStep::Waiting {
+            models.cancel_download();
+        }
+    };
+    let started = tokio::time::Instant::now();
+    let result = models
+        .download_with(Some(&model), &source, &stop_at_the_wait, &plenty)
+        .await;
+    assert_eq!(result, Err(LocalModelError::Cancelled));
+    assert_eq!(started.elapsed().as_secs(), 0, "the wait is not sat out");
+    assert_eq!(lock(&steps).last(), Some(&(DownloadStep::Waiting, 30)));
+    assert_eq!(source.asked().len(), 1);
+    assert_eq!(models.downloading(), None);
+    assert_eq!(models.on_disk(&model.source), OnDisk::Part { bytes: 30 });
 }
 
 #[tokio::test]

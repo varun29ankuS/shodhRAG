@@ -31,7 +31,7 @@ use shodh_rag::compute::provider::Accelerator;
 use shodh_rag::compute::status::EmbedderReport;
 use shodh_rag::embeddings::e5::{installed_variants, int8_exact, E5Variant, E5_DIR};
 use shodh_rag::embeddings::model_store::{
-    e5_model_artifact, HttpByteSource, InstallProgress, ModelStore,
+    e5_model_artifact, HttpByteSource, InstallPhase, InstallProgress, ModelStore,
 };
 use shodh_rag::embeddings::model_switch::{self, BuildOutcome, SwitchProgress};
 use shodh_rag::embeddings::{index_model, EmbeddingModel};
@@ -103,6 +103,8 @@ pub struct SwitchStatus {
     /// The download, while it runs.
     pub downloaded_bytes: u64,
     pub download_bytes: u64,
+    /// The connection failed: the download is tried again after a wait.
+    pub download_waiting: bool,
     /// The size of the target model's download when it is not installed.
     pub model_bytes: u64,
     /// The plain reason of a failure.
@@ -125,6 +127,7 @@ struct Inner {
     /// When building started, and how far it was then (for the speed).
     building_since: Option<(Instant, u64)>,
     downloaded: (u64, u64),
+    download_waiting: bool,
     error: Option<String>,
 }
 
@@ -329,6 +332,7 @@ pub async fn status(
         eta_seconds,
         downloaded_bytes: inner.downloaded.0,
         download_bytes: inner.downloaded.1,
+        download_waiting: inner.download_waiting,
         model_bytes: match target {
             Some(t) if !installed.contains(&t) => e5_model_artifact(t).size,
             _ => 0,
@@ -384,10 +388,10 @@ async fn install_variant(
     );
     let progress_app = app.clone();
     let on_download = move |p: &InstallProgress| {
-        progress_app
-            .state::<SearchModelSwitchState>()
-            .lock()
-            .downloaded = (p.overall_bytes, p.overall_total);
+        let state = progress_app.state::<SearchModelSwitchState>();
+        let mut inner = state.lock();
+        inner.downloaded = (p.overall_bytes, p.overall_total);
+        inner.download_waiting = p.phase == InstallPhase::Waiting;
     };
     tokio::select! {
         installed = store.install(&source, &on_download) => installed

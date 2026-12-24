@@ -79,6 +79,67 @@ struct UsageTotals {
     cost: f64,
 }
 
+/// How a tool call opens in a model's text when nothing reads it as a call (the format of
+/// the offered models).
+const WRITTEN_CALL: &str = "<tool_call>";
+
+/// The answer of a model whose tools were taken away. It may still write a call, which is
+/// then text: the call, the sentence that leads into it and anything after it are not
+/// shown. What it said before that is the answer; without any, the run ends with `reason`.
+#[derive(Debug, Clone)]
+struct WithoutTools {
+    reason: String,
+    /// The last sentence so far: a call may follow it.
+    pending: String,
+    wrote_call: bool,
+    answered: bool,
+}
+
+impl WithoutTools {
+    /// What to show of `text`.
+    fn push(&mut self, text: &str) -> String {
+        if self.wrote_call {
+            return String::new();
+        }
+        let mut shown = std::mem::take(&mut self.pending);
+        shown.push_str(text);
+        if let Some(at) = shown.find(WRITTEN_CALL) {
+            self.wrote_call = true;
+            shown.truncate(at);
+            shown.truncate(last_sentence(&shown));
+        } else {
+            self.pending = shown.split_off(last_sentence(&shown));
+        }
+        self.answered |= !shown.trim().is_empty();
+        shown
+    }
+
+    /// The text ended without a call: the rest of it is shown.
+    fn finish(&mut self) -> String {
+        let text = std::mem::take(&mut self.pending);
+        self.answered |= !text.trim().is_empty();
+        text
+    }
+
+    /// It wrote a call and nothing else.
+    fn no_answer(&self) -> bool {
+        self.wrote_call && !self.answered
+    }
+}
+
+/// Where the last sentence or line of `text` starts. The dot of "1." ends no sentence.
+fn last_sentence(text: &str) -> usize {
+    let (mut start, mut before, mut last) = (0, ' ', ' ');
+    for (at, c) in text.trim_end().char_indices() {
+        let ended = matches!(last, '!' | '?') || (last == '.' && !before.is_ascii_digit());
+        if c == '\n' || (c.is_whitespace() && ended) {
+            start = at + c.len_utf8();
+        }
+        (before, last) = (last, c);
+    }
+    start
+}
+
 #[derive(Debug, Clone)]
 struct ActiveRun {
     run_id: String,
@@ -95,6 +156,10 @@ struct ActiveRun {
     /// Provider error of the latest assistant turn (`stopReason: "error"`); a
     /// later successful turn clears it.
     turn_error: Option<String>,
+    /// Why Shodh is ending the run itself ([`NormaliserState::end_because`]).
+    ending: Option<String>,
+    /// Set once the model's tools were taken away ([`NormaliserState::take_tools`]).
+    without_tools: Option<WithoutTools>,
     /// Text by assistant message, in order, as it was shown.
     messages: Vec<(String, String)>,
     answer_chars: usize,
@@ -116,6 +181,15 @@ struct ActiveRun {
     /// Changes whenever a hold starts or ends, so a check that finishes
     /// after the run moved on is discarded.
     generation: u64,
+}
+
+impl ActiveRun {
+    /// A new message for the model: what it writes next is shown again.
+    fn reads_on(&mut self) {
+        if let Some(without) = self.without_tools.as_mut() {
+            without.wrote_call = false;
+        }
+    }
 }
 
 /// A held run, as handed to the session's check.
@@ -218,6 +292,7 @@ impl NormaliserState {
             run.pending_prompts.insert(prompt_id.to_string());
             run.round_start = run.messages.len();
             run.follow_up = true;
+            run.reads_on();
             run.gates.clear();
         }
         true
@@ -231,6 +306,33 @@ impl NormaliserState {
                 self.finish_run(now_ms)
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Shodh is about to abort the active run for `reason`, which the user then reads
+    /// instead of "Interrupted". False when there is no turn to abort, or one already
+    /// being aborted. An answer that completes first is kept, as is the answer a
+    /// follow-up turn was only to improve.
+    pub fn end_because(&mut self, reason: &str) -> bool {
+        match self.run.as_mut() {
+            Some(run) if !run.held && run.ending.is_none() => {
+                run.ending = Some(reason.to_string());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The active run's model has no tools from here on: should it write only a call all
+    /// the same, the run ends with `reason`.
+    pub fn take_tools(&mut self, reason: &str) {
+        if let Some(run) = self.run.as_mut() {
+            run.without_tools = Some(WithoutTools {
+                reason: reason.to_string(),
+                pending: String::new(),
+                wrote_call: false,
+                answered: false,
+            });
         }
     }
 
@@ -255,6 +357,8 @@ impl NormaliserState {
             error: None,
             retryable: None,
             turn_error: None,
+            ending: None,
+            without_tools: None,
             messages: Vec::new(),
             answer_chars: 0,
             interim: HashSet::new(),
@@ -288,6 +392,7 @@ impl NormaliserState {
                     run.generation += 1;
                 }
                 run.pending_prompts.insert(prompt_id.to_string());
+                run.reads_on();
                 true
             }
             None => false,
@@ -369,17 +474,33 @@ impl NormaliserState {
     }
 
     fn finish_run(&mut self, now_ms: u64) -> Vec<AgentEvent> {
-        let Some(run) = self.run.take() else {
+        let Some(mut run) = self.run.take() else {
             return Vec::new();
         };
+        if let Some(without) = run.without_tools.take().filter(WithoutTools::no_answer) {
+            if run.worst_status == RunStatus::Completed && run.turn_error.is_none() {
+                run.worst_status = RunStatus::Error;
+                run.ending = Some(without.reason);
+            }
+        }
         // A run whose last model turn failed did not produce an answer, even
         // when the runtime reports the prompt itself as completed.
         let (status, error) = match (run.worst_status, run.error, run.turn_error) {
             (RunStatus::Completed, None, Some(turn_error)) => (RunStatus::Error, Some(turn_error)),
             (status, error, _) => (status, error),
         };
+        // Shodh ended it: not the user's stop, nor a failure of the model's provider.
+        let ending = run.ending.filter(|_| status != RunStatus::Completed);
+        let ended_here = ending.is_some();
+        let (status, error) = match ending {
+            Some(_) if run.follow_up => (RunStatus::Completed, None),
+            Some(reason) => (RunStatus::Error, Some(reason)),
+            None => (status, error),
+        };
         let provider_error = match (status, error.as_deref()) {
-            (RunStatus::Error, Some(message)) => Some(classify(message, run.retryable, now_ms)),
+            (RunStatus::Error, Some(message)) if !ended_here => {
+                Some(classify(message, run.retryable, now_ms))
+            }
             _ => None,
         };
         // Classified on the full text; shown and logged cut and without
@@ -526,11 +647,16 @@ impl NormaliserState {
         let Some(run) = self.run.as_mut() else {
             return events;
         };
-        // A round whose last model turn failed has no answer to check: it
-        // finishes (as an error, see `finish_run`) instead of being held.
+        // A round whose last model turn failed, or that only wrote a call it
+        // could not make, has no answer to check: it finishes (as an error,
+        // see `finish_run`) instead of being held.
         if self.hold_completion
             && run.worst_status == RunStatus::Completed
             && run.turn_error.is_none()
+            && !run
+                .without_tools
+                .as_ref()
+                .is_some_and(WithoutTools::no_answer)
         {
             run.held = true;
             run.settle_pending = true;
@@ -602,6 +728,15 @@ impl NormaliserState {
 
     /// Records and emits text exactly as the transcript shows it.
     fn show_text(&mut self, run_id: String, message_id: &str, text: String) -> Vec<AgentEvent> {
+        let without = self.run.as_mut().and_then(|r| r.without_tools.as_mut());
+        let text = match without {
+            Some(without) => without.push(&text),
+            None => text,
+        };
+        self.emit_text(run_id, message_id, text)
+    }
+
+    fn emit_text(&mut self, run_id: String, message_id: &str, text: String) -> Vec<AgentEvent> {
         if text.is_empty() {
             return Vec::new();
         }
@@ -613,8 +748,21 @@ impl NormaliserState {
         }]
     }
 
-    /// The text of `message_id` ended: what its opening gate holds is shown.
+    /// The text of `message_id` ended: what is held of it is shown.
     fn flush_gate(&mut self, message_id: &str) -> Vec<AgentEvent> {
+        let mut events = self.flush_opening(message_id);
+        let held = self.run.as_mut().and_then(|run| {
+            let without = run.without_tools.as_mut()?;
+            Some((run.run_id.clone(), without.finish()))
+        });
+        if let Some((run_id, text)) = held {
+            events.extend(self.emit_text(run_id, message_id, text));
+        }
+        events
+    }
+
+    /// What the opening gate of `message_id` holds is shown.
+    fn flush_opening(&mut self, message_id: &str) -> Vec<AgentEvent> {
         let Some(run) = self.run.as_mut() else {
             return Vec::new();
         };
@@ -1947,6 +2095,140 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The answer stands when only the turn that was to improve it is ended.
+    #[test]
+    fn ending_a_follow_up_turn_keeps_the_answer() {
+        let mut state = NormaliserState::new(catalog());
+        state.set_hold_completion(true);
+        state.begin_run("r", "s", "m", "p1", 0);
+        normalise(&completed("p1"), &mut state, 1);
+        assert!(!state.end_because("held: no turn to end"));
+        let held = state.take_settled().unwrap();
+        assert!(state.resume_held("r", held.generation, "p2"));
+        assert!(state.end_because("No answer"));
+        assert!(!state.end_because("again"));
+        let aborted = parse_frame(
+            r#"{"type":"prompt_result","id":"p2","agentInvoked":true,"status":"aborted"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            normalise(&aborted, &mut state, 2).last(),
+            Some(AgentEvent::RunFinished {
+                status: RunStatus::Completed,
+                error: None,
+                ..
+            })
+        ));
+    }
+
+    /// A model without tools may write its call as text, in any pieces: the user sees
+    /// neither it nor the sentence that announces it. What came before is the answer;
+    /// without any, the user reads why there is none. Text that only starts like a call is
+    /// shown.
+    #[test]
+    fn a_call_written_without_tools_is_not_shown() {
+        let delta = |text: &str| {
+            let event = json!({
+                "type": "message_update",
+                "messageId": "m1",
+                "assistantMessageEvent": {"type": "text_delta", "delta": text},
+            });
+            parse_frame(&event.to_string()).unwrap()
+        };
+        let end = || {
+            parse_frame(
+                r#"{"type":"message_end","messageId":"m1","message":{"role":"assistant","content":[]}}"#,
+            )
+            .unwrap()
+        };
+        for (withdrawn, pieces, shown, fails) in [
+            (
+                true,
+                vec![
+                    "Let me ",
+                    "look.<tool",
+                    "_call>\n<function=x>",
+                    "</tool_call>",
+                ],
+                "",
+                true,
+            ),
+            (true, vec!["<tool_call>x"], "", true),
+            (
+                true,
+                vec![
+                    "You have no ta",
+                    "sks. Let me look",
+                    " at 2.5 more:\n\n",
+                    "<tool_call>x",
+                ],
+                "You have no tasks. ",
+                false,
+            ),
+            (
+                true,
+                vec![
+                    "Found:\n1. A lease\n",
+                    "\nNow the events.",
+                    "\n<tool_call>",
+                    "x. y",
+                ],
+                "Found:\n1. A lease\n\n",
+                false,
+            ),
+            (
+                true,
+                vec!["No lease! 2 <", " 3, and <tool"],
+                "No lease! 2 < 3, and <tool",
+                false,
+            ),
+            (
+                false,
+                vec!["The tag is <tool_call>."],
+                "The tag is <tool_call>.",
+                false,
+            ),
+        ] {
+            let mut state = NormaliserState::new(catalog());
+            // Such an answer is not checked either.
+            state.set_hold_completion(fails);
+            state.begin_run("r", "s", "m", "p1", 0);
+            if withdrawn {
+                state.take_tools("No answer after 8 steps");
+            }
+            let mut events = Vec::new();
+            for piece in &pieces {
+                events.extend(normalise(&delta(piece), &mut state, 1));
+            }
+            events.extend(normalise(&end(), &mut state, 1));
+            events.extend(normalise(&completed("p1"), &mut state, 2));
+            let text: String = events
+                .iter()
+                .filter_map(|e| match e {
+                    AgentEvent::TextDelta { delta, .. } => Some(delta.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, shown, "{pieces:?}");
+            let Some(AgentEvent::RunFinished {
+                status,
+                error,
+                provider_error,
+                ..
+            }) = events.last()
+            else {
+                panic!("not finished: {pieces:?}");
+            };
+            assert!(provider_error.is_none());
+            if fails {
+                assert_eq!(*status, RunStatus::Error);
+                assert_eq!(error.as_deref(), Some("No answer after 8 steps"));
+            } else {
+                assert_eq!((*status, error), (RunStatus::Completed, &None));
+            }
+        }
     }
 
     #[test]

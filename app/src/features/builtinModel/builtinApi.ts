@@ -3,17 +3,18 @@
  * screen reads (Settings → Models, first run). The state outlives the card, so a download
  * that fails while another view is open still says so when the card is back.
  */
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { RUNTIME_PROGRESS_EVENT, agentApi } from '../agent/agentApi';
 import type { RuntimeProgress } from '../agent/agentApi';
 import { announceModelChange } from '../modelPicker/modelApi';
-import type { BuiltInRequest, BuiltInStatus, DownloadProgress } from './builtinCard';
-import { NO_REQUEST, settled } from './builtinCard';
+import type { BuiltInRequest, BuiltInStatus, ChatWait, DownloadProgress, Reading, RunState } from './builtinCard';
+import { NO_REQUEST, chatWait, settled } from './builtinCard';
 
 const CHANGED_EVENT = 'builtin-model-changed';
 const PROGRESS_EVENT = 'builtin-model-progress';
+const READING_EVENT = 'builtin-model-reading';
 
 export interface BuiltInState {
   status: BuiltInStatus | null;
@@ -64,7 +65,12 @@ async function reload(): Promise<void> {
  * Download what is missing, start the model and make it answer. The agent runtime comes
  * first: without it no model can answer with tools. `onRuntime` hears that it is there.
  */
-async function use(id: string, onRuntime: () => void): Promise<void> {
+const use = (id: string, onRuntime: () => void) => setUp(id, onRuntime, () => invoke<BuiltInStatus>('builtin_model_use', { id }));
+
+/** Compare the graphics and the processor again, then make the model answer. */
+const measureAgain = (id: string, onRuntime: () => void) => setUp(id, onRuntime, () => invoke<BuiltInStatus>('builtin_model_measure_again', { id }));
+
+async function setUp(id: string, onRuntime: () => void, start: () => Promise<BuiltInStatus>): Promise<void> {
   if (state.request.using !== null) return;
   stopAsked = false;
   set({ request: { ...NO_REQUEST, using: id } });
@@ -76,7 +82,7 @@ async function use(id: string, onRuntime: () => void): Promise<void> {
       return;
     }
     set({ request: { ...state.request, runtime: null } });
-    await invoke<BuiltInStatus>('builtin_model_use', { id });
+    await start();
     await reload();
     set({ request: NO_REQUEST });
     announceModelChange();
@@ -126,13 +132,36 @@ async function addFile(path: string, onRuntime: () => void): Promise<void> {
   await use(id, onRuntime);
 }
 
-export const builtInModels = { reload, use, stop, remove, addFile };
+export const builtInModels = { reload, use, measureAgain, stop, remove, addFile };
 
 /** Show a sample status until it is taken away again (null). */
 export function showSampleStatus(status: BuiltInStatus | null) {
   if (!status && !sample) return;
   sample = status ? { status, request: NO_REQUEST, loadError: null } : null;
   listeners.forEach(tell => tell());
+}
+
+/** What a chat with `model` waits for while `active`: a built-in model that starts or reads. */
+export function useChatWait(active: boolean, model: string | null): ChatWait | null {
+  const [run, setRun] = useState<RunState | null>(null);
+  const [reading, setReading] = useState<Reading | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let disposed = false;
+    const stops: (() => void)[] = [];
+    const keep = (stop: () => void) => (disposed ? stop() : void stops.push(stop));
+    Promise.all([
+      listen<RunState | null>(CHANGED_EVENT, event => setRun(event.payload)).then(keep),
+      listen<Reading | null>(READING_EVENT, event => setReading(event.payload)).then(keep),
+    ]).catch(error => console.error('Built-in model listener failed:', error));
+    return () => {
+      disposed = true;
+      stops.forEach(stop => stop());
+      setRun(null);
+      setReading(null);
+    };
+  }, [active]);
+  return chatWait(run, reading, model);
 }
 
 /** The built-in models' state, kept current while a card is on screen. */
@@ -148,10 +177,13 @@ export function useBuiltInModels(): BuiltInState {
         const { status } = state;
         if (status?.download) set({ status: { ...status, download: { ...status.download, progress: event.payload } } });
       }).then(keep),
+      listen<Reading | null>(READING_EVENT, event => {
+        if (state.status) set({ status: { ...state.status, reading: event.payload } });
+      }).then(keep),
       listen<RuntimeProgress>(RUNTIME_PROGRESS_EVENT, event => {
-        const { downloaded, total } = event.payload;
+        const { downloaded, total, waiting } = event.payload;
         if (state.request.using !== null && !state.status?.download) {
-          set({ request: { ...state.request, runtime: { bytes: downloaded, total: total ?? 0 } } });
+          set({ request: { ...state.request, runtime: { bytes: downloaded, total: total ?? state.request.runtime?.total ?? 0, waiting } } });
         }
       }).then(keep),
     ]).catch(error => console.error('Built-in model listener failed:', error));

@@ -42,10 +42,15 @@ const ALWAYS_THE_SAME: Sampling = Sampling {
 /// One test at a time: each runs a model.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// This test binary, running one of the entries below.
+/// This test binary, running one of its entries.
 fn entry(name: &str) -> (PathBuf, Vec<OsString>) {
+    entry_of("live_tests", name)
+}
+
+/// This test binary, running the entry `name` of `file`.
+pub(super) fn entry_of(file: &str, name: &str) -> (PathBuf, Vec<OsString>) {
     let args = [
-        &format!("local_models::live_tests::{name}"),
+        &format!("local_models::{file}::{name}"),
         "--exact",
         "--ignored",
         "--nocapture",
@@ -185,6 +190,7 @@ async fn a_built_in_model_calls_a_tool_through_the_agent_runtime() {
         .register(Arc::new(omp::Ping {
             calls: calls.clone(),
             load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+            schema: omp::ping_schema(),
         }))
         .unwrap();
     let (session, mut events) = OmpSession::start(SessionConfig {
@@ -361,6 +367,116 @@ async fn a_failing_graphics_card_leaves_the_processor() {
     assert_eq!(answer.status().as_u16(), 200);
 }
 
+/// What the engine takes for graphics where the runner has none: the processor again.
+/// `None` on a Mac, which has them.
+fn standing_in() -> Option<String> {
+    (!cfg!(target_os = "macos")).then(|| "none".to_string())
+}
+
+/// The first start measures the graphics and the processor and keeps the faster one;
+/// the next start uses it without measuring.
+#[cfg(not(target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the pinned llama.cpp server and a model"]
+async fn the_faster_processor_is_measured_once() {
+    let _turn = TURN.lock().await;
+    let (dir, id) = installed().await;
+    let start = |steps: Arc<Mutex<Vec<StartStep>>>| {
+        let models = Arc::new(LocalModels {
+            devices: standing_in(),
+            ..models_in(&dir)
+        });
+        let seen = Arc::downgrade(&models);
+        models.on_change(move || {
+            if let Some(RunState::Starting { step, .. }) = seen.upgrade().map(|m| m.state()) {
+                lock(&steps).push(step);
+            }
+        });
+        models
+    };
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let models = start(steps.clone());
+    let started = std::time::Instant::now();
+    let connection = models.connect(&id).await.unwrap();
+    println!("MEASURED both in {:.1} s", started.elapsed().as_secs_f64());
+    // The same processor twice: graphics that are no faster are not used.
+    assert_eq!(connection.processor(), Processor::Cpu);
+    assert_eq!(models.graphics_failure(), None);
+    assert_eq!(*lock(&steps), [StartStep::Loading, StartStep::Comparing]);
+    let kept = std::fs::read_to_string(models.root.join("speed.json")).unwrap();
+    println!("MEASURED {kept}");
+    assert!(kept.contains("\"cpu\"") && !kept.contains("null"), "{kept}");
+    drop(connection);
+    models.stop();
+
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let models = start(steps.clone());
+    let connection = models.connect(&id).await.unwrap();
+    assert_eq!(connection.processor(), Processor::Cpu);
+    assert_eq!(*lock(&steps), [StartStep::Loading]);
+}
+
+/// The fixed text of a chat is read once: the next start loads what was read, and a
+/// chat that begins with it reads only the rest.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "downloads the pinned llama.cpp server and a model"]
+async fn the_fixed_text_of_a_chat_is_read_once() {
+    let _turn = TURN.lock().await;
+    let (dir, id) = installed().await;
+    let rules: String = (0..80)
+        .map(|n| format!("- Rule {n}: answer in {n} words.\n"))
+        .collect();
+    let prefix = Prefix::new(&rules, &[]);
+    let reused = |connection: Connection, rules: String| async move {
+        let answer: Value = client()
+            .unwrap()
+            .post(format!("{}/chat/completions", connection.base_url()))
+            .bearer_auth(connection.key().expose())
+            .json(&json!({
+                "messages": [
+                    {"role": "system", "content": format!("{rules}The person likes tea.")},
+                    {"role": "user", "content": "Hi"},
+                ],
+                "max_tokens": 1,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        println!("MEASURED {}", answer["timings"]);
+        let count = |name: &str| answer["timings"][name].as_u64().unwrap();
+        (count("cache_n"), count("prompt_n"))
+    };
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let folder = dir.join("local-models").join("read");
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    for start in ["read", "loaded"] {
+        let models = Arc::new(models_in(&dir));
+        let told = read.clone();
+        models.on_reading(move |reading| lock(&told).push(reading));
+        let own = prefix.clone();
+        models.ask_own_text(move || Box::pin(std::future::ready(Some(own.clone()))));
+        let connection = models.connect(&id).await.unwrap();
+        // The size the engine says it kept is the size it read.
+        assert!(lock(&models.watched.own).is_some());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        let stop = CancellationToken::new();
+        assert!(models.prepare(connection.clone(), &prefix, &stop).await);
+        let ahead = std::mem::take(&mut *lock(&read));
+        // Told only when it reads; loading takes a moment.
+        assert_eq!(!ahead.is_empty(), start == "read", "{ahead:?}");
+        assert_eq!(models.reading(), None);
+        let (cached, new) = reused(connection, rules.clone()).await;
+        assert!(cached > new * 5, "{start}: {cached} reused, {new} read");
+        // For the folder the next start reads.
+        models.stop();
+    }
+}
+
 /// A graphics card that takes too long leaves the processor too.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads the pinned llama.cpp server and a model"]
@@ -369,6 +485,7 @@ async fn a_slow_graphics_card_leaves_the_processor() {
     let (dir, id) = installed().await;
     let models = Arc::new(LocalModels {
         graphics_wait: Duration::ZERO,
+        devices: standing_in(),
         ..models_in(&dir)
     });
     let connection = models.connect(&id).await.unwrap();
@@ -408,13 +525,19 @@ async fn a_start_can_be_stopped() {
     let _turn = TURN.lock().await;
     let (dir, id) = installed().await;
     let models = Arc::new(models_in(&dir));
+    let (first, second) = (CancellationToken::new(), CancellationToken::new());
     let stop = async {
         while !matches!(models.state(), RunState::Starting { .. }) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        models.cancel_start();
+        first.cancel();
+        second.cancel();
     };
-    let (started, waiting, ()) = tokio::join!(models.connect(&id), models.connect(&id), stop);
+    let (started, waiting, ()) = tokio::join!(
+        models.connect_until(&id, &first),
+        models.connect_until(&id, &second),
+        stop
+    );
     assert_eq!(started.map(|_| ()), Err(LocalModelError::Cancelled));
     assert_eq!(waiting.map(|_| ()), Err(LocalModelError::Cancelled));
     assert_eq!(models.state(), RunState::Stopped);

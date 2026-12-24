@@ -90,6 +90,7 @@ test('the faster model switch is read field by field, and junk is dropped', () =
     etaSeconds: 600,
     downloadedBytes: 0,
     downloadBytes: 0,
+    downloadWaiting: false,
     modelBytes: 278_686_411,
     error: null,
     errorDetail: 'lance: io',
@@ -131,6 +132,13 @@ test('the faster model is an opt-in that says its trade-off without a speed clai
   assert.equal(downloading?.title, 'Downloading the faster search model');
   assert.equal(downloading?.detail, '120 MB of 279 MB');
   assert.deepEqual(downloading?.actions.map(a => a.action), ['stop', 'discard'], 'a download can be stopped');
+
+  const waiting = modelSwitchView(
+    status({
+      modelSwitch: modelSwitch({ phase: 'downloading', target: 'int8', downloadedBytes: 120_000_000, downloadBytes: 278_686_411, downloadWaiting: true }),
+    }),
+  );
+  assert.equal(waiting?.detail, 'Reconnecting · 120 MB of 279 MB');
 
   const building = modelSwitchView(
     status({ modelSwitch: modelSwitch({ phase: 'building', target: 'int8', done: 1200, total: 40_000, etaSeconds: 480 }) }),

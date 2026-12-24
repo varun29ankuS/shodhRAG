@@ -287,7 +287,8 @@ pub fn fits_in_memory(size: u64, context: u32, computer: &Computer) -> bool {
     computer.memory_bytes >= memory_needed(size, context)
 }
 
-fn fits_on_card(size: u64, context: u32, computer: &Computer) -> bool {
+/// Whether a graphics card holds all of it in memory of its own.
+pub fn fits_on_card(size: u64, context: u32, computer: &Computer) -> bool {
     // The prompts already read stay in the computer's own memory.
     computer.memory_bytes >= SYSTEM_MEMORY + prompt_cache(computer.memory_bytes)
         && computer

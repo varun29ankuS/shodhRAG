@@ -46,8 +46,11 @@ use crate::audit::{
 /// What the capability section says to a model that is given only some of Shodh's tools
 /// ([`AgentProfile::for_small_context`]).
 const OTHER_TOOLS_NOTE: &str = "Shodh's other tools (projects, snippets, workspaces, figures, \
-     exports, GitHub, automations, settings) are not given to this model. When asked for one of \
+     the paper graph, exports, GitHub, automations, settings) are not given to this model. When asked for one of \
      them, say so, and that the user can do it in the app or pick another model for it.\n";
+
+/// The tools a small context's capability section does not name.
+const OTHERS_READ: &str = "- read: all others\n";
 
 /// What every system prompt adds after the mode's note: the mode is the
 /// user's to change.
@@ -619,7 +622,7 @@ pub enum ToolError {
     UnknownTool(String),
     #[error("Tool {tool} is not allowed for the {profile} profile")]
     NotAllowed { tool: String, profile: String },
-    #[error("Tool call budget exhausted: at most {max} tool calls per answer")]
+    #[error("Tool call budget exhausted: at most {max} tool calls per answer. Answer the user now, from what you have")]
     BudgetExhausted { max: u32 },
     #[error("Invalid arguments for {tool}: {reasons}")]
     InvalidArguments { tool: String, reasons: String },
@@ -657,6 +660,20 @@ pub enum RegistryError {
     InvalidSchema { tool: String, reason: String },
 }
 
+/// Told to a small model with a declined call: on its own it asks again, or takes the
+/// refusal to mean that it cannot do such things at all.
+const DECLINED_NOTE: &str = "This one action was not done. Do not call it again, nor another \
+     tool for the same thing. If the user asked for text, such as a list, write it in your \
+     answer now; otherwise say that nothing was changed.";
+
+/// A tool in few words, for a model that reads slowly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortTool {
+    pub description: &'static str,
+    /// The arguments it is told of; every one when empty. The others still work.
+    pub arguments: &'static [&'static str],
+}
+
 /// A capability exposed to the agent. Implemented in Rust, executed in-process.
 // async-trait adds `#[must_use]` to the boxed futures it generates, which clippy's
 // `double_must_use` flags on code we don't write; the lint does not apply here.
@@ -671,6 +688,11 @@ pub trait HostTool: Send + Sync {
     fn label_template(&self) -> &str;
     /// Description for the model.
     fn description(&self) -> &str;
+    /// What a model with a small context is told instead
+    /// ([`AgentProfile::for_small_context`]). `None`: the same.
+    fn short(&self) -> Option<ShortTool> {
+        None
+    }
     /// JSON schema of the arguments.
     fn schema(&self) -> Value;
     fn tier(&self) -> RiskTier;
@@ -1439,12 +1461,21 @@ impl ToolRegistry {
         self.tools
             .iter()
             .filter(|r| self.offered(r, profile))
-            .map(|r| HostToolDefinition {
-                name: r.tool.name().to_string(),
-                label: r.tool.label().to_string(),
-                description: r.tool.description().to_string(),
-                parameters: nullable_optionals(r.tool.schema()),
-                load_mode: r.tool.load_mode(),
+            .map(|r| {
+                let short = profile.small_context.then(|| r.tool.short()).flatten();
+                HostToolDefinition {
+                    name: r.tool.name().to_string(),
+                    label: r.tool.label().to_string(),
+                    description: short
+                        .map_or(r.tool.description(), |s| s.description)
+                        .to_string(),
+                    parameters: if profile.small_context {
+                        short_schema(r.tool.schema(), short.map(|s| s.arguments))
+                    } else {
+                        nullable_optionals(r.tool.schema())
+                    },
+                    load_mode: r.tool.load_mode(),
+                }
             })
             .collect()
     }
@@ -1458,6 +1489,10 @@ impl ToolRegistry {
             "Your tools (exactly these; you have no other way to act on the user's computer, \
              files or the internet):\n",
         );
+        // For a small context: the names of those that change something, by how; every
+        // tool is described with its definition.
+        let mut reads = false;
+        let mut names: Vec<(&str, Vec<&str>)> = Vec::new();
         for r in self.tools.iter().filter(|r| self.offered(r, profile)) {
             let tier = match (r.tool.tier(), Self::gate(r.tool.as_ref(), profile)) {
                 (RiskTier::Read, _) => "read",
@@ -1466,8 +1501,14 @@ impl ToolRegistry {
                 (RiskTier::Destructive, _) => "destructive, always asks the user first",
             };
             if profile.small_context {
-                // Its description comes with the tool itself.
-                out.push_str(&format!("- {} ({tier})\n", r.tool.name()));
+                if r.tool.tier() == RiskTier::Read {
+                    reads = true;
+                    continue;
+                }
+                match names.iter_mut().find(|(t, _)| *t == tier) {
+                    Some((_, tools)) => tools.push(r.tool.name()),
+                    None => names.push((tier, vec![r.tool.name()])),
+                }
                 continue;
             }
             out.push_str(&format!(
@@ -1477,6 +1518,12 @@ impl ToolRegistry {
             ));
         }
         if profile.small_context {
+            for (tier, tools) in names {
+                out.push_str(&format!("- {tier}: {}\n", tools.join(", ")));
+            }
+            if reads {
+                out.push_str(OTHERS_READ);
+            }
             out.push_str(OTHER_TOOLS_NOTE);
         }
         out.push_str(
@@ -1571,7 +1618,12 @@ impl ToolRegistry {
             },
             Err(error) => DispatchOutcome {
                 ok: false,
-                text_for_model: error.to_string(),
+                text_for_model: match &error {
+                    ToolError::Declined(_) if profile.small_context => {
+                        format!("{error}. {DECLINED_NOTE}")
+                    }
+                    _ => error.to_string(),
+                },
                 summary: error.summary(),
                 detail: None,
                 invalid_arguments: matches!(error, ToolError::InvalidArguments { .. }),
@@ -1826,6 +1878,53 @@ fn strip_intent(args: Value) -> Value {
         Value::Null => Value::Object(serde_json::Map::new()),
         other => other,
     }
+}
+
+/// `schema` without its limits, which take room in a small context; a call is still
+/// checked against the whole schema. `arguments`: of a tool that says itself what a small
+/// model needs ([`HostTool::short`]), the ones it names (all when empty), without their
+/// explanations. `None`: another tool, whose explanations are all it has.
+fn short_schema(mut schema: Value, arguments: Option<&[&str]>) -> Value {
+    fn strip(schema: &mut Value, explained: bool) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        for limit in [
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+            "minProperties",
+            "maxProperties",
+            "additionalProperties",
+        ] {
+            object.remove(limit);
+        }
+        if explained {
+            object.remove("description");
+        }
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.values_mut().for_each(|p| strip(p, explained));
+        }
+        if let Some(items) = object.get_mut("items") {
+            strip(items, explained);
+        }
+        for key in ["anyOf", "oneOf"] {
+            if let Some(options) = object.get_mut(key).and_then(Value::as_array_mut) {
+                options.iter_mut().for_each(|o| strip(o, explained));
+            }
+        }
+    }
+    let named = arguments.filter(|names| !names.is_empty());
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(names) = named {
+            properties.retain(|name, _| names.contains(&name.as_str()));
+        }
+    }
+    strip(&mut schema, arguments.is_some());
+    schema
 }
 
 /// The schema sent to the runtime: every optional top-level property also
@@ -2423,6 +2522,39 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert!(!gate.is_pending("step-1"));
         assert!(gate.resolve("step-1", true).is_err());
+    }
+
+    /// A small model is also told what a refusal means for its answer.
+    #[tokio::test]
+    async fn a_small_model_is_told_to_answer_when_the_user_declines() {
+        let (reg, runs) = registry(RiskTier::Write);
+        let (ctx, mut rx) = ctx();
+        let gate = Arc::new(ApprovalGate::default());
+        let p = AgentProfile {
+            small_context: true,
+            ..profile(&["probe"])
+        };
+        let task = {
+            let gate = gate.clone();
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                reg.dispatch(call("probe", json!({"target": "db"})), &p, &gate, &ctx)
+                    .await
+            })
+        };
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        gate.resolve("step-1", false).unwrap();
+        let outcome = task.await.unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(
+            outcome.text_for_model,
+            format!("User declined: Probing “db”. {DECLINED_NOTE}")
+        );
+        assert_eq!(outcome.summary, "Declined");
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -3238,8 +3370,9 @@ mod tests {
         let mut p = profile(&["probe", "update_plan"]);
         p.small_context = true;
         let manifest = reg.capability_manifest(&p, &["Change API keys"]);
-        assert!(manifest.contains("- probe (destructive, always asks the user first)\n"));
-        assert!(manifest.contains("- update_plan (read)\n"));
+        assert!(manifest.contains("- destructive, always asks the user first: probe\n"));
+        assert!(manifest.contains(OTHERS_READ));
+        assert!(!manifest.contains("update_plan"));
         assert!(!manifest.contains("Test tool"));
         assert!(manifest.contains(OTHER_TOOLS_NOTE));
         assert!(manifest.contains("If the user declines an approval"));
@@ -3249,6 +3382,52 @@ mod tests {
             .definitions(&p)
             .iter()
             .any(|d| d.name == "probe" && d.description.contains("Test tool")));
+    }
+
+    /// A small context gets the arguments a tool names, without their limits; nested
+    /// ones too, and a property may itself be called like a limit.
+    #[test]
+    fn a_short_schema_keeps_the_shape_and_drops_the_limits() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "description": "What"},
+                "description": {"type": ["string", "null"], "maxLength": 9},
+                "items": {"type": "array", "maxItems": 3, "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer", "minimum": 1}},
+                    "additionalProperties": false
+                }},
+                "hidden": {"type": "boolean"}
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        });
+        let short = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "description": {"type": ["string", "null"]},
+                "items": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer"}}
+                }}
+            },
+            "required": ["query"]
+        });
+        assert_eq!(
+            short_schema(schema.clone(), Some(&["query", "description", "items"])),
+            short
+        );
+        let all = short_schema(schema.clone(), Some(&[]));
+        assert!(all["properties"]["hidden"].is_object());
+        // A tool without a short form keeps its explanations.
+        let whole = short_schema(schema, None);
+        assert_eq!(
+            whole["properties"]["query"],
+            json!({"type": "string", "description": "What"})
+        );
+        assert!(whole["properties"]["hidden"].is_object());
     }
 
     #[test]

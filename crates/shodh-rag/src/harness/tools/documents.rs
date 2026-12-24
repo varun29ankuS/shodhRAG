@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use super::{
-    opt_str, CitedPassage, HostTool, ToolContext, ToolError, ToolOutput, UNTRUSTED_NOTICE,
+    opt_str, CitedPassage, HostTool, ShortTool, ToolContext, ToolError, ToolOutput,
+    UNTRUSTED_NOTICE,
 };
 use crate::harness::events::RiskTier;
 use crate::processing::parser::ParsedDocument;
@@ -783,6 +784,12 @@ impl HostTool for OpenDocumentTool {
          characters with a hint for the next range. Examples: {\"passage\":4,\"page\":3} or \
          {\"path\":\"x.pdf\",\"range\":{\"start\":0,\"end\":6000}}. If both page and range are \
          given, the page is used when the document has page text, else the range."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Read more of an indexed document. Name it by `passage` (the number of one of its passages) or `path` (its file name), and give a page or a character range.",
+            arguments: &[],
+        })
     }
     fn schema(&self) -> Value {
         json!({

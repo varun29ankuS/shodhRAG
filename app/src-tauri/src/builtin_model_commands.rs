@@ -5,6 +5,7 @@
 //! start the model, choose it. Every step is a state the UI shows
 //! ([`BuiltInStatus`]); nothing runs at app start.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +18,8 @@ use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
 use shodh_rag::local_models::catalog::{self, ModelEntry};
 use shodh_rag::local_models::process::GuardCommand;
 use shodh_rag::local_models::{
-    self, computer, DownloadProgress, LocalModelError, LocalModels, OnDisk, RunState,
+    self, computer, CancellationToken, DownloadProgress, LocalModelError, LocalModels, OnDisk,
+    RunState,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -26,10 +28,14 @@ use crate::audit_commands::AuditState;
 use crate::llm_commands::LLMState;
 use crate::model_picker_commands::{configured_model, ModelPickerState};
 
-/// The state changed: read [`builtin_model_status`] again.
+/// The state changed: read [`builtin_model_status`] again. It carries the [`RunState`].
 pub const CHANGED_EVENT: &str = "builtin-model-changed";
 /// Progress of the running download ([`DownloadProgress`]).
 pub const PROGRESS_EVENT: &str = "builtin-model-progress";
+
+/// How far the running model is with the prompt it reads
+/// ([`local_models::Reading`]); `null` once it has.
+pub const READING_EVENT: &str = "builtin-model-reading";
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -39,6 +45,19 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 pub struct BuiltInModelState {
     models: Arc<LocalModels>,
     progress: Mutex<Option<DownloadProgress>>,
+    /// What the card is setting up, until it is chosen: its own stop, never a chat's.
+    card: Mutex<Option<Setup>>,
+    /// Held from a model's start until it is chosen.
+    choosing: tokio::sync::Mutex<()>,
+}
+
+/// A model the card sets up.
+#[derive(Debug, Clone)]
+struct Setup {
+    model: String,
+    stop: CancellationToken,
+    /// Another took its place: it is not chosen even when it started.
+    replaced: CancellationToken,
 }
 
 impl BuiltInModelState {
@@ -46,9 +65,17 @@ impl BuiltInModelState {
     pub fn new(app: &AppHandle, data_dir: &Path) -> std::io::Result<Self> {
         let models = Arc::new(LocalModels::new(data_dir, GuardCommand::current_exe()?));
         let changed = app.clone();
+        let state = Arc::downgrade(&models);
         models.on_change(move || {
-            if let Err(e) = changed.emit(CHANGED_EVENT, ()) {
+            let run = state.upgrade().map(|models| models.state());
+            if let Err(e) = changed.emit(CHANGED_EVENT, run) {
                 tracing::debug!(error = %e, "emitting the built-in models' change failed");
+            }
+        });
+        let reading = app.clone();
+        models.on_reading(move |progress| {
+            if let Err(e) = reading.emit(READING_EVENT, progress) {
+                tracing::debug!(error = %e, "emitting the built-in model's reading failed");
             }
         });
         let sessions = app.clone();
@@ -57,11 +84,41 @@ impl BuiltInModelState {
                 .try_state::<AgentSessions>()
                 .is_some_and(|s| s.provider_is_answering(ProviderId::BuiltIn))
         });
+        let folder = data_dir.to_path_buf();
+        models.on_first_read(move || crate::agent_session_commands::warm_runtime(&folder));
+        let chat = app.clone();
+        models.ask_own_text(move || {
+            let app = chat.clone();
+            Box::pin(async move {
+                crate::agent_session_commands::own_fixed_text(&app)
+                    .await
+                    .inspect_err(|e| {
+                        tracing::warn!(error = %e.message, "a chat's fixed text is not read ahead");
+                    })
+                    .ok()
+            })
+        });
         local_models::share(models.clone());
         Ok(Self {
             models,
             progress: Mutex::new(None),
+            card: Mutex::new(None),
+            choosing: tokio::sync::Mutex::new(()),
         })
+    }
+
+    fn card(&self) -> std::sync::MutexGuard<'_, Option<Setup>> {
+        self.card.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends what the card sets up, if `which` holds for its model, and waits for it.
+    async fn replace(&self, which: impl Fn(&str) -> bool) {
+        let setup = self.card().take_if(|setup| which(&setup.model));
+        if let Some(setup) = setup {
+            setup.replaced.cancel();
+            setup.stop.cancel();
+            drop(self.choosing.lock().await);
+        }
     }
 
     pub fn models(&self) -> &Arc<LocalModels> {
@@ -124,10 +181,16 @@ pub struct BuiltInStatus {
     pub own: Vec<OwnModelView>,
     pub download: Option<DownloadView>,
     pub run: RunState,
+    /// How far the model is with the prompt it reads now.
+    pub reading: Option<local_models::Reading>,
     /// The built-in model that answers now, when one is chosen.
     pub chosen: Option<String>,
     /// Why the graphics card is not used, when an attempt on it failed.
     pub graphics_failure: Option<String>,
+    /// The model the card sets up now: Stop on the card stops this one only.
+    pub setting_up: Option<String>,
+    /// The models whose speed was compared, which can be measured again.
+    pub measured: BTreeSet<String>,
 }
 
 fn offered(
@@ -153,6 +216,7 @@ fn read_status(
     models: &LocalModels,
     progress: Option<DownloadProgress>,
     chosen: Option<String>,
+    setting_up: Option<String>,
 ) -> BuiltInStatus {
     let computer = computer::detect();
     BuiltInStatus {
@@ -180,8 +244,11 @@ fn read_status(
             .downloading()
             .map(|model| DownloadView { model, progress }),
         run: models.state(),
+        reading: models.reading(),
         chosen,
         graphics_failure: models.graphics_failure(),
+        setting_up,
+        measured: models.measured(),
     }
 }
 
@@ -191,7 +258,8 @@ async fn status(state: &BuiltInModelState, llm: &LLMState) -> Result<BuiltInStat
     let chosen = configured_model(llm)
         .filter(|m| m.provider == ProviderId::BuiltIn)
         .map(|m| m.model);
-    tokio::task::spawn_blocking(move || read_status(&models, progress, chosen))
+    let setting_up = state.card().as_ref().map(|setup| setup.model.clone());
+    tokio::task::spawn_blocking(move || read_status(&models, progress, chosen, setting_up))
         .await
         .map_err(|e| format!("The built-in models could not be read: {e}"))
 }
@@ -298,7 +366,8 @@ impl From<String> for UseError {
 }
 
 /// Make `id` the model that answers: download what is missing, start it, choose
-/// it. Returns once it is ready; a failure leaves the chosen model as it was.
+/// it. Returns once it is ready; a failure leaves the chosen model as it was. One that
+/// was being set up is stopped.
 #[tauri::command]
 pub async fn builtin_model_use(
     app: AppHandle,
@@ -308,24 +377,80 @@ pub async fn builtin_model_use(
     llm: State<'_, LLMState>,
     audit: State<'_, AuditState>,
 ) -> Result<BuiltInStatus, UseError> {
-    fetch(&app, &state, catalog::curated(&id)).await?;
+    set_up(&app, &id, &state, &picker, &llm, &audit).await
+}
+
+/// Compare the graphics and the processor again, and make `id` the model that answers.
+#[tauri::command]
+pub async fn builtin_model_measure_again(
+    app: AppHandle,
+    id: String,
+    state: State<'_, BuiltInModelState>,
+    picker: State<'_, ModelPickerState>,
+    llm: State<'_, LLMState>,
+    audit: State<'_, AuditState>,
+) -> Result<BuiltInStatus, UseError> {
+    state.replace(|_| true).await;
+    state.models.measure_again(&id).await?;
+    set_up(&app, &id, &state, &picker, &llm, &audit).await
+}
+
+async fn set_up(
+    app: &AppHandle,
+    id: &str,
+    state: &BuiltInModelState,
+    picker: &ModelPickerState,
+    llm: &LLMState,
+    audit: &AuditState,
+) -> Result<BuiltInStatus, UseError> {
+    fetch(app, state, catalog::curated(id)).await?;
+    state.replace(|_| true).await;
+    let setup = Setup {
+        model: id.to_string(),
+        stop: CancellationToken::new(),
+        replaced: CancellationToken::new(),
+    };
+    let turn = state.choosing.lock().await;
+    *state.card() = Some(setup.clone());
+    let chosen = start_and_choose(app, &setup, state, picker, llm, audit).await;
+    if !setup.replaced.is_cancelled() {
+        *state.card() = None;
+    }
+    drop(turn);
+    chosen?;
+    Ok(status(state, llm).await?)
+}
+
+async fn start_and_choose(
+    app: &AppHandle,
+    setup: &Setup,
+    state: &BuiltInModelState,
+    picker: &ModelPickerState,
+    llm: &LLMState,
+    audit: &AuditState,
+) -> Result<(), UseError> {
     // Held until it is chosen, so no other model takes its place in between.
-    let connection = state.models.connect(&id).await?;
+    let connection = state
+        .models
+        .connect_until(&setup.model, &setup.stop)
+        .await?;
+    if setup.replaced.is_cancelled() {
+        return Err(LocalModelError::Cancelled.into());
+    }
     crate::model_picker_commands::select_built_in(
-        &app,
-        &picker,
-        &llm,
-        &audit,
+        app,
+        picker,
+        llm,
+        audit,
         ModelRef::new(ProviderId::BuiltIn, connection.model()),
     )
     .await
     .map_err(|e| e.message)?;
-    drop(connection);
-    Ok(status(&state, &llm).await?)
+    Ok(())
 }
 
 /// Stop getting a model ready, at whichever step it is: the agent runtime's download,
-/// the model's, or its start. What arrived stays, for the next try.
+/// the model's, or the start the card asked for. What arrived stays, for the next try.
 #[tauri::command]
 pub async fn builtin_model_stop(
     state: State<'_, BuiltInModelState>,
@@ -334,7 +459,9 @@ pub async fn builtin_model_stop(
 ) -> Result<BuiltInStatus, String> {
     sessions.stop_runtime_install();
     state.models.cancel_download();
-    state.models.cancel_start();
+    if let Some(setup) = state.card().as_ref() {
+        setup.stop.cancel();
+    }
     status(&state, &llm).await
 }
 
@@ -345,6 +472,7 @@ pub async fn builtin_model_delete(
     state: State<'_, BuiltInModelState>,
     llm: State<'_, LLMState>,
 ) -> Result<BuiltInStatus, String> {
+    state.replace(|model| model == id).await;
     state.models.remove(&id).await.map_err(|e| e.to_string())?;
     status(&state, &llm).await
 }
@@ -378,6 +506,8 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
     let mut download = None;
     let mut run = RunState::Stopped;
     let mut chosen = None;
+    let mut reading = None;
+    let mut setting_up = None;
     match scene {
         "built-in-model" => on_disk = OnDisk::No,
         "built-in-model-downloading" => {
@@ -391,7 +521,24 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
                 }),
             });
         }
-        "built-in-model-starting" => run = RunState::Starting { model: id },
+        "built-in-model-starting" => {
+            setting_up = Some(id.clone());
+            run = RunState::Starting {
+                model: id,
+                step: local_models::StartStep::Loading,
+            };
+        }
+        "built-in-model-preparing" => {
+            setting_up = Some(id.clone());
+            run = RunState::Starting {
+                model: id,
+                step: local_models::StartStep::Reading,
+            };
+            reading = Some(local_models::Reading {
+                progress: 0.4,
+                ahead: true,
+            });
+        }
         "built-in-model-ready" => {
             chosen = Some(id.clone());
             run = RunState::Ready {
@@ -432,8 +579,11 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
         own: Vec::new(),
         download,
         run,
+        reading,
         chosen,
         graphics_failure: None,
+        setting_up,
+        measured: BTreeSet::from([model.id.to_string()]),
     })
 }
 
@@ -441,7 +591,6 @@ pub(crate) fn sample_status(scene: &str) -> Option<BuiltInStatus> {
 pub fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<BuiltInModelState>() {
         state.models.cancel_download();
-        state.models.cancel_start();
         state.models.stop();
     }
 }
@@ -474,10 +623,33 @@ mod tests {
                 env: Vec::new(),
             },
         );
-        let status = serde_json::to_value(read_status(&models, None, None)).unwrap();
+        let status = serde_json::to_value(read_status(&models, None, None, None)).unwrap();
         assert_eq!(status["run"], json!({ "kind": "stopped" }));
         assert_eq!(status["download"], serde_json::Value::Null);
         assert_eq!(status["own"], json!([]));
+        assert_eq!(status["reading"], serde_json::Value::Null);
+        assert_eq!(status["settingUp"], serde_json::Value::Null);
+        assert_eq!(status["measured"], json!([]));
+        assert_eq!(
+            serde_json::to_value(local_models::StartStep::Reading).unwrap(),
+            json!("reading")
+        );
+        assert_eq!(
+            serde_json::to_value(local_models::Reading {
+                progress: 0.5,
+                ahead: true
+            })
+            .unwrap(),
+            json!({ "progress": 0.5, "ahead": true })
+        );
+        assert_eq!(
+            serde_json::to_value(RunState::Starting {
+                model: "a".into(),
+                step: local_models::StartStep::Comparing
+            })
+            .unwrap(),
+            json!({ "kind": "starting", "model": "a", "step": "comparing" })
+        );
         assert_eq!(status["engineInstalled"], json!(false));
         let first = &status["models"][0];
         assert_eq!(first["onDisk"], json!({ "kind": "no" }));

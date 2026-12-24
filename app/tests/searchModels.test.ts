@@ -80,6 +80,7 @@ test('progress fraction is clamped and null before the first event', () => {
   assert.match(describeProgress(p), /^Downloading E5 tokenizer/);
   assert.equal(describeProgress({ ...p, phase: 'verifying' }), 'Checking E5 tokenizer matches the official copy…');
   assert.doesNotMatch(describeProgress({ ...p, phase: 'verifying' }), /SHA|sha256|checksum/i);
+  assert.match(describeProgress({ ...p, phase: 'waiting' }), /^Reconnecting · /);
   assert.equal(describeProgress(null), 'Connecting…');
 });
 

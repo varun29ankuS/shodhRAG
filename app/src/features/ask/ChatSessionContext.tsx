@@ -18,10 +18,11 @@ import {
   reduceAll,
 } from '../agent/reducer';
 import type { TranscriptAction, TranscriptState } from '../agent/reducer';
-import { toAgentError } from '../agent/agentApi';
+import { BUILT_IN_EVENT, isBuiltInWait, toAgentError, useTauriEvent } from '../agent/agentApi';
+import { stopTarget } from '../agent/stopRun';
 import { useAgentSession } from '../agent/useAgentSession';
 import { useRuntimeSetup } from '../setup/runtimeSetupHost';
-import type { ContinueFrom, HistoryTurn } from '../agent/agentApi';
+import type { BuiltInWait, ContinueFrom, HistoryTurn } from '../agent/agentApi';
 import type { FocusThread } from '../focus/focusTypes';
 import { metadataWithThreads, threadsFromMetadata } from '../focus/threadStore';
 import { summaryPrompt } from '../focus/summary';
@@ -724,6 +725,12 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   }, [enqueue, offer]);
 
   const api = useAgentSession(onEnvelope);
+  // The answer waits for a built-in model: it shows how far that is.
+  const onBuiltIn = useCallback(({ conversationId, model }: BuiltInWait) => {
+    const live = liveRef.current;
+    if (live && !live.settled && live.conversationId === conversationId) enqueue(live, { type: 'local_model', model }, true);
+  }, [enqueue]);
+  useTauriEvent(BUILT_IN_EVENT, isBuiltInWait, onBuiltIn);
 
   // Release the frame callback on unmount.
   useEffect(() => () => {
@@ -1070,11 +1077,17 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   const cancel = useCallback(() => {
     const live = liveRef.current;
     if (!live || live.settled) return;
-    const { sessionId, runId } = live;
+    const { runId } = live;
+    const target = stopTarget({ sessionId: live.sessionId, startKey: live.conversationId, sent: live.sent });
     live.stopped = true;
     enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
-    // Not sent yet: there is no run to stop, and `runAgent` sends nothing now.
-    if (sessionId === null || !live.sent) return;
+    // Not sent yet: there is no run to stop, and `runAgent` sends nothing now. A built-in
+    // model that starts for it is not needed any more.
+    if (target.kind === 'start') {
+      api.stopStart(target.key).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+    }
+    if (target.kind !== 'run') return;
+    const { sessionId } = target;
     stoppingRef.current?.end();
     let timer: number | null = null;
     let end = () => {};

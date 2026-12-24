@@ -25,14 +25,24 @@ export interface OwnModel {
 }
 
 export interface DownloadProgress {
-  step: 'checking' | 'downloading' | 'unpacking';
+  /** `waiting`: the connection failed and is tried again after a wait. */
+  step: 'checking' | 'downloading' | 'waiting' | 'unpacking';
   bytes: number;
   total: number;
 }
 
+/** The first start measures the graphics and the processor (`comparing`) and reads what every chat begins with (`reading`). */
+export type StartStep = 'loading' | 'comparing' | 'reading';
+
+/** How far the model is with the prompt it reads (0 to 1); `ahead`: before any question. */
+export interface Reading {
+  progress: number;
+  ahead: boolean;
+}
+
 export type RunState =
   | { kind: 'stopped' }
-  | { kind: 'starting'; model: string }
+  | { kind: 'starting'; model: string; step: StartStep }
   | { kind: 'ready'; model: string; processor: 'graphics' | 'cpu' }
   | { kind: 'failed'; model: string; reason: string };
 
@@ -45,8 +55,13 @@ export interface BuiltInStatus {
   own: OwnModel[];
   download: { model: string | null; progress: DownloadProgress | null } | null;
   run: RunState;
+  reading: Reading | null;
   chosen: string | null;
   graphicsFailure: string | null;
+  /** The model a card sets up now, in this window or another. */
+  settingUp: string | null;
+  /** The models whose speed was compared: they can be measured again. */
+  measured: string[];
 }
 
 /** What the person asked for in this window, while it runs and after it failed. */
@@ -54,7 +69,7 @@ export interface BuiltInRequest {
   /** The model being set up now. */
   using: string | null;
   /** The agent runtime's download, which comes first when it is missing. */
-  runtime: { bytes: number; total: number } | null;
+  runtime: { bytes: number; total: number; waiting: boolean } | null;
   /** What is running for it is being stopped. */
   stopping: boolean;
   /** Why the last request failed, and the model it was for (none: a picked file). */
@@ -75,8 +90,10 @@ export type ModelState =
   | { kind: 'missing' }
   | { kind: 'downloading'; progress: DownloadProgress | null; stopping: boolean }
   /** The agent runtime, which gives the model its tools, is downloading. */
-  | { kind: 'runtime'; bytes: number; total: number; stopping: boolean }
-  | { kind: 'starting'; stopping: boolean }
+  | { kind: 'runtime'; bytes: number; total: number; waiting: boolean; stopping: boolean }
+  | { kind: 'starting'; step: StartStep; stopping: boolean }
+  /** It reads what every chat begins with, so the first answer is quick. */
+  | { kind: 'reading'; progress: number; stopping: boolean }
   /** It answers; `processor` is null while it is unloaded (it starts with the next question). */
   | { kind: 'ready'; processor: 'graphics' | 'cpu' | null }
   | { kind: 'failed'; reason: string };
@@ -88,6 +105,10 @@ export interface ModelEntry {
   offered: OfferedModel | null;
   own: OwnModel | null;
   recommended: boolean;
+  /** A card asked for what runs now, so its Stop ends it; a chat's start is stopped in the chat. */
+  stoppable: boolean;
+  /** Its speed was compared. */
+  measured: boolean;
   state: ModelState;
 }
 
@@ -111,7 +132,11 @@ function stateOf(id: string, disk: OnDisk, found: boolean, status: BuiltInStatus
     return { kind: 'downloading', progress: download.progress, stopping: request.stopping };
   }
   if (request.using === id && request.runtime) return { kind: 'runtime', ...request.runtime, stopping: request.stopping };
-  if ((run.kind === 'starting' && run.model === id) || request.using === id) return { kind: 'starting', stopping: request.stopping };
+  if (run.kind === 'starting' && run.model === id) {
+    if (run.step === 'reading') return { kind: 'reading', progress: status.reading?.progress ?? 0, stopping: request.stopping };
+    return { kind: 'starting', step: run.step, stopping: request.stopping };
+  }
+  if (request.using === id) return { kind: 'starting', step: 'loading', stopping: request.stopping };
   if (request.failure?.model === id) return { kind: 'failed', reason: request.failure.reason };
   if (run.kind === 'failed' && run.model === id) return { kind: 'failed', reason: run.reason };
   if (!found) return { kind: 'missing' };
@@ -133,6 +158,10 @@ export function settled(status: BuiltInStatus, request: BuiltInRequest): BuiltIn
  * failed, else the recommended one; every other model below it.
  */
 export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQUEST): BuiltInCardView {
+  const run = (id: string) => ({
+    stoppable: status.download !== null || request.using === id || status.settingUp === id,
+    measured: status.measured.includes(id),
+  });
   const entries: ModelEntry[] = [
     ...status.models.map(m => ({
       id: m.id,
@@ -140,6 +169,7 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
       offered: m,
       own: null,
       recommended: m.id === status.recommended,
+      ...run(m.id),
       state: stateOf(m.id, m.onDisk, true, status, request),
     })),
     ...status.own.map(m => ({
@@ -148,13 +178,14 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
       offered: null,
       own: m,
       recommended: false,
+      ...run(m.id),
       state: stateOf(m.id, { kind: 'yes' }, m.found, status, request),
     })),
   ];
   const inState = (...kinds: ModelState['kind'][]) => entries.find(e => kinds.includes(e.state.kind));
   const main =
     inState('downloading', 'runtime') ??
-    inState('starting') ??
+    inState('starting', 'reading') ??
     entries.find(e => e.id === status.chosen) ??
     inState('failed') ??
     entries.find(e => e.recommended) ??
@@ -175,6 +206,16 @@ export function cardView(status: BuiltInStatus, request: BuiltInRequest = NO_REQ
 /** `4.7 GB`, as the backend and the model pages write sizes. */
 export function gigabytes(bytes: number, format: (n: number) => string): string {
   return `${format(Math.round(bytes / 1e8) / 10)} GB`;
+}
+
+/** What a chat of a built-in model waits for. */
+export type ChatWait = { kind: 'comparing' } | { kind: 'reading'; percent: number };
+
+/** What the chat waits for, when its `model` is a built-in one; null when it waits for none, or its model is not known. */
+export function chatWait(run: RunState | null, reading: Reading | null, model: string | null): ChatWait | null {
+  if (!model?.startsWith('shodh-builtin/')) return null;
+  if (run?.kind === 'starting' && run.step === 'comparing') return { kind: 'comparing' };
+  return reading && { kind: 'reading', percent: percent({ bytes: reading.progress, total: 1 }) };
 }
 
 /** How far a download is, 0 to 100. */

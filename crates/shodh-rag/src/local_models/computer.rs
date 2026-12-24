@@ -25,6 +25,12 @@ pub fn free_space(path: &Path) -> std::io::Result<u64> {
     platform::free_space(existing)
 }
 
+/// Whether the computer slows itself down to spare its battery: nothing measured now
+/// holds later.
+pub fn saves_battery() -> bool {
+    platform::saves_battery()
+}
+
 fn memory_bytes() -> Option<u64> {
     platform::memory_bytes().filter(|bytes| *bytes > 0)
 }
@@ -35,7 +41,16 @@ mod platform {
 
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    pub fn saves_battery() -> bool {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        // SAFETY: `status` is writable.
+        let read = unsafe { GetSystemPowerStatus(&mut status) };
+        // Battery saver: 1 while it is on.
+        read.is_ok() && status.SystemStatusFlag == 1
+    }
 
     pub fn memory_bytes() -> Option<u64> {
         let mut status = MEMORYSTATUSEX {
@@ -68,6 +83,12 @@ mod platform {
 mod platform {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+
+    /// The power mode of Linux desktops; a Mac's models always run on its graphics.
+    pub fn saves_battery() -> bool {
+        std::fs::read_to_string("/sys/firmware/acpi/platform_profile")
+            .is_ok_and(|profile| profile.trim() == "low-power")
+    }
 
     pub fn memory_bytes() -> Option<u64> {
         // SAFETY: reads two constants of the running system.

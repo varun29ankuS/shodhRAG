@@ -27,8 +27,6 @@ struct Case {
     projects: Vec<Value>,
     #[serde(default)]
     waits: Vec<Wait>,
-    #[serde(default)]
-    duplicates: Vec<(String, String)>,
     want: Vec<Want>,
 }
 
@@ -125,7 +123,6 @@ fn review_rules_match_the_fixture_table() {
             links: &links,
             projects: &projects,
             waits: &waits,
-            duplicates: &case.duplicates,
             now,
             today: table.today,
         });
@@ -163,7 +160,6 @@ fn key_of(rule: Rule, tasks: &[TodoItem], links: &[TaskLinkView]) -> Option<Stri
         links,
         projects: &[],
         waits: &[],
-        duplicates: &[],
         now: noon(today),
         today,
     };
@@ -208,6 +204,93 @@ fn a_findings_key_follows_the_facts_that_fired_it() {
     assert!(blocked.is_some());
     tasks[1].due_date = Some("2026-12-21".to_string());
     assert_ne!(key_of(Rule::DueBeforeBlocker, &tasks, &links), blocked);
+}
+
+#[derive(Deserialize)]
+struct TitlePair {
+    a: String,
+    b: String,
+    /// Whether a person calls them the same task.
+    duplicate: bool,
+    /// Whether the rule does, for a duplicate.
+    caught: Option<bool>,
+}
+
+fn same_title(a: &str, b: &str) -> bool {
+    title_key(a) == title_key(b)
+}
+
+/// No near miss is ever called a duplicate; which duplicates the rule catches is pinned
+/// pair by pair.
+#[test]
+fn the_same_words_rule_rejects_every_near_miss_of_the_labelled_titles() {
+    let pairs: Vec<TitlePair> =
+        serde_json::from_str(include_str!("fixtures/duplicate_titles.json")).unwrap();
+    let duplicates = pairs.iter().filter(|p| p.duplicate).count();
+    assert_eq!((duplicates, pairs.len()), (30, 60));
+    for pair in &pairs {
+        let same = same_title(&pair.a, &pair.b);
+        if pair.duplicate {
+            assert_eq!(Some(same), pair.caught, "{} | {}", pair.a, pair.b);
+        } else {
+            assert!(!same, "{} | {}", pair.a, pair.b);
+        }
+    }
+    let caught = pairs.iter().filter(|p| p.caught == Some(true)).count();
+    assert_eq!(caught, 10);
+}
+
+#[test]
+fn titles_of_the_same_words_are_the_same() {
+    for (a, b) in [
+        ("Run the baselines", "RUN BASELINES!"),
+        ("Review the contract draft", "Review draft contract."),
+        ("  Weekly   report ", "weekly report"),
+        ("Fix the “login” bug", "Fix login bug"),
+        ("Don’t ship on Friday", "don't ship on Friday"),
+        ("Reply to the reviewer", "Reply to reviewer"),
+        ("TEST", "test"),
+        ("!!!", " !!! "),
+        ("रिपोर्ट भेजो", " रिपोर्ट  भेजो।"),
+        ("रिपोर्ट कल भेजो", "कल रिपोर्ट भेजो"),
+    ] {
+        assert!(same_title(a, b), "{a} | {b}");
+    }
+}
+
+#[test]
+fn a_word_a_sign_or_an_order_that_matters_tells_titles_apart() {
+    for (a, b) in [
+        ("Move to A", "Move from A"),
+        ("Move to A", "Move to B"),
+        ("Turn on X", "Turn off X"),
+        ("Sign in", "Sign out"),
+        ("Write section A", "Write section"),
+        ("Pay for Asha", "Pay Asha"),
+        ("Add to cart", "Add cart"),
+        ("Email Asha about Ben", "Email Ben about Asha"),
+        (
+            "Migrate from Postgres to MySQL",
+            "Migrate from MySQL to Postgres",
+        ),
+        ("Call Asha, email Ben", "Email Asha, call Ben"),
+        ("Asha: call Ben", "Ben: call Asha"),
+        ("Merge A → B", "Merge B → A"),
+        ("Learn C", "Learn C++"),
+        ("Release 1.2", "Release 2.1"),
+        ("Set offset 5", "Set offset -5"),
+        ("Cut the 5' pipe", "Cut the 5\" pipe"),
+        ("Send the report", "Do not send the report"),
+        ("Fix login, not signup", "Fix signup, not login"),
+        ("The test", "Test"),
+        ("!!!", "???"),
+        ("मीरा को फ़ोन करो", "रवि को फ़ोन करो"),
+        ("दिल्ली से मुंबई टिकट", "मुंबई से दिल्ली टिकट"),
+        ("रिपोर्ट भेजो", "रिपोर्ट मत भेजो"),
+        ("दिन लिखो", "दीन लिखो"),
+    ] {
+        assert!(!same_title(a, b), "{a} | {b}");
+    }
 }
 
 #[test]

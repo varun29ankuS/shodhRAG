@@ -1,4 +1,3 @@
-use super::testing::NoTitles;
 use super::*;
 use chrono::NaiveDate;
 use shodh_rag::engine::lease::lease_cutoff;
@@ -54,29 +53,19 @@ pub(super) fn friday() -> DateTime<Utc> {
 
 /// A review over a new `shodh.db`, its lane open, its job made at `now`.
 pub(super) async fn env_at(now: DateTime<Utc>) -> Env {
-    env_with(now, Arc::new(NoTitles)).await
-}
-
-/// As [`env_at`], with `titles` as the search model.
-pub(super) async fn env_with(now: DateTime<Utc>, titles: Arc<dyn TitleModel>) -> Env {
-    let e = env_without_tasks(now, titles).await;
+    let e = env_without_tasks(now).await;
     let db = TaskDb::open(&e.dir.path().join("shodh.db"), None).unwrap();
     crate::task_db::use_database(e.dir.path(), Arc::new(db));
     e
 }
 
-async fn env_without_tasks(now: DateTime<Utc>, titles: Arc<dyn TitleModel>) -> Env {
+async fn env_without_tasks(now: DateTime<Utc>) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(EngineStore::open(&dir.path().join("shodh.db"), None).unwrap());
     let clock = Arc::new(TestClock(Mutex::new(now)));
     let engine = Arc::new(Engine::with_clock(store, clock.clone(), "review-test"));
     let sink = Arc::new(RecordingSink::default());
-    let review = Arc::new(Review::new(
-        engine.clone(),
-        dir.path(),
-        sink.clone(),
-        titles,
-    ));
+    let review = Arc::new(Review::new(engine.clone(), dir.path(), sink.clone()));
     review.ensure_job().await.unwrap();
     review.open();
     Env {
@@ -255,12 +244,7 @@ async fn an_empty_review_runs_again_when_the_first_task_appears() {
     assert_eq!(e.latest().state, RunState::Skipped);
     let runs = e.runs().len();
     e.add("Draft memo", None);
-    let restarted = Arc::new(Review::new(
-        e.engine.clone(),
-        e.dir.path(),
-        e.sink.clone(),
-        Arc::new(NoTitles),
-    ));
+    let restarted = Arc::new(Review::new(e.engine.clone(), e.dir.path(), e.sink.clone()));
     restarted.open();
     e.clock.set(local(2026, 12, 12, 10, 0));
     restarted.tick().await.unwrap();
@@ -273,12 +257,7 @@ async fn a_first_task_added_while_the_last_review_is_read_is_not_missed() {
     let e = env_at(friday()).await;
     e.tick_at(friday()).await;
     assert_eq!(e.latest().state, RunState::Skipped);
-    let restarted = Arc::new(Review::new(
-        e.engine.clone(),
-        e.dir.path(),
-        e.sink.clone(),
-        Arc::new(NoTitles),
-    ));
+    let restarted = Arc::new(Review::new(e.engine.clone(), e.dir.path(), e.sink.clone()));
     restarted.open();
     // The tasks cannot be read while they are held here; the review must be listening for
     // a first one by then.
@@ -326,7 +305,7 @@ async fn a_review_asked_for_that_could_not_start_is_still_asked_for() {
 
 #[tokio::test]
 async fn no_task_database_skips_with_a_reason() {
-    let e = env_without_tasks(friday(), Arc::new(NoTitles)).await;
+    let e = env_without_tasks(friday()).await;
     e.tick_at(friday()).await;
     assert_eq!(e.latest().state, RunState::Skipped);
     assert_eq!(
@@ -334,6 +313,101 @@ async fn no_task_database_skips_with_a_reason() {
         Some("Tasks are not in the database yet.")
     );
     assert!(e.sink.told().posted.is_empty());
+}
+
+/// The duplicates of the latest review, as (newer, older).
+fn duplicates(e: &Env) -> Vec<(String, String)> {
+    e.findings()
+        .into_iter()
+        .map(|f| {
+            assert_eq!(f.found.rule, Rule::Duplicate);
+            (f.found.task_id, f.found.other_id.unwrap())
+        })
+        .collect()
+}
+
+fn add_to(e: &Env, title: &str, project: Option<&str>) -> String {
+    e.calendar()
+        .update(|d| {
+            d.insert_task(NewTask {
+                title: title.to_string(),
+                workspace_id: Some("w".to_string()),
+                project: project.map(str::to_string),
+                ..NewTask::default()
+            })
+        })
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn duplicates_pair_titles_within_a_project_only() {
+    let e = env_at(friday()).await;
+    let first = add_to(&e, "Run baselines", Some("Alpha"));
+    let again = add_to(&e, "  Run the BASELINES ", Some("Alpha"));
+    let third = add_to(&e, "Baselines run.", Some("Alpha"));
+    let ablations = add_to(&e, "Run ablations", Some("Alpha"));
+    // The same words in another project, in none, and as pairs already told apart.
+    add_to(&e, "Run baselines", Some("Beta"));
+    add_to(&e, "Run baselines", None);
+    add_to(&e, "Run baselines", None);
+    let related = add_to(&e, "Write intro", Some("Gamma"));
+    let other = add_to(&e, "Write the intro", Some("Gamma"));
+    let db = e.calendar().task_db().unwrap().clone();
+    db.link(&related, "relates", &other, &crate::task_db::Actor::user())
+        .unwrap();
+    let parent = add_to(&e, "Draft memo", Some("Delta"));
+    let child = add_to(&e, "Draft the memo", Some("Delta"));
+    let sub_issue = TaskPatch {
+        parent_id: Some(Some(parent)),
+        ..TaskPatch::default()
+    };
+    e.patch(&child, &sub_issue);
+    e.tick_at(friday()).await;
+    assert_eq!(
+        duplicates(&e),
+        [
+            (again.clone(), first.clone()),
+            (third.clone(), first.clone())
+        ],
+        "each against the oldest"
+    );
+    assert_eq!(
+        e.latest().summary.as_deref(),
+        Some("2 suggestions (2 duplicate)")
+    );
+
+    // Titles are read as they are at each review.
+    let rename = |title: &str| TaskPatch {
+        title: Some(title.to_string()),
+        ..TaskPatch::default()
+    };
+    e.patch(&again, &rename("Run the baselines twice"));
+    e.patch(&ablations, &rename("Run the baselines"));
+    e.nine_on(12).await;
+    assert_eq!(duplicates(&e), [(third, first.clone()), (ablations, first)]);
+}
+
+#[tokio::test]
+async fn a_large_projects_duplicates_are_found() {
+    let e = env_at(friday()).await;
+    let first = add_to(&e, "Run baselines", Some("Archive"));
+    e.calendar()
+        .update(|d| {
+            for i in 0..600 {
+                d.insert_task(NewTask {
+                    title: format!("Task {i}"),
+                    workspace_id: Some("w".to_string()),
+                    project: Some("Archive".to_string()),
+                    ..NewTask::default()
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let again = add_to(&e, "Run the baselines", Some("Archive"));
+    e.tick_at(friday()).await;
+    assert_eq!(duplicates(&e), [(again, first)]);
 }
 
 #[tokio::test]
@@ -418,15 +492,7 @@ async fn a_resumed_run_makes_no_second_finding() {
     let Look::Loaded(tables, loaded) = e.review.look().await.unwrap() else {
         panic!("the tasks are there");
     };
-    conclude(
-        &tables,
-        &loaded,
-        &Duplicates::default(),
-        "r1",
-        Cause::Schedule,
-        friday(),
-    )
-    .unwrap();
+    conclude(&tables, &loaded, "r1", Cause::Schedule, friday()).unwrap();
     let first = e.findings();
     assert_eq!(first.len(), 1);
 

@@ -13,8 +13,8 @@ use shodh_rag::inbox::NewInboxItem;
 use super::help::{local_day, waits_for_model};
 use super::rules::Rules;
 use super::store::{
-    Cause, DuplicatesSkipped, FactKey, Finding, FindingMove, FindingState, Fix, FixField,
-    PassReason, PassState, ReviewStore, Rule,
+    Cause, FactKey, Finding, FindingMove, FindingState, Fix, FixField, PassReason, PassState,
+    ReviewStore, Rule,
 };
 use super::{blocking, load, look, told, Loaded, Look, Review, REVIEW_JOB};
 use crate::calendar_store::{CalendarError, CalendarStore, TaskPatch, TodoItem};
@@ -93,7 +93,6 @@ pub struct ReviewToday {
     pub decided: usize,
     /// Issues past the most a review keeps.
     pub more: usize,
-    pub(super) duplicates_skipped: Option<DuplicatesSkipped>,
     pub next_at: Option<String>,
     /// `None` when the model was not to help, and while it answers.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -594,7 +593,6 @@ fn standing(run: Option<&Run>) -> ReviewToday {
         total: 0,
         decided: 0,
         more: 0,
-        duplicates_skipped: None,
         next_at: None,
         model_help: None,
     }
@@ -613,8 +611,7 @@ fn add_findings(
     let findings = store.findings(&run.run_id)?;
     today.total = findings.len();
     today.more = run.more;
-    today.duplicates_skipped = run.duplicates_skipped;
-    let rules = Rules::new(loaded.facts(&[], now));
+    let rules = Rules::new(loaded.facts(now));
     let words = words_for(store, &run.run_id)?;
     let mut went_stale = false;
     for finding in &findings {

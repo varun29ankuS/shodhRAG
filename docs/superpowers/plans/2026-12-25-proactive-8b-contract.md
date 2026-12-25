@@ -15,12 +15,14 @@ the current release. 8a is merged.
    `an_empty_review_runs_again_when_the_first_task_appears`.
 3. **Start-up stays untouched.** `ensure_job` does one indexed read and at most one write. The first review
    waits until the window has mounted and the search warm-up has ended (or was not needed). Nothing of the
-   review runs inside `.setup()` beyond making the job. The embedder is never loaded unless some project holds
-   two or more open tasks with a title pair not yet compared.
+   review runs inside `.setup()` beyond making the job. No model is loaded for the
+   checks.
 4. **At risk moves to `app/src-tauri/src/task_risk.rs`**; both `agent_tools/issues.rs` and
    `agent_tools/calendar.rs` import it. The table tests move unchanged.
-5. **Duplicates are built last**, in a commit of their own, so the measured 0.90 cutoff can't hold up the rest.
-   If the labelled fixture fails, stop and report the numbers. Never tune the cutoff or the fixture.
+5. **Duplicates are titles of the same words.** The 0.90 cutoff on E5 failed on the labelled pairs: 16 of 30 near
+   misses scored over it ("Reply to reviewer 2 | 3": 0.96), above some real duplicates, so no cutoff works. The
+   user chose the same-words rule instead (parent plan, "Duplicates"). `duplicatesSkipped`, the title vectors and
+   the 500-issue limit are gone: every project is checked, on every computer.
 
 ## Commands (JSON is camelCase)
 
@@ -53,7 +55,6 @@ interface ReviewToday {
   total: number;                          // findings the run made
   decided: number;                        // applied + dismissed
   more: number;                           // at-risk issues beyond the 20
-  duplicatesSkipped: 'no_models' | 'too_many' | null;
   nextAt: string | null;
 }
 ```

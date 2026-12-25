@@ -8,7 +8,6 @@ use shodh_rag::engine::runner::Engine;
 use shodh_rag::engine::store::Trigger;
 
 use super::super::store::Cause;
-use super::super::testing::NoTitles;
 use super::super::tests::{env_at, friday, Env};
 use super::*;
 use crate::automations::testing::FakeEnv;
@@ -71,13 +70,8 @@ impl ModelHelp for FakeHelp {
 }
 
 fn restarted(e: &Env, help: &Arc<FakeHelp>) -> Arc<Review> {
-    let review = Review::new(
-        e.engine.clone(),
-        e.dir.path(),
-        e.sink.clone(),
-        Arc::new(NoTitles),
-    )
-    .with_model_help(help.clone());
+    let review =
+        Review::new(e.engine.clone(), e.dir.path(), e.sink.clone()).with_model_help(help.clone());
     review.open();
     Arc::new(review)
 }

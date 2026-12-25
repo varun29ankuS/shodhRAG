@@ -11,7 +11,6 @@
 
 pub mod commands;
 mod decide;
-mod duplicates;
 pub(crate) mod help;
 mod pass;
 mod rules;
@@ -38,8 +37,6 @@ use tauri::{AppHandle, Emitter};
 use crate::agent_tools::CalendarChange;
 use crate::calendar_store::{is_closed, CalendarStore, TodoItem};
 use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
-use duplicates::Duplicates;
-pub(crate) use duplicates::{AppTitles, TitleModel};
 use help::{Ending, ModelHelp};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
 pub(crate) use store::FindingMove;
@@ -155,7 +152,6 @@ pub struct Review {
     engine: Arc<Engine>,
     data_dir: PathBuf,
     sink: Arc<dyn ReviewSink>,
-    titles: Arc<dyn TitleModel>,
     /// The model help; `None` where there is none to turn on.
     help: Option<Arc<dyn ModelHelp>>,
     lane: Mutex<Lane>,
@@ -173,11 +169,8 @@ struct Loaded {
 }
 
 impl Loaded {
-    fn facts<'a>(&'a self, duplicates: &'a [(String, String)], now: DateTime<Utc>) -> Facts<'a> {
-        Facts {
-            duplicates,
-            ..self.facts_over(&self.tasks, now)
-        }
+    fn facts(&self, now: DateTime<Utc>) -> Facts<'_> {
+        self.facts_over(&self.tasks, now)
     }
 
     /// The facts with other tasks in place of those read: the ones about to be changed.
@@ -187,7 +180,6 @@ impl Loaded {
             links: &self.links,
             projects: &self.projects,
             waits: &self.waits,
-            duplicates: &[],
             now,
             today: now.with_timezone(&Local).date_naive(),
         }
@@ -283,17 +275,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Review {
-    pub(crate) fn new(
-        engine: Arc<Engine>,
-        data_dir: &Path,
-        sink: Arc<dyn ReviewSink>,
-        titles: Arc<dyn TitleModel>,
-    ) -> Self {
+    pub(crate) fn new(engine: Arc<Engine>, data_dir: &Path, sink: Arc<dyn ReviewSink>) -> Self {
         Self {
             engine,
             data_dir: data_dir.to_path_buf(),
             sink,
-            titles,
             help: None,
             lane: Mutex::new(Lane::default()),
             telling: tokio::sync::Mutex::new(()),
@@ -517,22 +503,18 @@ impl Review {
         }
         // This review sees the task that asked for another.
         self.await_no_first_task();
-        let duplicates = duplicates::find(&store, self.titles.as_ref(), &loaded, now).await?;
         let run_id = run.id.clone();
-        let note = duplicates.note.clone();
         // Let go before the model's turn, which may take as long as it likes.
         let summary = {
             let _telling = self.telling.lock().await;
             let (summary, told) =
-                blocking(move || conclude(&store, &loaded, &duplicates, &run_id, cause, now))
-                    .await?;
+                blocking(move || conclude(&store, &loaded, &run_id, cause, now)).await?;
             self.tell(told).await;
             summary
         };
         let ending = Ending {
             run_id: run.id.clone(),
             summary,
-            note,
         };
         Ok(self.help(run, ending).await)
     }
@@ -551,7 +533,6 @@ impl Review {
             cause,
             empty: true,
             more: 0,
-            duplicates_skipped: None,
         };
         let _telling = self.telling.lock().await;
         let had_its_turn = blocking(move || {
@@ -628,13 +609,12 @@ fn load(db: &TaskDb, engine: &EngineStore, tasks: Vec<TodoItem>) -> Result<Loade
 fn conclude(
     store: &ReviewStore,
     loaded: &Loaded,
-    duplicates: &Duplicates,
     run_id: &str,
     cause: Cause,
     now: DateTime<Utc>,
 ) -> Result<(String, Option<NewInboxItem>), String> {
     let dismissed = store.dismissed(now)?;
-    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(&duplicates.pairs, now))
+    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(now))
         .findings()
         .into_iter()
         .filter(|f| !dismissed.contains(&f.fact_key()))
@@ -647,34 +627,23 @@ fn conclude(
             cause,
             empty: false,
             more,
-            duplicates_skipped: duplicates.skipped,
         },
         &found,
         now,
     )?;
     store.prune(now)?;
-    wrap_up(store, run_id, duplicates.note.as_deref())
+    wrap_up(store, run_id)
 }
 
-/// The summary of a recorded run and what the Inbox shows of it. `note` is what it did not
-/// check.
-fn wrap_up(
-    store: &ReviewStore,
-    run_id: &str,
-    note: Option<&str>,
-) -> Result<(String, Option<NewInboxItem>), String> {
+/// The summary of a recorded run and what the Inbox shows of it.
+fn wrap_up(store: &ReviewStore, run_id: &str) -> Result<(String, Option<NewInboxItem>), String> {
     let states: Vec<(Rule, FindingState)> = store
         .findings(run_id)?
         .iter()
         .map(|f| (f.found.rule, f.state))
         .collect();
     let rules: Vec<Rule> = states.iter().map(|(rule, _)| *rule).collect();
-    let mut summary = summary(&rules);
-    if let Some(note) = note {
-        summary.push_str(". ");
-        summary.push_str(note);
-    }
-    Ok((summary, told(&states)))
+    Ok((summary(&rules), told(&states)))
 }
 
 struct ReviewHandler {
@@ -739,21 +708,11 @@ pub(crate) mod testing {
         fn changed(&self) {}
     }
 
-    /// A computer without the search models.
-    pub struct NoTitles;
-
-    #[async_trait]
-    impl TitleModel for NoTitles {
-        async fn embed(&self, _titles: Vec<String>) -> Result<Option<Vec<Vec<f32>>>, String> {
-            Ok(None)
-        }
-    }
-
     /// The review of the tasks in `dir`, its lane open; [`Review::ensure_job`] makes its job.
     pub fn review(dir: &Path, clock: Arc<crate::task_repeat::testing::TestClock>) -> Review {
         let store = Arc::new(EngineStore::open(&dir.join("shodh.db"), None).unwrap());
         let engine = Arc::new(Engine::with_clock(store, clock, "agent-review-test"));
-        let review = Review::new(engine, dir, Arc::new(QuietSink), Arc::new(NoTitles));
+        let review = Review::new(engine, dir, Arc::new(QuietSink));
         review.open();
         review
     }

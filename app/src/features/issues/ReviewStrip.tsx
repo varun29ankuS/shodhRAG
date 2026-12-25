@@ -178,10 +178,9 @@ export function ReviewStrip({ review, stacked, onOpen, onAtRisk }: ReviewStripPr
       {view.expanded && (
         <>
           <ReviewRows id={rowsId} review={review} stacked={stacked} onOpen={onOpen} />
-          {(view.more > 0 || view.note) && (
-            <div className="px-3 py-1 flex items-center gap-3 min-w-0 border-t border-shodh-border">
+          {more && (
+            <div className="px-3 py-1 flex items-center min-w-0 border-t border-shodh-border">
               {more}
-              {view.note && <span className="min-w-0 truncate text-caption text-shodh-text-muted" title={view.note}>{view.note}</span>}
             </div>
           )}
         </>

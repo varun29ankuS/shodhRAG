@@ -1,5 +1,4 @@
 use super::super::store::DISMISSED_DAYS;
-use super::super::testing::NoTitles;
 use super::super::tests::{due, env_at, friday, status, Env};
 use super::super::ReviewSink;
 use super::*;
@@ -32,7 +31,7 @@ fn history(e: &Env, id: &str) -> Vec<TaskChange> {
 }
 
 /// Two tasks of one project whose titles say the same, and a review that found the newer
-/// one: seeded as the duplicates check stores it. Returns (older, newer, finding id).
+/// one: seeded as the review stores it. Returns (older, newer, finding id).
 async fn duplicate(e: &Env) -> (TodoItem, TodoItem, String) {
     let new = |title: &str| {
         e.calendar()
@@ -52,7 +51,7 @@ async fn duplicate(e: &Env) -> (TodoItem, TodoItem, String) {
     let Look::Loaded(store, loaded) = e.review.look().await.unwrap() else {
         panic!("the tasks are there");
     };
-    let found = Rules::new(loaded.facts(&[], friday()))
+    let found = Rules::new(loaded.facts(friday()))
         .check(Rule::Duplicate, &newer.id, Some(&older.id))
         .unwrap();
     let run = super::super::store::ReviewRun {
@@ -60,7 +59,6 @@ async fn duplicate(e: &Env) -> (TodoItem, TodoItem, String) {
         cause: Cause::Schedule,
         empty: false,
         more: 0,
-        duplicates_skipped: None,
     };
     assert!(store.record(&run, &[found], friday()).unwrap());
     let id = store.findings("seeded").unwrap().remove(0).id;
@@ -103,7 +101,6 @@ async fn todays_review_has_the_shape_the_page_reads() {
             "total": 1,
             "decided": 0,
             "more": 0,
-            "duplicatesSkipped": null,
             "nextAt": timestamp(crate::task_repeat::testing::local(2026, 12, 12, 9, 0)),
         })
     );
@@ -333,12 +330,7 @@ async fn two_quick_decisions_leave_the_item_of_the_later_one() {
     e.tick_at(friday()).await;
     let findings = e.review.today().await.unwrap().findings;
     let inbox = Arc::new(SlowInbox::default());
-    let review = Arc::new(Review::new(
-        e.engine.clone(),
-        e.dir.path(),
-        inbox.clone(),
-        Arc::new(NoTitles),
-    ));
+    let review = Arc::new(Review::new(e.engine.clone(), e.dir.path(), inbox.clone()));
     let apply = |id: &str| {
         let (review, id) = (review.clone(), id.to_string());
         tokio::spawn(async move { review.apply(id).await })

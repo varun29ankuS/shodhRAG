@@ -14,7 +14,6 @@ import {
   REVIEW_UNDO_MS,
   REVIEW_WAIT_MS,
   applyTip,
-  duplicatesNote,
   firstStrip,
   fixWords,
   helpNote,
@@ -45,7 +44,7 @@ const finding = (id: string, fields: Partial<ReviewFinding> = {}): ReviewFinding
 
 const review = (findings: ReviewFinding[], fields: Partial<ReviewToday> = {}): ReviewToday => ({
   state: 'done', runId: 'run-1', finishedAt: NINE, summary: null, error: null, findings, total: findings.length,
-  decided: 0, more: 0, duplicatesSkipped: null, nextAt: null, ...fields,
+  decided: 0, more: 0, nextAt: null, ...fields,
 });
 
 const read = (today: ReviewToday, fields: { hiddenRun?: string | null; asked?: boolean } = {}): StripAction =>
@@ -69,7 +68,7 @@ const failed: ReviewToday = review([], { state: 'failed', runId: 'run-2', error:
 test('the answer is read field by field; what this build does not know is left out', () => {
   const wire = {
     state: 'done', runId: 'run-1', finishedAt: NINE, summary: '1 suggestion', error: null, total: 3, decided: 1, more: 6,
-    duplicatesSkipped: 'no_models', nextAt: null,
+    nextAt: null,
     findings: [
       { id: 'f1', rule: 'duplicate', state: 'open', subjectKind: 'task', subjectId: 't1', key: 'THE-18', title: 'Run baselines again', reason: 'Looks like THE-15', otherId: 't0', fix: { field: 'duplicate', value: 't0', otherKey: 'THE-15' } },
       { id: 'f2', rule: 'a_newer_rule', state: 'open', subjectKind: 'task', subjectId: 't2', title: 'x' },
@@ -82,7 +81,7 @@ test('the answer is read field by field; what this build does not know is left o
   assert.ok(today);
   assert.deepEqual(today.findings.map(f => f.id), ['f1']);
   assert.deepEqual(today.findings[0].fix, { field: 'duplicate', value: 't0', otherKey: 'THE-15' });
-  assert.deepEqual([today.total, today.decided, today.more, today.duplicatesSkipped], [3, 1, 6, 'no_models']);
+  assert.deepEqual([today.total, today.decided, today.more], [3, 1, 6]);
   assert.equal(parseReview({ ...wire, state: 'paused' }), null);
   assert.equal(parseReview(null), null);
   // A command's answer keeps its state; one that cannot be read is no answer.
@@ -166,16 +165,11 @@ test('checking shows only on a strip already on screen, over the rows it has', (
   assert.deepEqual(ids(expanded), ['12', '15', '18', '7']);
 });
 
-test('duplicates not checked, and the issues beyond the list, are said', () => {
-  const today = review(FOUR, { duplicatesSkipped: 'no_models', more: 6 });
+test('the issues beyond the list are said', () => {
+  const today = review(FOUR, { more: 6 });
   const shown = view(run(opened(today), { type: 'toggle' }));
-  assert.equal(shown.note, 'Duplicates not checked: search models not installed');
   assert.equal(shown.more, 6);
   assert.equal(moreWords(6), '6 more in At risk');
-  assert.equal(duplicatesNote(review([], { duplicatesSkipped: 'too_many' })), 'Duplicates not checked: too many issues');
-  assert.equal(duplicatesNote(review([])), null);
-  // Nothing to fix still says what was not checked.
-  assert.equal(view(opened(review([], { duplicatesSkipped: 'no_models' }))).tip, 'Duplicates not checked: search models not installed');
 });
 
 test("the model's help: its words and suggestions are read, and what it could not do is said", () => {

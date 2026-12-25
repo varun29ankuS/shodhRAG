@@ -215,9 +215,8 @@ impl EngineState {
                 let dir = crate::profile::app_data_dir(app)
                     .map_err(|e| format!("Failed to get app data directory: {e}"))?;
                 let sink = Arc::new(crate::review::TauriSink { app: app.clone() });
-                let titles = Arc::new(crate::review::AppTitles { app: app.clone() });
                 let help = Arc::new(crate::review::help::AppHelp::new(app.clone()));
-                let review = Review::new(engine, &dir, sink, titles).with_model_help(help);
+                let review = Review::new(engine, &dir, sink).with_model_help(help);
                 Ok(Arc::new(review))
             })
             .await
@@ -1200,7 +1199,6 @@ mod tests {
             engine.clone(),
             dir.path(),
             Arc::new(QuietReview),
-            Arc::new(crate::review::testing::NoTitles),
         ));
         review.ensure_job().await.unwrap();
         let repeats = recording(JobKind::TaskRepeat);
@@ -1245,7 +1243,6 @@ mod tests {
             engine.clone(),
             dir.path(),
             Arc::new(QuietReview),
-            Arc::new(crate::review::testing::NoTitles),
         ));
         let dispatcher = Dispatcher::new(engine);
         let lane = ReviewLane::default();

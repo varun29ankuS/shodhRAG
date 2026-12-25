@@ -644,8 +644,6 @@ export const en = {
   "tasks.review.due": "Due {date}",
   "tasks.review.dueMoved": "Due moved to {date}",
   "tasks.review.duplicateTip": "Cancel it and link it to {key}; Undo puts it back",
-  "tasks.review.duplicatesNoModels": "Duplicates not checked: search models not installed",
-  "tasks.review.duplicatesTooMany": "Duplicates not checked: too many issues",
   "tasks.review.helpChat": "Chat needed the calls",
   "tasks.review.helpFailed": "model help failed",
   "tasks.review.helpLocalOnly": "Local-only is on",

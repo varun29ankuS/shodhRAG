@@ -66,7 +66,7 @@ const NOW = new Date(2025, 11, 11, 10, 30);
 const at = (day: number) => new Date(2025, 11, day, 9, 0).toISOString();
 const today = (fields: Partial<ReviewToday>): ReviewToday => ({
   state: 'done', runId: 'run-1', finishedAt: at(11), summary: null, error: null, findings: [], total: 4, decided: 0,
-  more: 0, duplicatesSkipped: null, nextAt: at(12), ...fields,
+  more: 0, nextAt: at(12), ...fields,
 });
 
 test('when the first review runs, and when the last one ran', () => {

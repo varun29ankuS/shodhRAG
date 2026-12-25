@@ -79,7 +79,6 @@ export interface ReviewToday {
   decided: number;
   /** At-risk issues beyond the ones listed. */
   more: number;
-  duplicatesSkipped: 'no_models' | 'too_many' | null;
   nextAt: string | null;
   modelHelp?: ModelHelp;
 }
@@ -146,7 +145,6 @@ function parseHelp(value: unknown): ModelHelp | null {
 /** `review_today`'s answer, or null when it is not one. Findings it cannot read are left out. */
 export function parseReview(value: unknown): ReviewToday | null {
   if (!isRecord(value) || !REVIEW_STATES.includes(value.state as ReviewToday['state'])) return null;
-  const skipped = value.duplicatesSkipped;
   const modelHelp = parseHelp(value.modelHelp);
   return {
     state: value.state as ReviewToday['state'],
@@ -160,7 +158,6 @@ export function parseReview(value: unknown): ReviewToday | null {
     total: count(value.total),
     decided: count(value.decided),
     more: count(value.more),
-    duplicatesSkipped: skipped === 'no_models' || skipped === 'too_many' ? skipped : null,
     nextAt: text(value.nextAt),
     ...(modelHelp ? { modelHelp } : {}),
   };
@@ -343,8 +340,6 @@ export interface StripView {
   canHide: boolean;
   /** At-risk issues beyond the ones listed. */
   more: number;
-  /** What the review did not check, said under the rows. */
-  note: string | null;
   /** Said after the text when the model's help waits, failed or was skipped. */
   help: HelpNote | null;
 }
@@ -365,13 +360,6 @@ export function reviewTitle(review: ReviewToday | null, now: Date): string {
 
 function suggestions(n: number): string {
   return pluralCategory(n) === 'one' ? tr('tasks.review.suggestion', { count: n }) : tr('tasks.review.suggestions', { count: n });
-}
-
-/** Why duplicates were not checked, or null when they were. */
-export function duplicatesNote(review: ReviewToday | null): string | null {
-  if (review?.duplicatesSkipped === 'no_models') return tr('tasks.review.duplicatesNoModels');
-  if (review?.duplicatesSkipped === 'too_many') return tr('tasks.review.duplicatesTooMany');
-  return null;
 }
 
 export interface HelpNote {
@@ -421,7 +409,6 @@ export function stripView(state: StripState, now: Date): StripView | null {
           : (latest?.total ?? 0) > 0 ? 'done'
             : 'nothing';
   const quiet = kind === 'nothing' || kind === 'done' || kind === 'skipped';
-  const note = duplicatesNote(shown);
   const time = reviewTime(shown?.finishedAt ?? null, now);
   let words: string;
   switch (kind) {
@@ -435,14 +422,13 @@ export function stripView(state: StripState, now: Date): StripView | null {
   return {
     kind,
     text: words,
-    tip: kind === 'failed' ? latest?.error ?? null : quiet ? note : null,
+    tip: kind === 'failed' ? latest?.error ?? null : null,
     expanded: state.expanded && rows.length > 0,
     canToggle: rows.length > 0,
     newReview: !checking && !failed && state.expanded && rows.length > 0 && latest !== null && latest.runId !== shown?.runId,
     canRetry: kind === 'failed',
     canHide: quiet,
     more: shown?.more ?? 0,
-    note,
     help: kind === 'suggestions' || kind === 'nothing' || kind === 'done' ? helpNote(shown) : null,
   };
 }

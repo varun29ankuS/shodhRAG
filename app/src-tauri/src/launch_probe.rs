@@ -807,7 +807,7 @@ const SAMPLE_ISSUES: &[SampleIssue] = &[
         None,
     ),
     issue(
-        SAMPLE_DUPLICATE.0,
+        "launch-probe-issue-again",
         "Compare the quantisation error",
         "pending",
         "none",
@@ -827,8 +827,6 @@ const SAMPLE_ISSUES: &[SampleIssue] = &[
 const SAMPLE_LATE_ID: &str = "launch-probe-issue-late";
 /// Waits on nothing any more: the paper it needed is read.
 const SAMPLE_FREE_ID: &str = "launch-probe-issue-free";
-/// Two issues of one project that say the same: the newer, then the older.
-const SAMPLE_DUPLICATE: (&str, &str) = ("launch-probe-issue-again", "launch-probe-issue-11");
 /// The issue the parent waits on.
 const SAMPLE_BLOCKER_ID: &str = "launch-probe-issue-02";
 /// Both themes, each view in each.
@@ -1633,7 +1631,7 @@ async fn set_sample_review(
     let helped = view == "review-strip-model";
     let told = tokio::task::spawn_blocking(move || {
         if on {
-            let told = sample::run(&engine, &dir, &sample_duplicates(), nothing)?;
+            let told = sample::run(&engine, &dir, nothing)?;
             if helped {
                 sample::add_help(&engine, &dir, &SAMPLE_HELP)?;
             }
@@ -1694,11 +1692,6 @@ fn set_sample_help(app: &AppHandle, data_dir: &Path, view: &str, on: bool) -> Re
         .map_err(|e| format!("the sample model help: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
     Ok(())
-}
-
-fn sample_duplicates() -> [(String, String); 1] {
-    let (newer, older) = SAMPLE_DUPLICATE;
-    [(newer.to_string(), older.to_string())]
 }
 
 /// Shares the sample project's workspace with other apps (`on`), or nothing again. The
@@ -2461,7 +2454,7 @@ mod tests {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
         }
 
-        let item = sample::run(&engine, dir.path(), &sample_duplicates(), false)
+        let item = sample::run(&engine, dir.path(), false)
             .unwrap()
             .expect("suggestions");
         assert_eq!(item.id, crate::review::ITEM);
@@ -2490,7 +2483,7 @@ mod tests {
         };
         assert_eq!(of(SAMPLE_HELP.words.0), ["overdue"]);
         assert_eq!(of(SAMPLE_HELP.start.0), ["model"]);
-        let nothing = sample::run(&engine, dir.path(), &sample_duplicates(), true).unwrap();
+        let nothing = sample::run(&engine, dir.path(), true).unwrap();
         assert!(nothing.is_none());
         sample::forget(&engine, dir.path()).unwrap();
         assert!(engine

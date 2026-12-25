@@ -1,8 +1,8 @@
 //! The daily review's tables in `shodh.db` (migrations 26 and 27): each run, what it found,
-//! what the user set aside, the title vectors of the duplicates check, and each day's model
-//! help. They sit beside the tasks, on the task database's connection.
+//! what the user set aside, and each day's model help. They sit beside the tasks, on the
+//! task database's connection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Local, NaiveDate, TimeDelta, Utc};
@@ -88,14 +88,6 @@ stored_enum!(
 );
 
 stored_enum!(
-    /// Why duplicates were not (all) looked for.
-    DuplicatesSkipped {
-        NoModels => "no_models",
-        TooMany => "too_many",
-    }
-);
-
-stored_enum!(
     /// How a day's model help went.
     PassState {
         Done => "done",
@@ -176,7 +168,6 @@ pub(crate) struct ReviewRun {
     pub empty: bool,
     /// Findings past the most a run keeps.
     pub more: usize,
-    pub duplicates_skipped: Option<DuplicatesSkipped>,
 }
 
 /// A dismissal's key: the rule, the task and the facts.
@@ -211,14 +202,6 @@ pub(crate) struct Pass {
     /// The provider's words, when the call failed.
     pub detail: Option<String>,
     pub answer: Answer,
-}
-
-/// The vector of a task's title.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct TitleVector {
-    pub task_id: String,
-    pub title_sha: String,
-    pub vector: Vec<f32>,
 }
 
 /// SHA-256, in hex.
@@ -374,18 +357,14 @@ fn arrange(
     Ok(())
 }
 
-const RUN_COLS: &str = "run_id, cause, empty, more, duplicates_skipped";
+const RUN_COLS: &str = "run_id, cause, empty, more";
 
 fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRun> {
-    let skipped: Option<String> = r.get(4)?;
     Ok(ReviewRun {
         run_id: r.get(0)?,
         cause: parsed(1, &r.get::<_, String>(1)?, Cause::parse)?,
         empty: r.get(2)?,
         more: usize::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
-        duplicates_skipped: skipped
-            .map(|text| parsed(4, &text, DuplicatesSkipped::parse))
-            .transpose()?,
     })
 }
 
@@ -472,14 +451,13 @@ impl ReviewStore {
                 let added = tx.execute(
                     &format!(
                         "INSERT OR IGNORE INTO review_run ({RUN_COLS}, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                         VALUES (?1, ?2, ?3, ?4, ?5)"
                     ),
                     params![
                         run.run_id,
                         run.cause.as_str(),
                         run.empty,
                         i64::try_from(run.more).unwrap_or(i64::MAX),
-                        run.duplicates_skipped.map(DuplicatesSkipped::as_str),
                         at
                     ],
                 )?;
@@ -853,10 +831,6 @@ impl ReviewStore {
                       WHERE local_day < ?1 AND run_id NOT IN (SELECT id FROM engine_run)",
                     params![day_text(now.with_timezone(&Local).date_naive())],
                 )?;
-                tx.execute(
-                    "DELETE FROM review_title_vec WHERE task_id NOT IN (SELECT id FROM task)",
-                    [],
-                )?;
                 Ok(())
             })
             .map_err(db_error)
@@ -868,79 +842,6 @@ impl ReviewStore {
             .connection()
             .write(|tx| tx.execute("DELETE FROM review_pass", []))
             .map(|_| ())
-            .map_err(db_error)
-    }
-
-    /// The title vectors `model` made, by task. Those of another model or length are left
-    /// out, and replaced when their titles are read again.
-    pub(crate) fn title_vectors(
-        &self,
-        model: &str,
-        dim: usize,
-    ) -> Result<HashMap<String, TitleVector>, String> {
-        let conn = self.db.connection().read().map_err(db_error)?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT task_id, title_sha, vector FROM review_title_vec
-                  WHERE model = ?1 AND dim = ?2",
-            )
-            .map_err(db_error)?;
-        let rows = stmt
-            .query_map(
-                params![model, i64::try_from(dim).unwrap_or(i64::MAX)],
-                |r| {
-                    let bytes: Vec<u8> = r.get(2)?;
-                    Ok(TitleVector {
-                        task_id: r.get(0)?,
-                        title_sha: r.get(1)?,
-                        vector: bytes
-                            .chunks_exact(4)
-                            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                            .collect(),
-                    })
-                },
-            )
-            .map_err(db_error)?;
-        let mut vectors = HashMap::new();
-        for row in rows {
-            let vector = row.map_err(db_error)?;
-            if vector.vector.len() == dim {
-                vectors.insert(vector.task_id.clone(), vector);
-            }
-        }
-        Ok(vectors)
-    }
-
-    /// Keeps the vectors `model` made, in place of the tasks' earlier ones.
-    pub(crate) fn keep_title_vectors(
-        &self,
-        model: &str,
-        vectors: &[TitleVector],
-        now: DateTime<Utc>,
-    ) -> Result<(), String> {
-        let at = timestamp(now);
-        self.db
-            .connection()
-            .write(|tx| -> rusqlite::Result<()> {
-                for vector in vectors {
-                    let bytes: Vec<u8> =
-                        vector.vector.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    tx.execute(
-                        "INSERT OR REPLACE INTO review_title_vec
-                             (task_id, title_sha, model, dim, vector, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            vector.task_id,
-                            vector.title_sha,
-                            model,
-                            i64::try_from(vector.vector.len()).unwrap_or(i64::MAX),
-                            bytes,
-                            at
-                        ],
-                    )?;
-                }
-                Ok(())
-            })
             .map_err(db_error)
     }
 }
@@ -966,7 +867,6 @@ mod tests {
             cause: Cause::Schedule,
             empty: false,
             more: 3,
-            duplicates_skipped: Some(DuplicatesSkipped::NoModels),
         }
     }
 
@@ -1136,26 +1036,5 @@ mod tests {
             .reuse_pass("r2", &pass.answer.ranking, &pass.answer.added, now())
             .unwrap();
         assert_eq!(tasks("r2"), ["c", "a", "b", "d"]);
-    }
-
-    #[test]
-    fn title_vectors_of_another_model_or_length_are_left_out() {
-        let (_dir, store) = store();
-        let vector = TitleVector {
-            task_id: "a".to_string(),
-            title_sha: sha_hex("run baselines"),
-            vector: vec![0.25, -1.5],
-        };
-        store
-            .keep_title_vectors("e5", std::slice::from_ref(&vector), now())
-            .unwrap();
-        assert_eq!(store.title_vectors("e5", 2).unwrap()["a"], vector);
-        assert!(store.title_vectors("other", 2).unwrap().is_empty());
-        assert!(store.title_vectors("e5", 3).unwrap().is_empty());
-        store.prune(now()).unwrap();
-        assert!(
-            store.title_vectors("e5", 2).unwrap().is_empty(),
-            "no such task any more"
-        );
     }
 }

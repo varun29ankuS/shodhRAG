@@ -210,8 +210,6 @@ pub struct ReviewSettings {
 pub(super) struct Ending {
     pub run_id: String,
     pub summary: String,
-    /// What the review did not check, for the summary.
-    pub note: Option<String>,
 }
 
 /// Where a run's model help is.
@@ -332,14 +330,9 @@ impl Review {
 
     /// Shows the review's item with what the model changed, and returns the run's summary.
     async fn tell_again(&self, ending: &Ending) -> Result<String, String> {
-        let (dir, id, note) = (
-            self.data_dir.clone(),
-            ending.run_id.clone(),
-            ending.note.clone(),
-        );
+        let (dir, id) = (self.data_dir.clone(), ending.run_id.clone());
         let _telling = self.telling.lock().await;
-        let (summary, told) =
-            blocking(move || wrap_up(&tables(&dir)?, &id, note.as_deref())).await?;
+        let (summary, told) = blocking(move || wrap_up(&tables(&dir)?, &id)).await?;
         self.tell(told).await;
         Ok(summary)
     }
@@ -485,7 +478,7 @@ impl Review {
                 return Ok(NONE);
             };
             let taken = taken(&store.findings(&id)?, &store.dismissed(now)?);
-            let rules = Rules::new(loaded.facts(&[], now));
+            let rules = Rules::new(loaded.facts(now));
             let mut added = answer.added;
             added.retain(|found| {
                 !taken.contains(&found.task_id)

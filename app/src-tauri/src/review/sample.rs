@@ -8,7 +8,6 @@ use shodh_rag::engine::lease::lease_cutoff;
 use shodh_rag::engine::store::{End, EngineStore, NewRun, RunState, Trigger};
 use shodh_rag::inbox::NewInboxItem;
 
-use super::duplicates::Duplicates;
 use super::help::local_day;
 use super::rules::{shown_key, status_fix};
 use super::store::{Answer, Cause, NewFinding, ReviewStore, Rule};
@@ -18,13 +17,11 @@ use crate::calendar_store::CalendarStore;
 /// Who claims the sample's runs.
 const TOKEN: &str = "launch-probe";
 
-/// Reviews the tasks of `data_dir` now and returns what the Inbox shows of it. `duplicates`
-/// are the pairs (newer, older) said to be alike, since a probe has no search model;
-/// `nothing` reviews as if there were nothing to suggest. Blocking.
+/// Reviews the tasks of `data_dir` now and returns what the Inbox shows of it. `nothing`
+/// reviews as if there were nothing to suggest. Blocking.
 pub(crate) fn run(
     engine: &EngineStore,
     data_dir: &Path,
-    duplicates: &[(String, String)],
     nothing: bool,
 ) -> Result<Option<NewInboxItem>, String> {
     let now = Utc::now();
@@ -54,11 +51,7 @@ pub(crate) fn run(
         .claim(&id, TOKEN, false, false, now, &lease_cutoff(now))
         .map_err(error)?
         .ok_or("the sample review could not be started")?;
-    let duplicates = Duplicates {
-        pairs: duplicates.to_vec(),
-        ..Duplicates::default()
-    };
-    let (summary, told) = conclude(&store, &loaded, &duplicates, &id, Cause::User, now)?;
+    let (summary, told) = conclude(&store, &loaded, &id, Cause::User, now)?;
     let end = End::Succeeded {
         summary,
         scheduled_for: None,

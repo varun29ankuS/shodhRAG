@@ -986,8 +986,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         26,
-        // The daily review (the app's `review` module): what each run found, what the user
-        // set aside, and the title vectors its duplicates check compares.
+        // The daily review (the app's `review` module): what each run found and what the
+        // user set aside.
         //
         // `review_run` is written with a run's findings, in one transaction, so a run taken
         // up again after a crash finds its own row and adds nothing. A finding is about a
@@ -1001,7 +1001,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
             cause TEXT NOT NULL CHECK (cause IN ('schedule', 'first', 'first_task', 'user')),
             empty INTEGER NOT NULL CHECK (empty IN (0, 1)),
             more INTEGER NOT NULL DEFAULT 0,
-            duplicates_skipped TEXT NULL CHECK (duplicates_skipped IN ('no_models', 'too_many')),
             created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS review_run_created ON review_run (created_at);
@@ -1031,14 +1030,6 @@ const MIGRATIONS: &[(i64, &str)] = &[
             dismissed_at TEXT NOT NULL,
             until TEXT NOT NULL,
             PRIMARY KEY (rule, subject_kind, subject_id, value_key)
-        );
-        CREATE TABLE IF NOT EXISTS review_title_vec (
-            task_id TEXT PRIMARY KEY,
-            title_sha TEXT NOT NULL,
-            model TEXT NOT NULL,
-            dim INTEGER NOT NULL,
-            vector BLOB NOT NULL,
-            updated_at TEXT NOT NULL
         );",
     ),
     (
@@ -3113,23 +3104,12 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO review_title_vec (task_id, title_sha, model, dim, vector, updated_at)
-             VALUES ('t1', 's', 'm', 1, x'00000000', 'u')",
-            [],
-        )
-        .unwrap();
         conn.execute_batch("DELETE FROM schema_version WHERE version >= 26;")
             .unwrap();
         drop(conn);
         drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
         let conn = raw(&dir);
-        for table in [
-            "review_run",
-            "review_finding",
-            "review_dismissal",
-            "review_title_vec",
-        ] {
+        for table in ["review_run", "review_finding", "review_dismissal"] {
             let rows: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();

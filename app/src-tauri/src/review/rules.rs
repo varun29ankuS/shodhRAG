@@ -48,8 +48,6 @@ pub(super) struct Facts<'a> {
     pub links: &'a [TaskLinkView],
     pub projects: &'a [ProjectSummary],
     pub waits: &'a [RepeatWait],
-    /// Tasks whose titles say the same, as (newer id, older id).
-    pub duplicates: &'a [(String, String)],
     pub now: DateTime<Utc>,
     /// The day on this computer.
     pub today: NaiveDate,
@@ -81,12 +79,7 @@ impl<'a> Rules<'a> {
 
     /// One finding for each open task a rule holds for, ranked by rule, then due date.
     pub(super) fn findings(&self) -> Vec<NewFinding> {
-        let duplicate_of: HashMap<&str, &str> = self
-            .facts
-            .duplicates
-            .iter()
-            .map(|(newer, older)| (newer.as_str(), older.as_str()))
-            .collect();
+        let duplicate_of = self.duplicates();
         let mut ranked: Vec<((usize, NaiveDate, usize), NewFinding)> = Vec::new();
         for (position, task) in self.facts.tasks.iter().enumerate() {
             let other = duplicate_of.get(task.id.as_str()).copied();
@@ -101,6 +94,34 @@ impl<'a> Rules<'a> {
         }
         ranked.sort_by_key(|(at, _)| *at);
         ranked.into_iter().map(|(_, found)| found).collect()
+    }
+
+    /// Each open task whose title says the same as an older one's of its project, with the
+    /// oldest such task.
+    fn duplicates(&self) -> HashMap<&'a str, &'a str> {
+        let mut alike: HashMap<(&'a str, TitleKey), Vec<&'a TodoItem>> = HashMap::new();
+        for task in self.facts.tasks.iter().filter(|t| !is_closed(&t.status)) {
+            if let Some(project) = task.project_id.as_deref() {
+                alike
+                    .entry((project, title_key(&task.title)))
+                    .or_default()
+                    .push(task);
+            }
+        }
+        let mut older = HashMap::new();
+        for mut group in alike.into_values() {
+            group.sort_by_cached_key(|t| (parse_instant(&t.created_at), t.id.clone()));
+            for (i, task) in group.iter().copied().enumerate() {
+                let first = group[..i]
+                    .iter()
+                    .copied()
+                    .find(|other| comparable(task, other, &self.linked));
+                if let Some(first) = first {
+                    older.insert(task.id.as_str(), first.id.as_str());
+                }
+            }
+        }
+        older
     }
 
     /// What `rule` alone says about a task now. `other_id` is the older task a
@@ -301,7 +322,9 @@ impl<'a> Rules<'a> {
     /// facts: renaming either makes the finding stale.
     fn duplicate(&self, task: &TodoItem, other_id: &str) -> Option<NewFinding> {
         let older = self.tasks.get(other_id).copied()?;
-        if !comparable(task, older, &self.linked) {
+        if !comparable(task, older, &self.linked)
+            || title_key(&task.title) != title_key(&older.title)
+        {
             return None;
         }
         let name = match &older.key {
@@ -344,7 +367,7 @@ impl<'a> Rules<'a> {
 }
 
 /// The pairs linked as duplicates or related, both ways round.
-pub(super) fn linked_pairs(links: &[TaskLinkView]) -> HashSet<(&str, &str)> {
+fn linked_pairs(links: &[TaskLinkView]) -> HashSet<(&str, &str)> {
     links
         .iter()
         .filter(|l| matches!(l.kind.as_str(), "duplicate_of" | "relates"))
@@ -359,7 +382,7 @@ pub(super) fn linked_pairs(links: &[TaskLinkView]) -> HashSet<(&str, &str)> {
 
 /// Whether two tasks could be the same work: both open, in one project, not linked as such
 /// already, and neither the other's sub-issue.
-pub(super) fn comparable(a: &TodoItem, b: &TodoItem, linked: &HashSet<(&str, &str)>) -> bool {
+fn comparable(a: &TodoItem, b: &TodoItem, linked: &HashSet<(&str, &str)>) -> bool {
     a.id != b.id
         && !is_closed(&a.status)
         && !is_closed(&b.status)
@@ -370,9 +393,162 @@ pub(super) fn comparable(a: &TodoItem, b: &TodoItem, linked: &HashSet<(&str, &st
         && !linked.contains(&(a.id.as_str(), b.id.as_str()))
 }
 
-/// A title as titles are compared: trimmed, in lower case.
-pub(super) fn plain_title(title: &str) -> String {
+/// A title as a duplicate's facts hold it: trimmed, in lower case.
+fn plain_title(title: &str) -> String {
     title.trim().to_lowercase()
+}
+
+/// Words that say how the others belong together, or deny them. They are never dropped
+/// ("Pay for Asha" is not "Pay Asha"), and where one stands the order of the words counts
+/// ("Email Asha about Ben" is not "Email Ben about Asha").
+const RELATING: &[&str] = &[
+    "about",
+    "after",
+    "against",
+    "and",
+    "as",
+    "at",
+    "before",
+    "behind",
+    "between",
+    "but",
+    "by",
+    "down",
+    "except",
+    "for",
+    "from",
+    "if",
+    "in",
+    "instead",
+    "into",
+    "like",
+    "minus",
+    "neither",
+    "never",
+    "no",
+    "nor",
+    "not",
+    "of",
+    "off",
+    "on",
+    "only",
+    "onto",
+    "or",
+    "out",
+    "over",
+    "per",
+    "plus",
+    "re",
+    "than",
+    "then",
+    "to",
+    "toward",
+    "towards",
+    "under",
+    "unless",
+    "until",
+    "up",
+    "upon",
+    "versus",
+    "via",
+    "vs",
+    "when",
+    "while",
+    "with",
+    "within",
+    "without",
+    "और",
+    "का",
+    "की",
+    "के",
+    "को",
+    "तक",
+    "ने",
+    "नहीं",
+    "पर",
+    "बिना",
+    "मत",
+    "में",
+    "या",
+    "से",
+];
+/// Quotes and brackets, ignored around a word.
+const WRAPPERS: &[char] = &[
+    '"', '\'', '`', '“', '”', '‘', '’', '(', ')', '[', ']', '{', '}',
+];
+/// Those of them that may stand for feet and inches.
+const QUOTES: &[char] = &['"', '\'', '”', '’'];
+/// Marks that end a part of a title: ignored after a word, and between two parts the order
+/// counts ("Call Asha, email Ben").
+const SEPARATORS: &[char] = &['.', ',', ';', ':', '!', '?', '…', '।'];
+/// A title of one word this short says too little to be read loosely.
+const SHORT_WORD: usize = 4;
+
+/// What a title says, for finding another that says the same: equal keys, same words.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TitleKey {
+    /// The words are in the title's order, else sorted.
+    ordered: bool,
+    words: Vec<String>,
+}
+
+/// Case, articles and the punctuation around words are ignored, and the order of the words
+/// where nothing in the title gives it a meaning. Applying a duplicate cancels a task, so
+/// what may tell two tasks apart is kept: every other word, numbers, and signs within or
+/// before a word ("C++", "1.2", "-5").
+fn title_key(title: &str) -> TitleKey {
+    let parts: Vec<&str> = title.split_whitespace().collect();
+    let mut ordered = false;
+    let mut words: Vec<String> = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        let next = parts.get(i + 1);
+        if next.is_some_and(|next| is_article(part, next)) {
+            continue;
+        }
+        let inner = part.trim_start_matches(WRAPPERS);
+        let mut word =
+            inner.trim_end_matches(|c: char| WRAPPERS.contains(&c) || SEPARATORS.contains(&c));
+        if word.ends_with(char::is_numeric) {
+            // A quote after a number may be its unit: 5' is not 5".
+            let unit = inner[word.len()..].chars().next();
+            if let Some(quote) = unit.filter(|c| QUOTES.contains(c)) {
+                word = &inner[..word.len() + quote.len_utf8()];
+            }
+        }
+        ordered |= next.is_some() && inner[word.len()..].contains(SEPARATORS);
+        if word.is_empty() {
+            continue;
+        }
+        let word = word.to_lowercase().replace('’', "'");
+        ordered |= RELATING.contains(&word.as_str())
+            || word.ends_with("n't")
+            || !word.chars().any(char::is_alphanumeric);
+        words.push(word);
+    }
+    let too_little = match words.as_slice() {
+        [] => true,
+        [only] => only.chars().count() <= SHORT_WORD,
+        _ => false,
+    };
+    if too_little {
+        return TitleKey {
+            ordered: true,
+            words: parts.iter().map(|part| part.to_lowercase()).collect(),
+        };
+    }
+    if !ordered {
+        words.sort_unstable();
+    }
+    TitleKey { ordered, words }
+}
+
+/// Whether `part` is an article before the word `next`. A capital "A", and an "a" with
+/// nothing after it, may be a name ("Write section A").
+fn is_article(part: &str, next: &str) -> bool {
+    matches!(part, "a" | "an" | "An" | "the" | "The")
+        && next
+            .trim_start_matches(WRAPPERS)
+            .starts_with(char::is_alphanumeric)
 }
 
 /// How many findings each rule has, in words: "2 overdue, 1 duplicate".

@@ -642,7 +642,31 @@ jobs:
           $resources['directml/DirectML.dll'] = 'DirectML.dll'
           Write-Host "Bundling DirectML.dll $((Get-Item -LiteralPath $directml).VersionInfo.FileVersion) from the ONNX Runtime archive"
           @{ bundle = @{ resources = $resources } } | ConvertTo-Json -Depth 4 |
-            Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/vc-runtime.conf.json"
+            Set-Content -Encoding utf8NoBOM "$env:RUNNER_TEMP/platform.conf.json"
+
+      # WebKitGTK's libepoxy opens libGLESv2.so.2 while the app runs and aborts
+      # the app without it. It is not on the AppImage excludelist (libGL, libEGL
+      # and libGLdispatch are), Debian, Ubuntu and Fedora package it apart from
+      # those, and linuxdeploy, which follows only linked libraries, leaves it
+      # out. The distribution's own copy must not be bundled: it calls the
+      # system's libGLdispatch by table position, and the positions differ
+      # between libglvnd releases (141 of OpenGL ES 2.0's 142 functions moved
+      # from 1.7.0 to 1.7.1), so on another release it calls the wrong ones.
+      # This one has no code: it links the system's libGL.so.1, which has the
+      # same functions, always fits the system's libGLdispatch and is needed by
+      # the AppImage anyway (libgstgl links it). dlsym searches a library's
+      # dependencies too, so they are found through it. "Check the packages
+      # (Linux)" compares the two lists.
+      - name: The OpenGL ES library for the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir app/src-tauri/gles
+          gcc -shared -nostdlib -Wl,-soname,libGLESv2.so.2 -Wl,--no-as-needed \
+            -o app/src-tauri/gles/libGLESv2.so.2 -x c /dev/null -l:libGL.so.1
+          readelf -d app/src-tauri/gles/libGLESv2.so.2
+          echo '{ "bundle": { "linux": { "appimage": { "files": { "/usr/lib/libGLESv2.so.2": "gles/libGLESv2.so.2" } } } } }' \
+            > "$RUNNER_TEMP/platform.conf.json"
 
       # Every run: the bundler signs with it (below), and build-only runs
       # build the app to trust its public key.
@@ -652,7 +676,8 @@ jobs:
           name: pr-updater-key
           path: ${{ runner.temp }}/pr-key
 
-      # One merged --config file: the bundled runtime (Windows) and the update
+      # One merged --config file: the bundled runtime (Windows), the OpenGL ES
+      # library (Linux; it joins tauri.linux.conf.json's files) and the update
       # bundles. The app embeds the updater public key at build time. On
       # publishing runs it is tauri.conf.json's, the release key's: nothing
       # overrides it, and only the private key is secret, so the build needs
@@ -666,10 +691,10 @@ jobs:
           conf="${RUNNER_TEMP}/ci.conf.json"
           pubkey=""
           if [ "$PUBLISH" != true ]; then pubkey=$(cat "${RUNNER_TEMP}/pr-key/updater.key.pub"); fi
-          PUBKEY="$pubkey" VC_CONF="${RUNNER_TEMP}/vc-runtime.conf.json" node -e '
+          PUBKEY="$pubkey" PLATFORM_CONF="${RUNNER_TEMP}/platform.conf.json" node -e '
             const fs = require("fs");
             const conf = { bundle: { createUpdaterArtifacts: true } };
-            if (fs.existsSync(process.env.VC_CONF)) Object.assign(conf.bundle, JSON.parse(fs.readFileSync(process.env.VC_CONF, "utf8")).bundle);
+            if (fs.existsSync(process.env.PLATFORM_CONF)) Object.assign(conf.bundle, JSON.parse(fs.readFileSync(process.env.PLATFORM_CONF, "utf8")).bundle);
             if (process.env.PUBKEY) conf.plugins = { updater: { pubkey: process.env.PUBKEY } };
             fs.writeFileSync(process.argv[1], JSON.stringify(conf, null, 2));
           ' "$conf"
@@ -889,9 +914,10 @@ jobs:
 
       # The newest glibc the app and the AppImage's libraries ask for (what
       # decides the oldest distribution they start on), the tray library, which
-      # is loaded while the app runs, the AppImage's xdg-open, and that neither
-      # package holds a model. Whether every library the app links is there
-      # shows in launch-linux, which installs and starts both.
+      # is loaded while the app runs, the AppImage's xdg-open, that neither
+      # package holds a model, and that the AppImage has every library its
+      # files link and every versioned one they name, but for those a desktop
+      # provides. Whether both packages start shows in launch-linux.
       - name: Check the packages (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -934,6 +960,79 @@ jobs:
           test -x "$work/squashfs-root/usr/bin/xdg-open" || { echo "::error::The AppImage has no xdg-open launcher"; exit 1; }
           models=$(find "$work" -name '*.onnx' -o -name '*.gguf' -o -name '*.safetensors')
           [ -z "$models" ] || { echo "::error::The packages contain model files: $models"; exit 1; }
+
+          # The bundled OpenGL ES library, as linuxdeploy left it: it answers to
+          # its name and links the system's libGL and nothing else, and libGL
+          # has every function of the distribution's libGLESv2.
+          image="$work/squashfs-root"
+          needed() { readelf -dW "$1" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p'; }
+          gles="$image/usr/lib/libGLESv2.so.2"
+          test -f "$gles" || { echo "::error::The AppImage has no libGLESv2.so.2: WebKitGTK ends the app without it"; exit 1; }
+          links=$(needed "$gles")
+          [ "$links" = libGL.so.1 ] || { echo "::error::The AppImage's libGLESv2.so.2 links '$links', not libGL.so.1 alone"; exit 1; }
+          grep -q 'SONAME.*\[libGLESv2\.so\.2\]$' <<<"$(readelf -dW "$gles")" || { echo "::error::The AppImage's libGLESv2.so.2 has another SONAME"; exit 1; }
+          functions() { nm -D --defined-only "/usr/lib/x86_64-linux-gnu/$1" | awk '$3 ~ /^gl/ { sub(/@.*/, "", $3); print $3 }' | LC_ALL=C sort -u; }
+          functions libGLESv2.so.2 > "$work/gles-functions"
+          functions libGL.so.1 > "$work/gl-functions"
+          test -s "$work/gles-functions"
+          lacking=$(LC_ALL=C comm -23 "$work/gles-functions" "$work/gl-functions")
+          [ -z "$lacking" ] || { echo "::error::libGL.so.1 lacks OpenGL ES functions: ${lacking//$'\n'/ }"; exit 1; }
+
+          # Every library the AppImage's files link, and every versioned one
+          # (lib*.so.N) they name. A name in a file's data is one it may open
+          # while it runs, which ldd and linuxdeploy do not see. Each is in
+          # the AppImage or in one of these two lists.
+          # From the system, all on the AppImage excludelist
+          # (github.com/AppImage/pkg2appimage/blob/master/excludelist):
+          # launch-linux installs those a runner lacks, and no others.
+          system='ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libresolv.so.2 libgcc_s.so.1 libstdc++.so.6
+            libEGL.so.1 libGL.so.1 libX11-xcb.so.1 libX11.so.6 libcom_err.so.2 libdrm.so.2
+            libexpat.so.1 libfontconfig.so.1 libfreetype.so.6 libfribidi.so.0 libgbm.so.1 libgmp.so.10
+            libgpg-error.so.0 libharfbuzz.so.0 libwayland-client.so.0 libxcb.so.1 libz.so.1'
+          # Not needed: whoever names them goes on without them.
+          # - libGLX.so.1, libOpenGL.so.0: libepoxy uses libGL.so.1 (dispatch_common.c).
+          # - libGLESv1_CM.so.1: libepoxy opens it for OpenGL ES 1 contexts only;
+          #   WebKitGTK makes version 2 ones (GLContext.cpp).
+          # - libappindicator3.so.1: the tray's second choice, after the bundled Ayatana one.
+          # - libunity.so.*: a count on Unity's launcher icon (tao).
+          # - libcryptsetup.so.12: libmount, for mounting verity volumes.
+          # - libdebuginfod.so.1: libdw, for downloading debug information.
+          # - libnss_mdns*.so.2: avahi, whether the system resolves .local names.
+          # - libsepol.so.2: libselinux, for loading a policy.
+          optional='libGLX.so.1 libOpenGL.so.0 libGLESv1_CM.so.1 libappindicator3.so.1
+            libunity.so.4 libunity.so.6 libunity.so.9 libcryptsetup.so.12 libdebuginfod.so.1
+            libnss_mdns.so.2 libnss_mdns4.so.2 libnss_mdns6.so.2 libsepol.so.2'
+          {
+            find "$image" \( -type f -o -type l \) -name '*.so*' -printf '%f\n'
+            tr -s ' ' '\n' <<<"$system $optional"
+          } > "$work/provided"
+          while IFS= read -r file; do
+            [ "$(head -c 4 "$file" | tr -d '\0')" = $'\177ELF' ] || continue
+            {
+              needed "$file"
+              LC_ALL=C grep -aoE 'lib[A-Za-z0-9_+-]+(\.[0-9]+)*\.so(\.[0-9]+)+' "$file" || true
+            } | sort -u | sed "s|\$| ${file#"$image"/}|"
+          done < <(find "$image" -type f) > "$work/named"
+          # The scan sees names in data: libepoxy only opens this one.
+          grep -q '^libGLESv2\.so\.2 usr/lib/libepoxy\.so\.0$' "$work/named" || { echo "::error::The library scan does not see what libepoxy opens"; exit 1; }
+          # Rust's strings follow each other without a separator, so a name can
+          # have the end of another text before it: its shorter forms count too.
+          absent=$(awk '
+            NR == FNR { provided[$1]; next }
+            {
+              name = $1
+              while (!(name in provided)) {
+                next_lib = index(substr(name, 2), "lib")
+                if (!next_lib) { print; next }
+                name = substr(name, next_lib + 1)
+              }
+            }' "$work/provided" "$work/named")
+          if [ -n "$absent" ]; then
+            echo "$absent"
+            echo "::error::Files in the AppImage (above, after each library) use libraries that it does not have and a desktop may not: $(cut -d ' ' -f 1 <<<"$absent" | sort -u | tr '\n' ' ')"
+            exit 1
+          fi
+          echo "The AppImage has every library its files link and every versioned one they name, but for the system's $(wc -w <<<"$system") and $(wc -w <<<"$optional") optional ones"
           rm -rf "$work"
 
       # The agent runtime (omp) is not in the installer: the app downloads
@@ -2433,7 +2532,9 @@ jobs:
 
       # An AppImage takes the graphics driver's libraries from the system
       # (docs.appimage.org, "excludelist"): every desktop has them, a runner
-      # does not. Nothing else: its web engine has to be its own copy.
+      # does not. Nothing else: its web engine has to be its own copy, and so
+      # has libGLESv2.so.2 (libgles2), which is not on that list and which not
+      # every desktop has ("The OpenGL ES library for the AppImage").
       - name: Install a desktop's graphics libraries for the AppImage
         if: matrix.package == 'appimage'
         run: |

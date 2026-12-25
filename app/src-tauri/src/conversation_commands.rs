@@ -171,6 +171,41 @@ struct ConversationsFile {
     conversations: Vec<ConversationRecord>,
 }
 
+/// A conversation as the start screen reads it ([`crate::today_brief`]): whose it is, when it
+/// changed and its answers' transcripts; everything else in the file is skipped, unparsed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationOutline {
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<MessageOutline>,
+    pub updated_at: String,
+    /// Set on a connector's conversation.
+    pub source: Option<serde::de::IgnoredAny>,
+    /// Set on an automation run's conversation.
+    pub automation: Option<serde::de::IgnoredAny>,
+}
+
+/// A message of a [`ConversationOutline`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessageOutline {
+    pub id: String,
+    pub role: String,
+    pub transcript: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlinesFile {
+    conversations: Vec<ConversationOutline>,
+}
+
+/// When the conversations file was last written, and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
 pub const CONVERSATIONS_FILE: &str = "conversations.json";
 
 /// Serialises every read-modify-write of the conversations file (UI saves
@@ -238,6 +273,34 @@ impl ConversationStore {
     pub fn load(&self) -> Result<Vec<ConversationRecord>, String> {
         let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.read_unlocked().map(|loaded| loaded.value)
+    }
+
+    /// What the start screen reads of the saved conversations, without their text
+    /// ([`ConversationOutline`]). A damaged file is read from its backup as [`Self::load`]
+    /// does, which is what reports it.
+    pub fn outlines(&self) -> Result<Vec<ConversationOutline>, String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        durable_file::read_with_backup(
+            &self.path,
+            |text| {
+                serde_json::from_str::<OutlinesFile>(text)
+                    .map(|f| f.conversations)
+                    .map_err(|e| e.to_string())
+            },
+            Vec::new,
+        )
+        .map(|loaded| loaded.value)
+        .map_err(|e| format!("The saved conversations could not be read: {e}"))
+    }
+
+    /// The conversations file as it is now: a different stamp means it was written since.
+    /// `None` when it was never saved, or its time cannot be read.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        Some(FileStamp {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
     }
 
     /// Apply `change` and save. Nothing is written when it fails, or when

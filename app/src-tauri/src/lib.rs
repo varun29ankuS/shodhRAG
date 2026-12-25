@@ -60,6 +60,7 @@ mod table_commands;
 mod table_model_commands;
 mod task_db;
 mod task_repeat;
+mod today_brief;
 mod ui_state_commands;
 mod updater;
 mod visual_commands;
@@ -1171,6 +1172,8 @@ pub fn run() {
             task_repeat::task_repeat_clear,
             task_repeat::task_repeat_runs,
             task_repeat::task_repeat_decide,
+            // The start screen's Today block
+            today_brief::today_brief,
             whats_new::whats_new_list,
             whats_new::whats_new_mark_seen,
             whats_new::whats_new_dismiss,

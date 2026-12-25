@@ -70,6 +70,7 @@
     "task_repeat_clear": { "tool": "update_task" },
     "task_repeat_runs": { "tool": "list_tasks" },
     "task_repeat_decide": { "tools": ["update_task", "complete_task"] },
+    "today_brief": { "tools": ["list_tasks", "search_conversations", "whats_new", "list_automations"] },
     "whats_new_list": { "tool": "whats_new" },
     "whats_new_mark_seen": { "excluded": "Which rows of What's new the user has seen is theirs, as with inbox_dismiss; the agent reads them with whats_new and never marks them." },
     "whats_new_dismiss": { "excluded": "What the user has seen and set aside is theirs, as with inbox_dismiss; the agent never dismisses or restores a row." },

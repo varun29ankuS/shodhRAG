@@ -60,6 +60,7 @@ mod table_commands;
 mod table_model_commands;
 mod task_db;
 mod task_repeat;
+mod task_risk;
 mod ui_state_commands;
 mod updater;
 mod visual_commands;

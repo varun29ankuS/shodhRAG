@@ -1,17 +1,15 @@
 //! Issue tools: Tasks' projects (list, create, update, delete), the links between issues,
-//! their History, and `show_tasks`, which opens the issue views; with at risk, the same
-//! deterministic rule the issue views use (`features/issues/model.ts`, `riskOf` and
-//! `projectRisk`).
+//! their History, and `show_tasks`, which opens the issue views. At risk is
+//! [`crate::task_risk`]'s rule.
 //!
 //! Projects, links and History live in the task database ([`TaskDb`]); a tool that needs
 //! it says so when the app could not open it. Every write is recorded with the run
 //! ([`agent_actor`]), and its preview is computed by the function the write uses.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{Local, NaiveDate};
 use serde_json::{json, Value};
 use shodh_rag::harness::events::NavigationTarget;
 use shodh_rag::harness::profile::app_tools;
@@ -27,13 +25,12 @@ use super::calendar::{
     reveal_task, store, tool_error, workspace_names, WorkspaceNames,
 };
 use super::{invalid, limit_arg, str_arg, AgentHost, CalendarChange};
-use crate::calendar_store::{
-    is_closed, parse_moment, CalendarData, Moment, Owner, OwnerKind, TodoItem,
-};
+use crate::calendar_store::{CalendarData, Owner, OwnerKind, TodoItem};
 use crate::task_db::{
     apply_project_patch, ProjectFieldChange, ProjectPatch, ProjectSummary, TaskChange, TaskDb,
     PROJECT_STATUSES,
 };
+use crate::task_risk::{issue_ref, project_risk, Blockers, ProjectRisk};
 
 const DEFAULT_LIST: usize = 25;
 const MAX_LIST: usize = 100;
@@ -58,157 +55,6 @@ pub(super) fn register(
     registry.register(Arc::new(TaskHistoryTool { host: h() }))?;
     registry.register(Arc::new(ShowTasksTool { host: h() }))?;
     Ok(())
-}
-
-// ── At risk (spec §9.2; `model.ts` riskOf and projectRisk) ─────────────────
-
-/// Days before its due date an issue not started is at risk.
-pub(super) const DUE_SOON_DAYS: i64 = 2;
-
-/// Why an issue is at risk.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Risk<'a> {
-    Overdue,
-    DueSoon,
-    /// A blocker not done is due after this issue.
-    BlockerLate(&'a TodoItem),
-    /// A blocker not done is overdue.
-    BlockerOverdue(&'a TodoItem),
-}
-
-/// Why a project is at risk.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum ProjectRisk<'a> {
-    /// An open issue is due after the project's target date.
-    DueAfterTarget(&'a TodoItem),
-    /// This many of its open issues are at risk.
-    IssuesAtRisk(usize),
-}
-
-/// The local day of a stored due date: a date, a local date-time, or an instant (in this
-/// computer's time zone, as the issue views read it).
-pub(super) fn stored_day(value: Option<&str>) -> Option<NaiveDate> {
-    let value = value?.trim();
-    if let Ok(instant) = DateTime::parse_from_rfc3339(value) {
-        return Some(instant.with_timezone(&Local).date_naive());
-    }
-    parse_moment(value).map(Moment::date)
-}
-
-/// The tasks that block each task, in the order of the links; links whose ends are not
-/// among the tasks are left out.
-pub(super) struct Blockers<'a> {
-    by_task: HashMap<&'a str, Vec<&'a TodoItem>>,
-}
-
-impl<'a> Blockers<'a> {
-    /// `blocks` holds each `blocks` link as (blocker id, blocked id).
-    pub(super) fn new(tasks: &'a [TodoItem], blocks: &[(String, String)]) -> Self {
-        let by_id: HashMap<&str, &'a TodoItem> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
-        let mut by_task: HashMap<&'a str, Vec<&'a TodoItem>> = HashMap::new();
-        for (from, to) in blocks {
-            if let (Some(&blocker), Some(&blocked)) =
-                (by_id.get(from.as_str()), by_id.get(to.as_str()))
-            {
-                by_task
-                    .entry(blocked.id.as_str())
-                    .or_default()
-                    .push(blocker);
-            }
-        }
-        Self { by_task }
-    }
-
-    /// The open tasks that block `task`.
-    fn open_blockers(&self, task: &TodoItem) -> impl Iterator<Item = &'a TodoItem> + '_ {
-        self.by_task
-            .get(task.id.as_str())
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|t| !is_closed(&t.status))
-    }
-}
-
-/// At risk, deterministic: overdue; due within two days and not started (Backlog or
-/// Todo); a blocker not done that is overdue, or due after this issue. The first that
-/// holds is the reason. A closed issue is never at risk.
-pub(super) fn risk_of<'a>(
-    task: &TodoItem,
-    blockers: &Blockers<'a>,
-    today: NaiveDate,
-) -> Option<Risk<'a>> {
-    if is_closed(&task.status) {
-        return None;
-    }
-    let due = stored_day(task.due_date.as_deref());
-    if let Some(due) = due {
-        let left = due.signed_duration_since(today).num_days();
-        if left < 0 {
-            return Some(Risk::Overdue);
-        }
-        if left <= DUE_SOON_DAYS && matches!(task.status.as_str(), "pending" | "backlog") {
-            return Some(Risk::DueSoon);
-        }
-    }
-    for blocker in blockers.open_blockers(task) {
-        let Some(blocker_due) = stored_day(blocker.due_date.as_deref()) else {
-            continue;
-        };
-        if blocker_due < today {
-            return Some(Risk::BlockerOverdue(blocker));
-        }
-        if due.is_some_and(|d| blocker_due > d) {
-            return Some(Risk::BlockerLate(blocker));
-        }
-    }
-    None
-}
-
-/// A project is at risk when it has a target date and an open issue is due after it, or
-/// an open issue of it is at risk. Done and canceled projects are not at risk.
-pub(super) fn project_risk<'a>(
-    project_id: &str,
-    status: &str,
-    target_date: Option<&str>,
-    tasks: &'a [TodoItem],
-    blockers: &Blockers<'_>,
-    today: NaiveDate,
-) -> Option<ProjectRisk<'a>> {
-    if matches!(status, "completed" | "canceled") {
-        return None;
-    }
-    let own: Vec<&'a TodoItem> = tasks
-        .iter()
-        .filter(|t| t.project_id.as_deref() == Some(project_id) && !is_closed(&t.status))
-        .collect();
-    let target = target_date
-        .and_then(|d| d.get(..10))
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-    if let Some(target) = target {
-        let late = own
-            .iter()
-            .copied()
-            .find(|t| stored_day(t.due_date.as_deref()).is_some_and(|due| due > target));
-        if let Some(late) = late {
-            return Some(ProjectRisk::DueAfterTarget(late));
-        }
-    }
-    let risky = own
-        .iter()
-        .filter(|t| risk_of(t, blockers, today).is_some())
-        .count();
-    (risky > 0).then_some(ProjectRisk::IssuesAtRisk(risky))
-}
-
-/// Why an issue is at risk, in the words a list shows.
-pub(super) fn risk_words(risk: &Risk<'_>) -> String {
-    match risk {
-        Risk::Overdue => "overdue".to_string(),
-        Risk::DueSoon => "due soon, not started".to_string(),
-        Risk::BlockerLate(b) => format!("blocked by {}, due after it", issue_ref(b)),
-        Risk::BlockerOverdue(b) => format!("blocked by {}, overdue", issue_ref(b)),
-    }
 }
 
 fn project_risk_words(risk: &ProjectRisk<'_>) -> String {
@@ -237,14 +83,6 @@ pub(super) fn blocking_pairs(db: &TaskDb) -> Result<Vec<(String, String)>, ToolE
 }
 
 // ── Issues, owners and projects by name ────────────────────────────────────
-
-/// An issue as people name it: its key (`THE-12`), or its title when it has none.
-pub(super) fn issue_ref(task: &TodoItem) -> String {
-    match &task.key {
-        Some(key) => key.clone(),
-        None => format!("“{}”", task.title),
-    }
-}
 
 /// An issue with its key and title: `THE-12 “Draft memo”`.
 pub(super) fn issue_name(task: &TodoItem) -> String {

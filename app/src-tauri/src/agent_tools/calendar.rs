@@ -32,8 +32,7 @@ use shodh_rag::harness::RiskTier;
 use shodh_rag::workspaces::Workspace;
 
 use super::issues::{
-    issue_ref, owner_value_words, owner_words, parse_owner, resolve_project, resolve_task, risk_of,
-    risk_words, today, Blockers, Risk,
+    owner_value_words, owner_words, parse_owner, resolve_project, resolve_task, today,
 };
 use super::{invalid, limit_arg, str_arg, AgentHost, CalendarChange};
 use crate::calendar_store::{
@@ -43,6 +42,7 @@ use crate::calendar_store::{
     PRIORITIES, STATUSES,
 };
 use crate::task_db::{TaskDb, TaskLinkView};
+use crate::task_risk::{issue_ref, risk_of, risk_words, Blockers, Risk};
 
 const DEFAULT_LIST: usize = 25;
 const MAX_LIST: usize = 100;

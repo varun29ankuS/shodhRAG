@@ -649,13 +649,7 @@ pub fn window_ready(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         crate::search_warmup::settled(WARM_UP_GRACE).await;
-        match crate::engine_commands::review(&app).await {
-            Ok(review) => {
-                review.open();
-                crate::engine_commands::wake(&app);
-            }
-            Err(e) => tracing::warn!(error = %e, "the daily review is off"),
-        }
+        crate::engine_commands::open_review(&app).await;
     });
 }
 

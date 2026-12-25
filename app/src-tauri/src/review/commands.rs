@@ -52,10 +52,9 @@ pub async fn review_undismiss(app: AppHandle, finding_id: String) -> Result<Revi
 /// Makes the review due now.
 #[tauri::command]
 pub async fn review_run_now(app: AppHandle) -> Result<(), String> {
-    crate::engine_commands::review(&app)
-        .await?
-        .run_soon()
-        .await?;
+    let review = crate::engine_commands::review(&app).await?;
+    crate::engine_commands::review_lane_up(&app)?;
+    review.run_soon().await?;
     crate::engine_commands::wake(&app);
     Ok(())
 }

@@ -112,6 +112,7 @@ const NAMED_OR_CODE_ONLY = /FOCUS_|tabIndex=\{-1\}/;
 const DRAWN_ELSEWHERE: Record<string, RegExp> = {
   'src/features/agent/AgentComposer.tsx': /has-\[textarea:focus-visible\]:ring-1/,
   'src/features/tasks/fields.tsx': /focus-within:border-shodh-border-strong/,
+  'src/features/automations/AutomationsView.tsx': /focus-within:border-shodh-accent-text/,
   'src/features/research/SnippetHost.tsx': /<Dialog\.Content[^>]*DIALOG_CLASS/,
 };
 

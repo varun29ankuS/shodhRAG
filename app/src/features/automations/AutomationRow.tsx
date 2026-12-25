@@ -169,15 +169,15 @@ export function AutomationRow(props: RowProps) {
         )}
         <OnSwitch name={a.name} on={!off} disabled={busy} onChange={() => act(() => (off ? automationsApi.resume(a.id) : automationsApi.pause(a.id)))} />
       </div>
-      {error && <p className="m-0 px-4 pb-3 min-[860px]:ps-11 text-small text-shodh-error" role="alert">{error}</p>}
+      {error && <p className="m-0 px-4 pb-3 [@media(min-width:860px)]:ps-11 text-small text-shodh-error" role="alert">{error}</p>}
       <Fold open={open}>
-        <div className="px-4 pt-1 pb-5 min-[860px]:ps-11 flex flex-col gap-5">
+        <div className="px-4 pt-1 pb-5 [@media(min-width:860px)]:ps-11 flex flex-col gap-5">
           {asks && a.active && (
             <div className="pb-5 border-b border-shodh-border">
               <RunDetail key={a.active.id} runId={a.active.id} ask onDecided={() => onChanged()} onOpenChat={onOpenChat} />
             </div>
           )}
-          <div className="grid gap-x-10 gap-y-5 min-[860px]:grid-cols-2">
+          <div className="grid gap-x-10 gap-y-5 [@media(min-width:860px)]:grid-cols-2">
             <div className="min-w-0 flex flex-col items-start gap-4">
               {EXPLAINED.includes(a.state) && (
                 <p className={cn('m-0 text-small', a.state === 'on_hold' ? 'text-shodh-error' : 'text-shodh-text-muted')}>{chip.tooltip}</p>

@@ -121,7 +121,7 @@ export function AutomationEditor({ initial, prefill, given, runs, now, workspace
         <span className={cn(STATUS_COLUMN, 'text-small text-shodh-text-secondary tabular-nums')}>{nextWords(next, now)}</span>
         <span className={SWITCH_COLUMN} />
       </div>
-      <div className="px-4 pt-1 pb-5 min-[860px]:ps-11 flex flex-col gap-3">
+      <div className="px-4 pt-1 pb-5 [@media(min-width:860px)]:ps-11 flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2 text-body text-shodh-text-muted">
           <select
             aria-label="When"

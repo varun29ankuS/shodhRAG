@@ -350,7 +350,11 @@ async fn run(app: &AppHandle) -> Result<(), String> {
     wait_for("the page's first load", 30, || {
         LOADED.load(Ordering::SeqCst)
     })
-    .await?;
+    .await
+    .map_err(|e| {
+        let known = crate::creations::preview_window::has_loaded(&label);
+        format!("{e} (its load was heard: {known})")
+    })?;
     wait_for("the chat's first size report", 30, crate::dock_layer::sized).await?;
     // The size report moved the chat; let both paint.
     tokio::time::sleep(Duration::from_millis(1500)).await;

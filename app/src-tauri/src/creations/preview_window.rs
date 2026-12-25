@@ -186,6 +186,48 @@ fn note_loaded(label: &str, loaded: bool) {
     }
 }
 
+/// Asks a page whether it finished loading. The empty page a webview starts on is
+/// finished too, and is not the preview's.
+const FINISHED_SCRIPT: &str =
+    "document.readyState === 'complete' && location.href !== 'about:blank'";
+
+/// Whether `answer`, what [`FINISHED_SCRIPT`] came to (as JSON), says the page finished.
+fn says_finished(answer: &str) -> bool {
+    answer.trim() == "true"
+}
+
+/// Report the page of `label` loaded if it finished before Shodh could hear it. Tauri
+/// drops a page's load events until its webview is registered, which is after the page
+/// began to load: a small page on a busy computer can finish first, and its pane would say
+/// "Opening" for good. Call once the webview is registered: a page still loading then
+/// answers no, and its own event follows.
+pub(crate) fn catch_up_load<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    place: Place,
+    webview: &tauri::Webview<R>,
+) {
+    let (app, name) = (app.clone(), label.to_string());
+    let asked = webview.eval_with_callback(FINISHED_SCRIPT, move |answer| {
+        if !says_finished(&answer) || has_loaded(&name) {
+            return;
+        }
+        // Closed meanwhile: there is nothing to report.
+        let Some(webview) = app.get_webview(&name) else {
+            return;
+        };
+        tracing::info!(window = %name, "a preview's page finished before its load could be heard");
+        if let Err(e) = webview.set_background_color(Some(LIGHT_SURFACE)) {
+            tracing::debug!(error = %e, "the preview's background could not be set");
+        }
+        note_loaded(&name, true);
+        tell_main(&app, &name, place, PreviewState::Loaded);
+    });
+    if let Err(e) = asked {
+        tracing::warn!(window = %label, error = %e, "a preview's page could not be asked whether it loaded");
+    }
+}
+
 /// Where the user last left the window, while it is open.
 static BOUNDS: Mutex<Option<Bounds>> = Mutex::new(None);
 
@@ -635,6 +677,7 @@ pub fn open<R: Runtime>(
         destroy(&window);
         return Err(format!("The preview window could not be locked ({e})"));
     }
+    catch_up_load(app, opening.label, Place::Window, window.as_ref());
     DARK.store(opening.dark, Ordering::SeqCst);
     set_shown(Shown {
         label: opening.label.to_string(),
@@ -931,6 +974,17 @@ mod tests {
         note_loaded(a, false);
         note_loaded(b, false);
         assert!(!has_loaded(a) && !has_loaded(b));
+    }
+
+    /// Only a plain yes counts: a page still loading, one whose script failed (`null`)
+    /// or one that answers something else is not reported loaded.
+    #[test]
+    fn a_page_is_caught_up_only_when_it_says_it_finished() {
+        assert!(says_finished("true"));
+        assert!(says_finished(" true\n"));
+        for answer in ["false", "null", "", "\"true\"", "{}", "undefined"] {
+            assert!(!says_finished(answer), "{answer:?}");
+        }
     }
 
     #[test]

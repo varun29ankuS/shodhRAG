@@ -17,6 +17,7 @@ mod rules;
 pub(crate) mod sample;
 mod store;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -37,6 +38,7 @@ use tauri::{AppHandle, Emitter};
 use crate::agent_tools::CalendarChange;
 use crate::calendar_store::{is_closed, CalendarStore, TodoItem};
 use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
+use crate::task_repeat::tasks_named_by;
 use help::{Ending, ModelHelp};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
 pub(crate) use store::FindingMove;
@@ -166,6 +168,7 @@ struct Loaded {
     links: Vec<TaskLinkView>,
     projects: Vec<ProjectSummary>,
     waits: Vec<RepeatWait>,
+    repeating: HashSet<String>,
 }
 
 impl Loaded {
@@ -180,6 +183,7 @@ impl Loaded {
             links: &self.links,
             projects: &self.projects,
             waits: &self.waits,
+            repeating: &self.repeating,
             now,
             today: now.with_timezone(&Local).date_naive(),
         }
@@ -577,10 +581,12 @@ fn look(dir: &Path, engine: &EngineStore) -> Result<Look, String> {
 
 fn load(db: &TaskDb, engine: &EngineStore, tasks: Vec<TodoItem>) -> Result<Loaded, String> {
     let mut waits = Vec::new();
+    let mut repeating = HashSet::new();
     for job in engine
         .jobs(JobKind::TaskRepeat)
         .map_err(|e| e.to_string())?
     {
+        repeating.extend(tasks_named_by(&job));
         let waiting = engine
             .active_run(&job.id)
             .map_err(|e| e.to_string())?
@@ -602,6 +608,7 @@ fn load(db: &TaskDb, engine: &EngineStore, tasks: Vec<TodoItem>) -> Result<Loade
         links: db.links(None)?,
         projects: db.projects(None)?,
         waits,
+        repeating,
     })
 }
 

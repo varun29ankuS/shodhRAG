@@ -244,7 +244,9 @@ in this order.
     figure 2".
   - A title with no words, or one word of at most 4 letters, needs an exact match after case and spacing.
 - Only pairs inside one project are compared. Pairs already linked (`duplicate_of` or `relates`, either way) and
-  parent/child pairs are skipped. Titles are grouped by their words, so a project's size does not matter.
+  parent/child pairs are skipped. So is every task of a repeating series, against its own copies and one-off
+  tasks alike: canceling a series' latest copy would leave the series waiting on it.
+  Titles are grouped by their words, so a project's size does not matter.
 - **The pairs are kept as a fixture** (`review/fixtures/duplicate_titles.json`). All 30 near misses must be
   rejected. Of the 30 duplicates the rule catches 10, pinned pair by pair; it misses rewordings and typos.
 

@@ -27,6 +27,9 @@ struct Case {
     projects: Vec<Value>,
     #[serde(default)]
     waits: Vec<Wait>,
+    /// The latest copy and first task of each series.
+    #[serde(default)]
+    repeating: HashSet<String>,
     want: Vec<Want>,
 }
 
@@ -123,6 +126,7 @@ fn review_rules_match_the_fixture_table() {
             links: &links,
             projects: &projects,
             waits: &waits,
+            repeating: &case.repeating,
             now,
             today: table.today,
         });
@@ -160,6 +164,7 @@ fn key_of(rule: Rule, tasks: &[TodoItem], links: &[TaskLinkView]) -> Option<Stri
         links,
         projects: &[],
         waits: &[],
+        repeating: &HashSet::new(),
         now: noon(today),
         today,
     };

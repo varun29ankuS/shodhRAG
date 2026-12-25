@@ -12,6 +12,7 @@ use shodh_rag::engine::store::parse_instant;
 use super::store::{sha_hex, Fix, FixField, NewFinding, Rule};
 use crate::calendar_store::{is_closed, TodoItem};
 use crate::task_db::{ProjectSummary, TaskLinkView};
+use crate::task_repeat::is_copy;
 use crate::task_risk::{issue_ref, stored_day, Blockers, DUE_SOON_DAYS};
 
 /// The rules in the order they are tried, which is also how findings are ranked.
@@ -48,6 +49,9 @@ pub(super) struct Facts<'a> {
     pub links: &'a [TaskLinkView],
     pub projects: &'a [ProjectSummary],
     pub waits: &'a [RepeatWait],
+    /// The latest copy and the first task of each repeating series; the copies between are
+    /// known by their ids.
+    pub repeating: &'a HashSet<String>,
     pub now: DateTime<Utc>,
     /// The day on this computer.
     pub today: NaiveDate,
@@ -96,11 +100,19 @@ impl<'a> Rules<'a> {
         ranked.into_iter().map(|(_, found)| found).collect()
     }
 
+    /// Whether a task belongs to a repeating series. Its copies share a title and are each
+    /// their own work, and canceling the latest would leave the series waiting on it, so
+    /// none is ever a duplicate, of another copy or of a task that does not repeat.
+    fn repeats(&self, task: &TodoItem) -> bool {
+        is_copy(&task.id) || self.facts.repeating.contains(&task.id)
+    }
+
     /// Each open task whose title says the same as an older one's of its project, with the
     /// oldest such task.
     fn duplicates(&self) -> HashMap<&'a str, &'a str> {
         let mut alike: HashMap<(&'a str, TitleKey), Vec<&'a TodoItem>> = HashMap::new();
-        for task in self.facts.tasks.iter().filter(|t| !is_closed(&t.status)) {
+        let one_off = |t: &&TodoItem| !is_closed(&t.status) && !self.repeats(t);
+        for task in self.facts.tasks.iter().filter(one_off) {
             if let Some(project) = task.project_id.as_deref() {
                 alike
                     .entry((project, title_key(&task.title)))
@@ -322,7 +334,9 @@ impl<'a> Rules<'a> {
     /// facts: renaming either makes the finding stale.
     fn duplicate(&self, task: &TodoItem, other_id: &str) -> Option<NewFinding> {
         let older = self.tasks.get(other_id).copied()?;
-        if !comparable(task, older, &self.linked)
+        if self.repeats(task)
+            || self.repeats(older)
+            || !comparable(task, older, &self.linked)
             || title_key(&task.title) != title_key(&older.title)
         {
             return None;

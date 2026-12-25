@@ -2,10 +2,12 @@ use super::*;
 use chrono::NaiveDate;
 use shodh_rag::engine::lease::lease_cutoff;
 use shodh_rag::engine::ledger::{Ledger, Spender};
+use shodh_rag::engine::schedule::WeekDay;
 use shodh_rag::engine::store::{HoldReason, NewRun};
 
 use crate::calendar_store::{NewTask, TaskPatch};
-use crate::task_repeat::testing::{local, TestClock};
+use crate::task_repeat::testing::{local, repeats, TestClock};
+use crate::task_repeat::{copy_id, Choice};
 
 /// What the review told the app.
 #[derive(Default)]
@@ -386,6 +388,44 @@ async fn duplicates_pair_titles_within_a_project_only() {
     e.patch(&ablations, &rename("Run the baselines"));
     e.nine_on(12).await;
     assert_eq!(duplicates(&e), [(third, first.clone()), (ablations, first)]);
+}
+
+#[tokio::test]
+async fn a_repeating_tasks_copies_are_never_duplicates() {
+    let e = env_at(friday()).await;
+    let first = add_to(&e, "Submit timesheet", Some("Alpha"));
+    e.patch(&first, &due("2026-12-14T17:00"));
+    let series = repeats(e.dir.path(), e.clock.clone());
+    let every_monday = Schedule::Weekly {
+        days: vec![WeekDay::Mon],
+        at: NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
+    };
+    series
+        .set(&first, every_monday, CreatedBy::User)
+        .await
+        .unwrap();
+    // The first is still open when the next one is made.
+    e.clock.set(local(2026, 12, 14, 17, 1));
+    series.tick().await.unwrap();
+    let job = e
+        .engine
+        .store()
+        .jobs(JobKind::TaskRepeat)
+        .unwrap()
+        .remove(0);
+    series.decide(&job.id, Choice::Make).await.unwrap();
+    let copy = copy_id(&job.id, "202612211700");
+    let tasks = e.calendar().load().unwrap();
+    let (old, new) = (tasks.task(&first).unwrap(), tasks.task(&copy).unwrap());
+    assert_eq!(old.status, "pending");
+    assert_eq!((&new.title, &new.project_id), (&old.title, &old.project_id));
+    e.patch(&first, &due("2026-12-30T17:00"));
+    // A task that does not repeat, of the same title.
+    add_to(&e, "Submit the timesheet", Some("Alpha"));
+    let older = add_to(&e, "Run baselines", Some("Alpha"));
+    let newer = add_to(&e, "Run the baselines", Some("Alpha"));
+    e.nine_on(15).await;
+    assert_eq!(duplicates(&e), [(newer, older)], "none of the series");
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@
 pub mod commands;
 mod decide;
 mod rules;
+pub(crate) mod sample;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ pub const REVIEW_JOB: &str = "daily-review";
 /// Emitted when a review starts or ends and when a suggestion was decided.
 pub const REVIEW_CHANGED_EVENT: &str = "review-changed";
 /// The Inbox id of the review's one item.
-const ITEM: &str = "review";
+pub(crate) const ITEM: &str = "review";
 /// How long after the window is up a search warm-up may still start before the review
 /// takes it that none will.
 const WARM_UP_GRACE: Duration = Duration::from_secs(30);
@@ -465,7 +466,7 @@ impl Review {
         }
         let run_id = run.id.clone();
         let (summary, told) =
-            blocking(move || conclude(&store, &loaded, &run_id, cause, now)).await?;
+            blocking(move || conclude(&store, &loaded, &[], None, &run_id, cause, now)).await?;
         self.tell(told).await;
         Ok(Handled::Succeeded {
             summary,
@@ -565,26 +566,27 @@ fn load(db: &TaskDb, engine: &EngineStore, tasks: Vec<TodoItem>) -> Result<Loade
 fn conclude(
     store: &ReviewStore,
     loaded: &Loaded,
+    duplicates: &[(String, String)],
+    duplicates_skipped: Option<DuplicatesSkipped>,
     run_id: &str,
     cause: Cause,
     now: DateTime<Utc>,
 ) -> Result<(String, Option<NewInboxItem>), String> {
     let dismissed = store.dismissed(now)?;
-    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(&[], now))
+    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(duplicates, now))
         .findings()
         .into_iter()
         .filter(|f| !dismissed.contains(&f.fact_key()))
         .collect();
     let more = found.len().saturating_sub(MAX_FINDINGS);
     found.truncate(MAX_FINDINGS);
-    let skipped: Option<DuplicatesSkipped> = None;
     store.record(
         &ReviewRun {
             run_id: run_id.to_string(),
             cause,
             empty: false,
             more,
-            duplicates_skipped: skipped,
+            duplicates_skipped,
         },
         &found,
         now,

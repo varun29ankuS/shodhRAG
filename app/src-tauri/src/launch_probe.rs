@@ -470,7 +470,10 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// last answer's cards: a task saved, a decision, and a fact from a document;
 /// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
-/// and names the passage it cited ([`write_sample_suggestions`]).
+/// and names the passage it cited ([`write_sample_suggestions`]). The daily review's scenes
+/// ([`set_sample_review`]) are its strip in My issues with a row of each rule a sample issue
+/// can fire, the strip with nothing to suggest, the Inbox on its item, and the History of an
+/// issue it changed ([`REVIEWED_ISSUE_ID`]).
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -510,6 +513,10 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "review-strip",
+    "review-empty",
+    "inbox-review",
+    "issue-history-review",
 ];
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
@@ -532,6 +539,9 @@ pub const ISSUE_SCENES: &[&str] = &[
     "workspace-issue-key",
     "issues-shodh-empty",
     "issue-provenance",
+    "review-strip",
+    "review-empty",
+    "issue-history-review",
 ];
 /// The suggestion scenes' conversation: two answers with Shodh's suggestions under them.
 pub const SUGGEST_CONVERSATION_ID: &str = "launch-probe-suggest";
@@ -563,6 +573,7 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "library-sharing",
     "library-sharing-connect",
     "task-sheet",
+    "inbox-review",
 ];
 /// Settings → Tools & connections at its Library sharing card: on, with the sample project
 /// shared and an app that connected; then with how to connect Claude Code. Sharing is on
@@ -590,6 +601,9 @@ fn without_conversation(view: &str) -> bool {
 /// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
 /// History (`features/launch/LaunchProbeHost.tsx` opens it).
 pub const SAMPLE_ISSUE_ID: &str = "launch-probe-issue-01";
+/// The `issue-history-review` scene's issue: the daily review moved its due date, and its
+/// History says so (`features/launch/LaunchProbeHost.tsx` opens it).
+pub const REVIEWED_ISSUE_ID: &str = "launch-probe-issue-reviewed";
 /// The sample project the project page scene opens, by its name.
 pub const SAMPLE_PROJECT_NAME: &str = "Baselines";
 
@@ -628,9 +642,11 @@ const fn issue(
     }
 }
 
-/// The issue scenes' sample: a dozen issues of the sample project's workspace, across the
+/// The issue scenes' sample: issues of the sample project's workspace, across the
 /// statuses, priorities and owners (you and a person; none is Shodh's, so Shodh's issues
-/// stand empty), in two projects and none, one a sub-issue, one blocked.
+/// stand empty), in two projects and none, one a sub-issue, some blocked. The last four are
+/// for the daily review: one due before its blocker, one whose blocker is done, one that
+/// says what another says, and one the review changed.
 const SAMPLE_ISSUES: &[SampleIssue] = &[
     SampleIssue {
         labels: &["experiments"],
@@ -755,7 +771,45 @@ const SAMPLE_ISSUES: &[SampleIssue] = &[
         None,
         Some(6),
     ),
+    issue(
+        SAMPLE_LATE_ID,
+        "Answer Asha's comments",
+        "pending",
+        "medium",
+        None,
+        Some(5),
+    ),
+    issue(
+        SAMPLE_FREE_ID,
+        "Summarise DiskANN in one page",
+        "backlog",
+        "low",
+        None,
+        None,
+    ),
+    issue(
+        SAMPLE_DUPLICATE.0,
+        "Compare the quantisation error",
+        "pending",
+        "none",
+        Some("Baselines"),
+        None,
+    ),
+    issue(
+        REVIEWED_ISSUE_ID,
+        "Order the second disk",
+        "pending",
+        "low",
+        None,
+        Some(-2),
+    ),
 ];
+/// Due before the draft it waits on ("Send the draft to Asha").
+const SAMPLE_LATE_ID: &str = "launch-probe-issue-late";
+/// Waits on nothing any more: the paper it needed is read.
+const SAMPLE_FREE_ID: &str = "launch-probe-issue-free";
+/// Two issues of one project that say the same: the newer, then the older.
+const SAMPLE_DUPLICATE: (&str, &str) = ("launch-probe-issue-again", "launch-probe-issue-11");
 /// The issue the parent waits on.
 const SAMPLE_BLOCKER_ID: &str = "launch-probe-issue-02";
 /// Both themes, each view in each.
@@ -1078,7 +1132,32 @@ fn write_sample_issues(data_dir: &Path) -> Result<(), String> {
         .task_db()
         .cloned()
         .ok_or_else(|| "the sample issues need the app database".to_string())?;
-    db.link(SAMPLE_BLOCKER_ID, "blocks", SAMPLE_ISSUE_ID, &Actor::user())?;
+    for (blocker, blocked) in [
+        (SAMPLE_BLOCKER_ID, SAMPLE_ISSUE_ID),
+        ("launch-probe-issue-12", SAMPLE_LATE_ID),
+        ("launch-probe-issue-06", SAMPLE_FREE_ID),
+    ] {
+        db.link(blocker, "blocks", blocked, &Actor::user())?;
+    }
+    // Changed as Apply in the review's strip changes it.
+    let overdue = format!(
+        "Overdue since {}",
+        (today - chrono::TimeDelta::days(2)).format("%a %-d %b")
+    );
+    store
+        .update_as(
+            &Actor::user_from_review("launch-probe").because(overdue),
+            |d| {
+                d.patch_task(
+                    REVIEWED_ISSUE_ID,
+                    &TaskPatch {
+                        due_date: Some(Some(day(8))),
+                        ..TaskPatch::default()
+                    },
+                )
+            },
+        )
+        .map_err(|e| format!("the sample issues: {e}"))?;
     for project in db.projects(Some(CODE_WORKSPACE_ID))? {
         let patch = if project.name == SAMPLE_PROJECT_NAME {
             ProjectPatch {
@@ -1212,6 +1291,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 .await?;
             }
             set_sample_control(app, data_dir, view, true)?;
+            set_sample_review(app, data_dir, view, true).await?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
@@ -1281,6 +1361,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 .await?;
             }
             set_sample_control(app, data_dir, view, false)?;
+            set_sample_review(app, data_dir, view, false).await?;
         }
     }
     tracing::info!(
@@ -1408,6 +1489,54 @@ fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(),
         .map_err(|e| format!("the sample own server: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
     Ok(())
+}
+
+/// Runs the daily review over the sample issues before a scene that shows one (`on`), and
+/// forgets it after, so every other view stands as before a first review. The strip's
+/// scene has the review's suggestions, `review-empty` a review with none, and
+/// `inbox-review` the item in the Inbox.
+async fn set_sample_review(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::review::{sample, REVIEW_CHANGED_EVENT};
+    if !REVIEW_SCENES.contains(&view) {
+        return Ok(());
+    }
+    // Opens the engine when the loop has not yet.
+    crate::engine_commands::review(app).await?;
+    let engine = crate::engine_commands::store_if_open(app)
+        .ok_or("the sample review needs the app database")?;
+    let (dir, nothing) = (data_dir.to_path_buf(), view == "review-empty");
+    let told = tokio::task::spawn_blocking(move || {
+        if on {
+            sample::run(&engine, &dir, &sample_duplicates(), nothing)
+        } else {
+            sample::forget(&engine, &dir).map(|()| None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("the sample review: {e}"))?;
+    if view == "inbox-review" {
+        match told {
+            Some(item) => crate::inbox_commands::post(app, item).await,
+            None if on => return Err("the sample review suggests nothing".to_string()),
+            None => crate::inbox_commands::resolve(app, crate::review::ITEM.to_string()).await,
+        }
+    }
+    app.emit(REVIEW_CHANGED_EVENT, ())
+        .map_err(|e| format!("the sample review: {e}"))
+}
+
+/// The scenes a sample review stands behind.
+const REVIEW_SCENES: &[&str] = &["review-strip", "review-empty", "inbox-review"];
+
+fn sample_duplicates() -> [(String, String); 1] {
+    let (newer, older) = SAMPLE_DUPLICATE;
+    [(newer.to_string(), older.to_string())]
 }
 
 /// Shares the sample project's workspace with other apps (`on`), or nothing again. The
@@ -1971,7 +2100,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 94, "9 views and 38 scenes, in 2 themes");
+        assert_eq!(count, 102, "9 views and 42 scenes, in 2 themes");
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
@@ -2154,6 +2283,50 @@ mod tests {
         for scene in ISSUE_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
         }
+    }
+
+    #[tokio::test]
+    async fn the_review_scenes_have_a_review_and_an_issue_it_changed() {
+        use crate::review::sample;
+        use shodh_rag::engine::store::EngineStore;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shodh.db");
+        let db = std::sync::Arc::new(crate::task_db::TaskDb::open(&path, None).unwrap());
+        crate::task_db::use_database(dir.path(), db.clone());
+        let engine = EngineStore::open(&path, None).unwrap();
+        write_sample_issues(dir.path()).unwrap();
+        for scene in REVIEW_SCENES.iter().chain(&["issue-history-review"]) {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+        }
+
+        let item = sample::run(&engine, dir.path(), &sample_duplicates(), false)
+            .unwrap()
+            .expect("suggestions");
+        assert_eq!(item.id, crate::review::ITEM);
+        assert_eq!(item.status, shodh_rag::inbox::InboxStatus::NeedsYou);
+        let detail = item.detail.unwrap();
+        for rule in [
+            "overdue",
+            "due before a blocker",
+            "after the target",
+            "unblocked",
+            "due soon",
+            "duplicate",
+        ] {
+            assert!(detail.contains(rule), "{rule}: {detail}");
+        }
+        let nothing = sample::run(&engine, dir.path(), &sample_duplicates(), true).unwrap();
+        assert!(nothing.is_none());
+        sample::forget(&engine, dir.path()).unwrap();
+        assert!(engine
+            .runs(crate::review::REVIEW_JOB, 10)
+            .unwrap()
+            .is_empty());
+
+        let changed = db.history(REVIEWED_ISSUE_ID).unwrap().pop().unwrap();
+        assert_eq!(changed.actor, "user");
+        assert_eq!(changed.actor_ref.as_deref(), Some("review:launch-probe"));
+        assert_eq!(changed.field, "due");
     }
 
     #[test]

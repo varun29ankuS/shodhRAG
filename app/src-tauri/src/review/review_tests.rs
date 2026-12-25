@@ -346,7 +346,7 @@ async fn a_resumed_run_makes_no_second_finding() {
     let Look::Loaded(tables, loaded) = e.review.look().await.unwrap() else {
         panic!("the tasks are there");
     };
-    conclude(&tables, &loaded, "r1", Cause::Schedule, friday()).unwrap();
+    conclude(&tables, &loaded, &[], None, "r1", Cause::Schedule, friday()).unwrap();
     let first = e.findings();
     assert_eq!(first.len(), 1);
 

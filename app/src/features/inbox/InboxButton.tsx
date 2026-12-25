@@ -5,6 +5,7 @@ import { Bell, Check, ExternalLink, Inbox as InboxIcon, RotateCcw, X } from 'luc
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import { removeWithUndo, undoLast } from '../../lib/undoToast';
+import { tr } from '../../i18n/tr';
 import { relativeTime } from '../../utils/time';
 import { InfoPopover } from '../../components/ui/InfoPopover';
 import { acceptSuggestion, errorText, rejectSuggestion } from '../memory/api';
@@ -28,6 +29,7 @@ import {
   focusZone,
   inboxCounts,
   inboxCommand,
+  isReviewWaiting,
   keyAction,
   keepSelection,
   moveSelection,
@@ -434,7 +436,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
             <h2 id={headingId} className="m-0 text-small font-semibold text-shodh-text">Inbox</h2>
             <InfoPopover label="Why is this here?" title="Why is this here?">
               {INBOX_TABS.map(t => (
-                <p key={t} className="m-0 mt-2 text-small text-shodh-text-secondary">{TAB_RULES[t]}</p>
+                <p key={t} className="m-0 mt-2 text-small text-shodh-text-secondary">{t === 'attention' ? `${TAB_RULES[t]} ${tr('shell.inbox.fromTodaysReview')}` : TAB_RULES[t]}</p>
               ))}
             </InfoPopover>
           </header>
@@ -535,6 +537,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                   const disabled = busy === item.id;
                   // An item with one-click answers opens from its row: the answers need the width.
                   const showOpen = item.link !== null && !actions.choices;
+                  const review = isReviewWaiting(item);
                   return (
                     <li
                       key={row.key}
@@ -615,10 +618,16 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               type="button"
                               tabIndex={isSelected ? 0 : -1}
                               onClick={() => openItem(item)}
-                              className={cn(ACTION, 'text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
+                              className={cn(
+                                ACTION,
+                                review
+                                  ? 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover'
+                                  : 'text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text',
+                                FOCUS_RING,
+                              )}
                             >
-                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                              Open
+                              {!review && <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />}
+                              {review ? tr('shell.inbox.review') : 'Open'}
                             </button>
                           )}
                         </div>

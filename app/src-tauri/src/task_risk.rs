@@ -65,14 +65,18 @@ impl<'a> Blockers<'a> {
         Self { by_task }
     }
 
-    /// The open tasks that block `task`.
-    pub(crate) fn open_blockers(&self, task: &TodoItem) -> impl Iterator<Item = &'a TodoItem> + '_ {
+    /// The tasks that block `task`, closed ones too.
+    pub(crate) fn of(&self, task: &TodoItem) -> impl Iterator<Item = &'a TodoItem> + '_ {
         self.by_task
             .get(task.id.as_str())
             .into_iter()
             .flatten()
             .copied()
-            .filter(|t| !is_closed(&t.status))
+    }
+
+    /// The open tasks that block `task`.
+    pub(crate) fn open_blockers(&self, task: &TodoItem) -> impl Iterator<Item = &'a TodoItem> + '_ {
+        self.of(task).filter(|t| !is_closed(&t.status))
     }
 }
 

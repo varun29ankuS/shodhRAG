@@ -445,7 +445,8 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// one of its states, for the run view: its plan, its progress, the answer Shodh closed
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
-/// work runs), and `settings-screen` Settings at its Screen part (the screen shortcut, off
+/// work runs), `settings-review` Settings at its Daily review part, with the model's help on
+/// ([`set_sample_help`], for that scene only), and `settings-screen` Settings at its Screen part (the screen shortcut, off
 /// as on a new profile). `settings-control` is Settings at its Desktop control part, on with
 /// two apps always allowed ([`set_sample_control`], for that scene only), and
 /// `control-working` a chat while Shodh works in an app. The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
@@ -472,7 +473,7 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
 /// and names the passage it cited ([`write_sample_suggestions`]). The daily review's scenes
 /// ([`set_sample_review`]) are its strip in My issues with a row of each rule a sample issue
-/// can fire, the strip with nothing to suggest, the Inbox on its item, and the History of an
+/// can fire, the same with a model's help, the strip with nothing to suggest, the Inbox on its item, and the History of an
 /// issue it changed ([`REVIEWED_ISSUE_ID`]).
 /// and names the passage it cited ([`write_sample_suggestions`]). The `TODAY_SCENES` are a
 /// new chat with its Today block: rows from the sample issues, suggestions, a stopped answer
@@ -487,6 +488,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "build-card",
     "control-working",
     "settings-background",
+    "settings-review",
     "settings-screen",
     "settings-control",
     "own-api-connected",
@@ -518,6 +520,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestion-edit",
     "issue-provenance",
     "review-strip",
+    "review-strip-model",
     "review-empty",
     "inbox-review",
     "issue-history-review",
@@ -552,6 +555,7 @@ pub const ISSUE_SCENES: &[&str] = &[
     "issues-shodh-empty",
     "issue-provenance",
     "review-strip",
+    "review-strip-model",
     "review-empty",
     "issue-history-review",
 ];
@@ -568,6 +572,7 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 /// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
+    "settings-review",
     "settings-screen",
     "settings-control",
     "own-api-connected",
@@ -1400,6 +1405,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 set_sample_files(app, data_dir, true).await?;
             }
             set_sample_control(app, data_dir, view, true)?;
+            set_sample_help(app, data_dir, view, true)?;
             set_sample_review(app, data_dir, view, true).await?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
@@ -1473,6 +1479,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                 set_sample_files(app, data_dir, false).await?;
             }
             set_sample_control(app, data_dir, view, false)?;
+            set_sample_help(app, data_dir, view, false)?;
             set_sample_review(app, data_dir, view, false).await?;
         }
     }
@@ -1605,7 +1612,8 @@ fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(),
 
 /// Runs the daily review over the sample issues before a scene that shows one (`on`), and
 /// forgets it after, so every other view stands as before a first review. The strip's
-/// scene has the review's suggestions, `review-empty` a review with none, and
+/// scene has the review's suggestions, `review-strip-model` a model's words and suggestion
+/// too (written as an answer is kept; none is asked), `review-empty` a review with none, and
 /// `inbox-review` the item in the Inbox.
 async fn set_sample_review(
     app: &AppHandle,
@@ -1622,9 +1630,14 @@ async fn set_sample_review(
     let engine = crate::engine_commands::store_if_open(app)
         .ok_or("the sample review needs the app database")?;
     let (dir, nothing) = (data_dir.to_path_buf(), view == "review-empty");
+    let helped = view == "review-strip-model";
     let told = tokio::task::spawn_blocking(move || {
         if on {
-            sample::run(&engine, &dir, &sample_duplicates(), nothing)
+            let told = sample::run(&engine, &dir, &sample_duplicates(), nothing)?;
+            if helped {
+                sample::add_help(&engine, &dir, &SAMPLE_HELP)?;
+            }
+            Ok(told)
         } else {
             sample::forget(&engine, &dir).map(|()| None)
         }
@@ -1644,7 +1657,44 @@ async fn set_sample_review(
 }
 
 /// The scenes a sample review stands behind.
-const REVIEW_SCENES: &[&str] = &["review-strip", "review-empty", "inbox-review"];
+const REVIEW_SCENES: &[&str] = &[
+    "review-strip",
+    "review-strip-model",
+    "review-empty",
+    "inbox-review",
+];
+/// What the `review-strip-model` scene's model said of the sample review.
+const SAMPLE_HELP: crate::review::sample::SampleHelp<'static> = crate::review::sample::SampleHelp {
+    words: (
+        SAMPLE_BLOCKER_ID,
+        "The baselines wait on this, and it is a day late",
+    ),
+    start: (
+        "launch-probe-issue-08",
+        "Nothing blocks it, and its section is due next",
+    ),
+};
+
+/// Turns the review's model help on for the `settings-review` scene (`on`), with the sample
+/// own server's model as the automations', or puts both back. The review's lane stays shut in
+/// a probe, so nothing is ever asked of the address.
+fn set_sample_help(app: &AppHandle, data_dir: &Path, view: &str, on: bool) -> Result<(), String> {
+    use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
+    if view != "settings-review" {
+        return Ok(());
+    }
+    set_sample_endpoint(app, data_dir, on)?;
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            s.review.model_pass = on;
+            s.automations.model =
+                on.then(|| ModelRef::new(ProviderId::Custom, "qwen3-32b".to_string()));
+            Ok(())
+        })
+        .map_err(|e| format!("the sample model help: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
 
 fn sample_duplicates() -> [(String, String); 1] {
     let (newer, older) = SAMPLE_DUPLICATE;
@@ -2212,7 +2262,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 106, "9 views and 44 scenes, in 2 themes");
+        assert_eq!(count, 110, "9 views and 46 scenes, in 2 themes");
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
@@ -2427,6 +2477,19 @@ mod tests {
         ] {
             assert!(detail.contains(rule), "{rule}: {detail}");
         }
+        // The model's scene words a finding, and suggests about an issue without one.
+        sample::add_help(&engine, dir.path(), &SAMPLE_HELP).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let of = |task: &str| -> Vec<String> {
+            conn.prepare("SELECT rule FROM review_finding WHERE subject_id = ?1 AND state = 'open'")
+                .unwrap()
+                .query_map([task], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(of(SAMPLE_HELP.words.0), ["overdue"]);
+        assert_eq!(of(SAMPLE_HELP.start.0), ["model"]);
         let nothing = sample::run(&engine, dir.path(), &sample_duplicates(), true).unwrap();
         assert!(nothing.is_none());
         sample::forget(&engine, dir.path()).unwrap();

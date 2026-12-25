@@ -18,7 +18,7 @@
  * - the issue scenes (`ISSUE_SCENES`): Tasks' issue views on the sample issues, moved there by
  *   the views' own requests (`features/issues/location.ts`), the status popover opened by its
  *   key on a focused row, and the palette by its shortcut. The daily review's (`review-strip`,
- *   `review-empty`) open its strip as the Inbox's Review does; `issue-history-review` is an
+ *   `review-strip-model`, `review-empty`) open its strip as the Inbox's Review does; `issue-history-review` is an
  *   issue whose History has a change made in it.
  * - the "Your own API" scenes (`OWN_API_SCENES`): Settings → Model with one endpoint card's
  *   setup opened by a click on the card; in `own-api-refused` an address is typed and sent
@@ -51,6 +51,7 @@ import type { TranscriptAction, TranscriptState } from '../agent/reducer';
 import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
+import { REVIEW_SETTINGS } from '../issues/reviewAnchor';
 import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
 import { CONTROL_SETTINGS } from '../../components/DesktopControlSettings';
 import { requestSettingsSection } from '../memory/navigation';
@@ -88,7 +89,7 @@ const TODAY_BLOCK = '[data-testid="today-block"]';
 const SAMPLE_TASK = 'launch-probe-task';
 
 /** The issue scenes (`launch_probe::ISSUE_SCENES`): Tasks' issue views, the sidebar shown. */
-const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance', 'review-strip', 'review-empty', 'issue-history-review']);
+const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'issue-history-review']);
 
 /** The `issue-provenance` scene's task: the suggestion the tour saved (`launch_probe::SAMPLE_SUGGESTED_TASK_ID`). */
 const SUGGESTED_TASK = 'prop-28b6958f37239847';
@@ -120,6 +121,7 @@ function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
     case 'issues-board': return { place: workspace, layout: 'board', grouping: 'status', filters: {} };
     case 'issue-page': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SAMPLE_ISSUE };
     case 'issue-provenance': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SUGGESTED_TASK };
+    case 'review-strip-model': return { place: mine, layout: 'list', grouping: 'status', filters: {}, review: true };
     case 'review-strip':
     case 'review-empty': return { place: mine, layout: 'list', grouping: 'status', filters: {}, review: true };
     case 'issue-history-review': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: REVIEWED_ISSUE };
@@ -314,7 +316,7 @@ export function LaunchProbeHost(): null {
           input.dispatchEvent(new Event('input', { bubbles: true }));
         });
       });
-    } else if (view === 'review-strip') {
+    } else if (view === 'review-strip' || view === 'review-strip-model') {
       void whenShown(`${REVIEW_STRIP}[data-review-expanded="true"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
     } else if (view === 'review-empty') {
       void whenShown(`${REVIEW_STRIP}[data-review-state="nothing"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
@@ -505,6 +507,21 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-review') {
+        // Settings at its Daily review part, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current(`[data-testid="${REVIEW_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && LIBRARY_SHARING_SCENES.has(payload.view)) {
         // Settings → Tools & connections at Library sharing, with Claude Code's Connect clicked or not.
         reviewRef.current?.close();

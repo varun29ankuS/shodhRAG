@@ -9,7 +9,7 @@ import { MODEL_CHANGED_EVENT } from '../features/modelPicker/modelApi';
 import type { ReviewToday } from '../features/issues/review';
 import { REVIEW_CHANGED_EVENT, reviewSettingsGet, reviewSettingsSet, reviewToday } from '../features/issues/reviewApi';
 import { REVIEW_SETTINGS } from '../features/issues/reviewAnchor';
-import { helpSwitch, lastReview } from '../features/issues/reviewSettings';
+import { checksTasks, helpSwitch, lastReview } from '../features/issues/reviewSettings';
 import type { ReviewSettings as Settings, SettingsStatus } from '../features/issues/reviewSettings';
 import { SwitchRow } from './PrivacySettings';
 
@@ -89,7 +89,7 @@ export default function ReviewSettings() {
             </span>
           )}
         </p>
-        <p className="m-0 mt-0.5 text-small text-shodh-text-muted">{tr('settings.review.checksTasks')}</p>
+        <p className="m-0 mt-0.5 text-small text-shodh-text-muted">{checksTasks()}</p>
         {last && <p className="m-0 mt-0.5 text-small tabular-nums text-shodh-text-muted">{last}</p>}
       </div>
       {unread && !view && (

@@ -73,13 +73,19 @@ export function helpSwitch(settings: ReviewSettings, status: SettingsStatus): He
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const clock = (at: Date) => formatDate(at, { hour: '2-digit', minute: '2-digit' });
+
+/** "Checks your tasks at 09:00", its hour (`review/mod.rs`) written as every other time here. */
+export function checksTasks(): string {
+  return tr('settings.review.checksTasks', { time: clock(new Date(2000, 0, 1, 9)) });
+}
 
 /** "First review at 09:00": the time alone when it is the next one, else its day too. */
 function firstReview(nextAt: string | null, now: Date): string | null {
   const at = nextAt ? new Date(nextAt) : null;
   if (!at || Number.isNaN(at.getTime())) return null;
   const soon = at.getTime() - now.getTime() < DAY_MS;
-  const time = soon ? formatDate(at, { hour: '2-digit', minute: '2-digit' }) : reviewTime(nextAt, now);
+  const time = soon ? clock(at) : reviewTime(nextAt, now);
   return tr('settings.review.firstReview', { time });
 }
 

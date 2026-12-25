@@ -1192,6 +1192,12 @@ impl LocalModels {
     /// A server on the graphics card that ended by itself (one Shodh ends is taken
     /// away first): its driver passed the first word and failed later, and would again.
     fn note_lost_graphics(&self) {
+        let ended = lock(&self.running)
+            .as_ref()
+            .and_then(|running| Some((running.model.clone(), running.server.ended()?)));
+        if let Some((model, status)) = ended {
+            tracing::warn!(model, %status, "the model engine ended by itself");
+        }
         let lost = lock(&self.running).as_ref().is_some_and(|running| {
             running.server.processor == Processor::Graphics && !running.server.is_running()
         });

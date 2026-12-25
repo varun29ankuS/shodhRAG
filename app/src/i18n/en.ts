@@ -303,7 +303,7 @@ export const en = {
   "settings.privacySettings.turnOnCodeMode": "Turn on Code mode?",
   "settings.privacySettings.turnOnCodeMode2": "Turn on Code mode",
   "settings.privacySettings.version": "Version ",
-  "settings.review.checksTasks": "Checks your tasks at 09:00",
+  "settings.review.checksTasks": "Checks your tasks at {time}",
   "settings.review.chooseAModel": "Settings → Model",
   "settings.review.couldNotLoad": "Couldn’t load.",
   "settings.review.couldNotSave": "Couldn’t save. Try again.",

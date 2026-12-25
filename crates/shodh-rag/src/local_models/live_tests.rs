@@ -288,44 +288,76 @@ async fn the_server_answers_only_with_its_key() {
     assert_eq!(models.state(), RunState::Stopped);
 }
 
-/// An idle server gives its memory back and answers the next question as before.
+/// Why a server did not answer: how it ended, if it did, and the end of its log.
+async fn what_happened(connection: &Connection, log: &Mutex<Vec<String>>) -> String {
+    // A connection closes before the process that held it is gone.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut ended = connection.0.server.ended();
+    while ended.is_none() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ended = connection.0.server.ended();
+    }
+    let ended = ended.map_or("the server still runs".to_string(), |status| {
+        format!("the server ended: {status}")
+    });
+    let log = lock(log);
+    let last = log[log.len().saturating_sub(80)..].join("\n");
+    format!("{ended}\n{last}")
+}
+
+/// An idle server gives its memory back and answers the next question as before, each
+/// time.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "downloads the pinned llama.cpp server and a model"]
 async fn an_idle_model_unloads_and_comes_back() {
     let _turn = TURN.lock().await;
     let (dir, id) = installed().await;
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = log.clone();
     let models = Arc::new(LocalModels {
         idle_unload: Duration::from_secs(1),
-        ..models_in(&dir)
+        ..models_in(&dir).with_log(move |line| lock(&heard).push(line.to_string()))
     });
     let connection = models.connect(&id).await.unwrap();
     let client = client().unwrap();
     let address = connection.base_url().replace("/v1", "");
-    let sleeping = || async {
-        let props: Value = client
+    let props = || async {
+        client
             .get(format!("{address}/props"))
             .bearer_auth(connection.key().expose())
             .send()
+            .await?
+            .json::<Value>()
             .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        props["is_sleeping"] == json!(true)
     };
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !sleeping().await {
-        assert!(std::time::Instant::now() < deadline, "it never unloaded");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+    for round in 1..=5 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            match props().await {
+                Ok(props) if props["is_sleeping"] == json!(true) => break,
+                Ok(_) => {}
+                Err(e) => panic!(
+                    "round {round}, while it unloads: {e:?}\n{}",
+                    what_happened(&connection, &log).await
+                ),
+            }
+            assert!(std::time::Instant::now() < deadline, "it never unloaded");
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let answer = client
+            .post(format!("{}/chat/completions", connection.base_url()))
+            .bearer_auth(connection.key().expose())
+            .json(&ask(&id, "Hi"))
+            .send()
+            .await;
+        match answer {
+            Ok(answer) => assert_eq!(answer.status().as_u16(), 200, "round {round}"),
+            Err(e) => panic!(
+                "round {round}, the next question: {e:?}\n{}",
+                what_happened(&connection, &log).await
+            ),
+        }
     }
-    let answer = client
-        .post(format!("{}/chat/completions", connection.base_url()))
-        .bearer_auth(connection.key().expose())
-        .json(&ask(&id, "Hi"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(answer.status().as_u16(), 200);
     let again = models.connect(&id).await.unwrap();
     assert_eq!(
         again.config_digest(),

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFormatLocale } from '../src/i18n/format.ts';
-import { helpSwitch, lastReview, parseReviewSettings } from '../src/features/issues/reviewSettings.ts';
+import { checksTasks, helpSwitch, lastReview, parseReviewSettings } from '../src/features/issues/reviewSettings.ts';
 import type { ReviewSettings } from '../src/features/issues/reviewSettings.ts';
 import type { ReviewToday } from '../src/features/issues/review.ts';
 import { source, withoutComments } from './moduleGraph.ts';
@@ -70,6 +70,7 @@ const today = (fields: Partial<ReviewToday>): ReviewToday => ({
 });
 
 test('when the first review runs, and when the last one ran', () => {
+  assert.equal(checksTasks(), 'Checks your tasks at 09:00');
   const never = { state: 'never', runId: null, finishedAt: null, total: 0 } as const;
   assert.equal(lastReview(today(never), NOW), 'First review at 09:00');
   assert.match(lastReview(today({ ...never, nextAt: at(14) }), NOW) ?? '', /^First review at .*14 Dec, 09:00$/);

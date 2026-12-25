@@ -107,6 +107,16 @@ impl ManagedProcess {
         )
     }
 
+    /// How it ended; `None` while it runs.
+    pub fn ended(&self) -> Option<ExitStatus> {
+        self.child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_wait()
+            .ok()
+            .flatten()
+    }
+
     /// Waits up to `grace` for it to end by itself, then ends it.
     pub fn end(&self, grace: Duration) -> Option<ExitStatus> {
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());

@@ -385,6 +385,11 @@ impl Server {
         self.process.is_running()
     }
 
+    /// How the server ended; `None` while it runs.
+    pub fn ended(&self) -> Option<ExitStatus> {
+        self.process.ended()
+    }
+
     /// End the server and wait until it is gone.
     pub fn stop(&self) {
         self.process.end(Duration::ZERO);

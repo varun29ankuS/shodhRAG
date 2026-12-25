@@ -52,6 +52,7 @@ mod shutdown;
 mod source_viewer_commands;
 mod space_manager;
 mod startup;
+mod startup_stores;
 mod storage_commands;
 mod store_notices;
 mod system_jobs;
@@ -266,6 +267,18 @@ pub fn run() {
                 Err(e) => tracing::warn!("The log file could not be opened: {}", e),
             }
             updater::log_install_kind();
+            // Get app data directory for persistent storage. Without it
+            // nothing can be stored, so this is the one fatal setup error.
+            let app_data_dir = crate::profile::app_data_dir(app.handle())
+                .map_err(|e| setup_error("Failed to resolve the app data directory", e))?;
+            std::fs::create_dir_all(&app_data_dir)
+                .map_err(|e| setup_error("Failed to create the app data directory", e))?;
+            tracing::info!("App data directory: {:?}", app_data_dir);
+            // The databases and the search index open while the window is built; the page
+            // gets no file before setup ends (see startup_stores.rs).
+            let stores = startup_stores::begin(app_data_dir.clone())
+                .map_err(|e| setup_error("Failed to start opening the app's data", e))?;
+
             // The main window is created here rather than from the config, so
             // its WebView storage follows the profile. Logged on both sides so
             // a startup that never shows a window says which side it stopped on.
@@ -278,20 +291,24 @@ pub fn run() {
                 .build()?;
             }
             tracing::info!("Main window created");
+            let startup_stores::Stores {
+                audit: audit_state,
+                tasks,
+                model_dir,
+                indexing: indexing_prefs,
+                rag: mut default_rag,
+                tables: table_handle,
+            } = stores
+                .finish()
+                .map_err(|e| setup_error("Failed to open the document index", e))?;
             // Drawn at the user's text size from the start.
             app_settings::apply_saved_text_size(app.handle());
             // Notices about damaged data files reach the window from here on;
             // earlier ones are listed by `store_notices`.
+            // Only after the stores' thread has finished: the main thread waits for it
+            // above, so nothing on it may wait for the window.
             store_notices::attach(app.handle());
 
-            // Get app data directory for persistent storage. Without it
-            // nothing can be stored, so this is the one fatal setup error.
-            let app_data_dir = crate::profile::app_data_dir(app.handle())
-                .map_err(|e| setup_error("Failed to resolve the app data directory", e))?;
-            std::fs::create_dir_all(&app_data_dir)
-                .map_err(|e| setup_error("Failed to create the app data directory", e))?;
-
-            tracing::info!("App data directory: {:?}", app_data_dir);
             // Leftover answer-engine downloads that can never resume (earlier builds wrote
             // them under random names) are removed; the current one is kept to resume.
             {
@@ -301,24 +318,16 @@ pub fn run() {
                 });
             }
 
-            // Audit log first, so every later event can be recorded.
-            let audit_state = audit_commands::AuditState::open(&app_data_dir);
             audit_state.spawn_retention();
             // Tasks live in shodh.db from here on; the calendar file's are moved there on
             // their first read. Without the database they stay in the file.
-            if let Some((path, key)) = audit_state.database() {
-                match task_db::TaskDb::open(&path, key.as_ref()) {
-                    Ok(db) => task_db::use_database(&app_data_dir, std::sync::Arc::new(db)),
-                    Err(e) => tracing::warn!(error = %e, "tasks stay in the calendar file"),
-                }
+            if let Some(db) = tasks {
+                task_db::use_database(&app_data_dir, db);
             }
             app.manage(audit_state);
             // Desktop notifications, before anything that sends one.
             app.manage(notifications::NotificationState::load(&app_data_dir));
 
-            // Resolve model directory with multi-tier fallback for portability
-            let model_dir = resolve_model_dir(&app_data_dir);
-            tracing::info!("Model directory: {:?}", model_dir);
             app.manage(search_models_commands::SearchModelsState::new(
                 model_dir.clone(),
             ));
@@ -466,56 +475,12 @@ pub fn run() {
                 connection_health::check_at_startup(&llm_bootstrap_handle);
             });
 
-            // Initialize the RAG engine. Without the search models (first
-            // run) it starts in a "needs setup" state; the frontend offers
-            // `install_search_models`, which attaches them without a restart.
-            let mut rag_config = shodh_rag::config::RAGConfig::default();
-            rag_config.embedding.model_dir = model_dir.clone();
-            rag_config.embedding.use_e5 = true;
-            // The vector index dimension must match the model that will be
-            // attached: the installed E5 variant, else the pinned E5 base (768).
-            rag_config.embedding.dimension =
-                shodh_rag::embeddings::e5::E5Config::auto_detect(&model_dir)
-                    .map(|c| c.dimension)
-                    .unwrap_or(768);
-            rag_config.data_dir = app_data_dir.clone();
-            // Saved indexing settings: whether search may use the graphics card,
-            // and whether indexing was paused when the app last ran.
-            let indexing_prefs = app_settings::SettingsStore::in_dir(&app_data_dir)
-                .load()
-                .map(|s| s.indexing)
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "settings unreadable; indexing runs, search may use the GPU");
-                    Default::default()
-                });
-            rag_config.embedding.compute =
-                indexing_control::compute_preference(indexing_prefs.use_gpu);
-            let mut default_rag = tauri::async_runtime::block_on(
-                shodh_rag::comprehensive_system::ComprehensiveRAG::new(rag_config),
-            )
-            .map_err(|e| setup_error("Failed to open the document index", format!("{e:#}")))?;
-            if !default_rag.has_search_models() {
-                tracing::warn!("Search models are not installed; search needs first-run setup");
-            }
-
             // The citation graph ranks library files for queries about papers and
             // citations; search reads the same snapshot the graph commands build.
             let graph_slot: shodh_rag::research::citations::GraphSlot = Default::default();
             default_rag.set_source_ranker(Some(Arc::new(
                 shodh_rag::research::citations::GraphRanker::new(graph_slot.clone()),
             )));
-            // A paper that leaves the index (any removal: a source, a deleted file, a
-            // reset) is forgotten by the evidence tables too. The handle is the engine's
-            // removal observer from the start, whether or not the database opens: a
-            // removal it cannot report is written down and reported on a later start.
-            let table_handle = Arc::new(shodh_rag::research::tables::TableStoreHandle::new(
-                app.state::<audit_commands::AuditState>().database(),
-            ));
-            default_rag.set_removal_observer(Some(table_handle.clone()));
-            let settled = tauri::async_runtime::block_on(default_rag.settle_forgotten());
-            if settled > 0 {
-                tracing::info!(files = settled, "removed files forgotten by tables");
-            }
             app.manage(table_handle.clone());
             // PDFs indexed with table-candidate pages are refined in the background.
             let refinement = table_model_commands::spawn_refinement(app.handle(), &mut default_rag);

@@ -44,6 +44,7 @@ mod rag_commands;
 mod recall_commands;
 mod reminders;
 mod research_commands;
+mod review;
 mod scan_reader;
 mod screen_context;
 mod search_model_switch;

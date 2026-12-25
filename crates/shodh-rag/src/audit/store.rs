@@ -984,6 +984,63 @@ const MIGRATIONS: &[(i64, &str)] = &[
         );
         CREATE INDEX IF NOT EXISTS chat_proposal_conversation ON chat_proposal (conversation_id);",
     ),
+    (
+        26,
+        // The daily review (the app's `review` module): what each run found, what the user
+        // set aside, and the title vectors its duplicates check compares.
+        //
+        // `review_run` is written with a run's findings, in one transaction, so a run taken
+        // up again after a crash finds its own row and adds nothing. A finding is about a
+        // subject (`subject_kind`, today always `task`; the Rust enum is the guard).
+        // `value_key` hashes the facts that fired its rule: when they change the finding is
+        // stale, and a dismissal, keyed on the same facts, lapses. `before_json` holds the
+        // values an applied fix replaced, for Undo. Rows go with their engine run.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS review_run (
+            run_id TEXT PRIMARY KEY,
+            cause TEXT NOT NULL CHECK (cause IN ('schedule', 'first', 'first_task', 'user')),
+            empty INTEGER NOT NULL CHECK (empty IN (0, 1)),
+            more INTEGER NOT NULL DEFAULT 0,
+            duplicates_skipped TEXT NULL CHECK (duplicates_skipped IN ('no_models', 'too_many')),
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS review_run_created ON review_run (created_at);
+        CREATE TABLE IF NOT EXISTS review_finding (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            rule TEXT NOT NULL,
+            subject_kind TEXT NOT NULL,
+            subject_id TEXT NOT NULL,
+            other_id TEXT NULL,
+            value_key TEXT NOT NULL,
+            fix_json TEXT NULL,
+            before_json TEXT NULL,
+            reason TEXT NOT NULL,
+            rank INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK (state IN
+                ('open', 'applied', 'dismissed', 'stale', 'superseded')),
+            decided_at TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS review_finding_run ON review_finding (run_id, state);
+        CREATE TABLE IF NOT EXISTS review_dismissal (
+            rule TEXT NOT NULL,
+            subject_kind TEXT NOT NULL,
+            subject_id TEXT NOT NULL,
+            value_key TEXT NOT NULL,
+            dismissed_at TEXT NOT NULL,
+            until TEXT NOT NULL,
+            PRIMARY KEY (rule, subject_kind, subject_id, value_key)
+        );
+        CREATE TABLE IF NOT EXISTS review_title_vec (
+            task_id TEXT PRIMARY KEY,
+            title_sha TEXT NOT NULL,
+            model TEXT NOT NULL,
+            dim INTEGER NOT NULL,
+            vector BLOB NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    ),
 ];
 
 fn latest_schema_version() -> i64 {
@@ -2970,6 +3027,62 @@ mod tests {
             .query_row("SELECT count(*) FROM chat_proposal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "re-applied, the rows stay");
+    }
+
+    #[test]
+    fn migration_26_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let finding = |id: &str, state: &str| {
+            conn.execute(
+                "INSERT INTO review_finding (id, run_id, rule, subject_kind, subject_id,
+                     value_key, reason, rank, state, created_at)
+                 VALUES (?1, 'r1', 'overdue', 'task', 't1', 'k', 'Overdue', 0, ?2, 'c')",
+                rusqlite::params![id, state],
+            )
+        };
+        finding("f1", "open").unwrap();
+        assert!(finding("f1", "open").is_err(), "one row per finding");
+        assert!(finding("f2", "later").is_err(), "an unknown state");
+        let dismissal = || {
+            conn.execute(
+                "INSERT INTO review_dismissal (rule, subject_kind, subject_id, value_key,
+                     dismissed_at, until)
+                 VALUES ('overdue', 'task', 't1', 'k', 'd', 'u')",
+                [],
+            )
+        };
+        dismissal().unwrap();
+        assert!(dismissal().is_err(), "one dismissal per rule and facts");
+        conn.execute(
+            "INSERT INTO review_run (run_id, cause, empty, created_at)
+             VALUES ('r1', 'schedule', 0, 'c')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO review_title_vec (task_id, title_sha, model, dim, vector, updated_at)
+             VALUES ('t1', 's', 'm', 1, x'00000000', 'u')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("DELETE FROM schema_version WHERE version >= 26;")
+            .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let conn = raw(&dir);
+        for table in [
+            "review_run",
+            "review_finding",
+            "review_dismissal",
+            "review_title_vec",
+        ] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 1, "{table}: re-applied, the rows stay");
+        }
     }
 
     #[test]

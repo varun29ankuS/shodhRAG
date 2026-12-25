@@ -258,6 +258,11 @@ impl TaskDb {
         })
     }
 
+    /// The connection, for the tables that hang on the tasks (the daily review's).
+    pub(crate) fn connection(&self) -> &SharedConnection {
+        &self.conn
+    }
+
     /// Every task, in the calendar's order.
     pub fn load(&self) -> Result<Vec<TodoItem>, String> {
         let conn = self.conn.read().map_err(db_error)?;

@@ -349,6 +349,8 @@ test('the strip sits atop the issue lists only, and a double click applies once'
   assert.match(views, /\{place\.kind === 'view' && !pageAlone && \(\s*<ReviewStrip/);
   const strip = withoutComments(source('features/issues/ReviewStrip.tsx'));
   assert.match(strip, /if \(busy \|\| e\.detail > 1\) return;\s*if \(action === 'apply'\)/);
+  // The focus is handed on only when it was lost, never taken from where the user put it.
+  assert.equal(strip.match(/focusElsewhere\((?:root|list)\)\) \{/g)?.length, 2);
   // Its rows are not the list's: the issue keys, the assistant's highlight and the tour find those.
   assert.doesNotMatch(strip, /data-issue-row=/);
   assert.doesNotMatch(strip, /agentItemKey\('task'/);

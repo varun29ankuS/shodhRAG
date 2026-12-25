@@ -35,6 +35,12 @@ function focusRow(row: Element | null | undefined, control: RowControl): void {
   button?.focus();
 }
 
+/** The focus is somewhere outside `root`: the user moved it there, and it is never taken back. */
+function focusElsewhere(root: Element): boolean {
+  const active = document.activeElement;
+  return active !== null && active !== document.body && !root.contains(active);
+}
+
 function KindIcon({ kind }: { kind: StripKind }) {
   if (kind === 'checking') return <Loader2 className="w-4 h-4 shrink-0 text-shodh-info animate-spin motion-reduce:animate-none" aria-hidden="true" />;
   if (kind === 'failed') return <TriangleAlert className="w-4 h-4 shrink-0 text-shodh-warning" aria-hidden="true" />;
@@ -63,8 +69,12 @@ export function ReviewStrip({ review, stacked, onOpen, onAtRisk }: ReviewStripPr
 
   useLayoutEffect(() => {
     const root = rootRef.current;
-    if (!root) inside.current = false;
-    if (!inside.current || !root || root.contains(document.activeElement)) return;
+    // A removed button sends no blur, so what is noted here may be out of date.
+    if (!root || focusElsewhere(root)) {
+      inside.current = false;
+      return;
+    }
+    if (!inside.current || root.contains(document.activeElement)) return;
     root.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   });
 
@@ -194,8 +204,12 @@ function ReviewRows({ id, review, stacked, onOpen }: { id: string; review: Revie
   // A focused row that left hands the focus to the one now in its place.
   useLayoutEffect(() => {
     const list = listRef.current;
+    if (!list || focusElsewhere(list)) {
+      focusedAt.current = null;
+      return;
+    }
     const at = focusedAt.current;
-    if (at === null || !list || list.contains(document.activeElement)) return;
+    if (at === null || list.contains(document.activeElement)) return;
     focusRow(list.children[Math.min(at, rows.length - 1)], 'action');
   }, [rows]);
 
@@ -310,7 +324,7 @@ function ReviewRow({ row, stacked, tabbable, review, onOpen, onFocusRow }: {
         </button>
         <div className={cn('min-w-0 flex items-center gap-2', !stacked && 'flex-1')}>{words}</div>
       </div>
-      <div className="shrink-0 min-w-24 flex items-center justify-end gap-1">
+      <div className="shrink-0 min-w-28 flex items-center justify-end gap-1">
         {action && (
           <button
             type="button"
@@ -325,6 +339,8 @@ function ReviewRow({ row, stacked, tabbable, review, onOpen, onFocusRow }: {
             {actionLabel}
           </button>
         )}
+        {/* Without a ×, its room stays: the action keeps its place when Apply becomes Undo. */}
+        {!dismissal && <span className="shrink-0 w-7" aria-hidden="true" />}
         {dismissal && (
           <button
             type="button"

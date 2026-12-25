@@ -86,7 +86,7 @@ test('desktop control has its scenes, its sample settings and state only while t
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*"inbox-review",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -145,7 +145,7 @@ test("a task's sheet has its scene, with its id and History", () => {
 });
 
 test('the issue views have their scenes, on sample issues written once, with the sidebar checked', () => {
-  const scenes = ["issues-my","issues-board","issue-page","projects-list","project-page","issue-status-popover","issues-palette","workspace-issue-key","issues-shodh-empty","issue-provenance"];
+  const scenes = ["issues-my","issues-board","issue-page","projects-list","project-page","issue-status-popover","issues-palette","workspace-issue-key","issues-shodh-empty","issue-provenance","review-strip","review-empty","issue-history-review"];
   assert.deepEqual(list('ISSUE_SCENES'), scenes);
   for (const scene of scenes) assert.ok(list('TOUR_SCENES').includes(scene), scene);
   // None opens a conversation, and each keeps the sidebar, whose chats are checked.

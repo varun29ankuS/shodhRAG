@@ -1153,6 +1153,8 @@ pub fn run() {
             review_commands::review_dismiss,
             review_commands::review_undismiss,
             review_commands::review_run_now,
+            review_commands::review_settings_get,
+            review_commands::review_settings_set,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

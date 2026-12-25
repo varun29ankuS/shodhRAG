@@ -1,7 +1,7 @@
 //! The daily review: once a day, at 09:00, the open tasks are looked over by fixed rules
-//! ([`rules`]) and what they suggest waits on the Tasks page and in one Inbox item. No
-//! model is asked and nothing is changed: each suggestion is applied or set aside by the
-//! user.
+//! ([`rules`]) and what they suggest waits on the Tasks page and in one Inbox item. Nothing
+//! is changed: each suggestion is applied or set aside by the user. No model is asked unless
+//! the user turned its help on, and then once a day, after the checks ([`help`]).
 //!
 //! It is a job of the engine (`daily-review`) in a lane of its own. The lane stays shut
 //! until the window is up and the search model's warm-up is over ([`window_ready`]), so a
@@ -12,6 +12,8 @@
 pub mod commands;
 mod decide;
 mod duplicates;
+pub(crate) mod help;
+mod pass;
 mod rules;
 pub(crate) mod sample;
 mod store;
@@ -38,6 +40,7 @@ use crate::calendar_store::{is_closed, CalendarStore, TodoItem};
 use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
 use duplicates::Duplicates;
 pub(crate) use duplicates::{AppTitles, TitleModel};
+use help::{Ending, ModelHelp};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
 use store::{Cause, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};
 
@@ -140,6 +143,10 @@ struct Lane {
     starting: Option<Cause>,
     /// The latest review found no open task, and the first one may start another today.
     awaiting_first_task: bool,
+    /// The run whose suggestions are shown and that waits for the model.
+    helping: Option<Ending>,
+    /// The model help's switch changed: a run that waits for it is looked at now.
+    recheck: bool,
 }
 
 /// The daily review.
@@ -148,6 +155,8 @@ pub struct Review {
     data_dir: PathBuf,
     sink: Arc<dyn ReviewSink>,
     titles: Arc<dyn TitleModel>,
+    /// The model help; `None` where there is none to turn on.
+    help: Option<Arc<dyn ModelHelp>>,
     lane: Mutex<Lane>,
 }
 
@@ -281,6 +290,7 @@ impl Review {
             data_dir: data_dir.to_path_buf(),
             sink,
             titles,
+            help: None,
             lane: Mutex::new(Lane::default()),
         }
     }
@@ -314,7 +324,7 @@ impl Review {
             if !lane.open {
                 return Ok(None);
             }
-            if lane.asked.is_some() {
+            if lane.asked.is_some() || lane.recheck {
                 return Ok(Some(self.engine.now()));
             }
         }
@@ -327,7 +337,14 @@ impl Review {
             return Ok(());
         }
         let handler = self.handler();
-        let mut ran = !self.engine.tick(&handler).await?.ran.is_empty();
+        let mut ran = self.end_wait(&handler).await?;
+        let waited = self.helping();
+        let ticked = self.engine.tick(&handler).await?.ran;
+        // A run that waited for the model and still does changed nothing.
+        ran |= match (waited, self.helping()) {
+            (Some(before), Some(after)) if before == after => ticked.iter().any(|id| *id != after),
+            _ => !ticked.is_empty(),
+        };
         self.look_once().await?;
         let asked = {
             let mut lane = self.lane();
@@ -438,6 +455,11 @@ impl Review {
     }
 
     async fn run(&self, run: &Run) -> Handled {
+        // Its checks are done and shown: only the model's turn is left.
+        let helping = self.lane().helping.take();
+        if let Some(ending) = helping.filter(|ending| ending.run_id == run.id) {
+            return self.help(run, ending).await;
+        }
         let cause = self.cause_of(run);
         self.sink.changed();
         match self.look_over(run, cause).await {
@@ -476,13 +498,16 @@ impl Review {
         }
         let duplicates = duplicates::find(&store, self.titles.as_ref(), &loaded, now).await?;
         let run_id = run.id.clone();
+        let note = duplicates.note.clone();
         let (summary, told) =
             blocking(move || conclude(&store, &loaded, &duplicates, &run_id, cause, now)).await?;
         self.tell(told).await;
-        Ok(Handled::Succeeded {
+        let ending = Ending {
+            run_id: run.id.clone(),
             summary,
-            scheduled_for: None,
-        })
+            note,
+        };
+        Ok(self.help(run, ending).await)
     }
 
     /// Ends a run that found no open task. It does not use up the day: the first one to
@@ -602,6 +627,16 @@ fn conclude(
         now,
     )?;
     store.prune(now)?;
+    wrap_up(store, run_id, duplicates.note.as_deref())
+}
+
+/// The summary of a recorded run and what the Inbox shows of it. `note` is what it did not
+/// check.
+fn wrap_up(
+    store: &ReviewStore,
+    run_id: &str,
+    note: Option<&str>,
+) -> Result<(String, Option<NewInboxItem>), String> {
     let states: Vec<(Rule, FindingState)> = store
         .findings(run_id)?
         .iter()
@@ -609,7 +644,7 @@ fn conclude(
         .collect();
     let rules: Vec<Rule> = states.iter().map(|(rule, _)| *rule).collect();
     let mut summary = summary(&rules);
-    if let Some(note) = &duplicates.note {
+    if let Some(note) = note {
         summary.push_str(". ");
         summary.push_str(note);
     }

@@ -1,15 +1,16 @@
-//! The daily review's tables in `shodh.db` (migration 26): each run, what it found, what
-//! the user set aside, and the title vectors of the duplicates check. They sit beside the
-//! tasks, on the task database's connection.
+//! The daily review's tables in `shodh.db` (migrations 26 and 27): each run, what it found,
+//! what the user set aside, the title vectors of the duplicates check, and each day's model
+//! help. They sit beside the tasks, on the task database's connection.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDate, TimeDelta, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shodh_rag::engine::lease::timestamp;
+use shodh_rag::engine::store::parse_instant;
 
 use crate::task_db::TaskDb;
 
@@ -55,6 +56,8 @@ stored_enum!(
         DueSoon => "due_soon",
         Duplicate => "duplicate",
         RepeatWaiting => "repeat_waiting",
+        /// Not a rule of the review's: the model's own suggestion ([`super::pass`]).
+        Model => "model",
     }
 );
 
@@ -92,6 +95,35 @@ stored_enum!(
     }
 );
 
+stored_enum!(
+    /// How a day's model help went.
+    PassState {
+        Done => "done",
+        Failed => "failed",
+        /// No call was made.
+        Skipped => "skipped",
+    }
+);
+
+stored_enum!(
+    /// Why model help was skipped or failed.
+    PassReason {
+        /// Chat needed the calls until the day was over.
+        Chat => "chat",
+        LocalOnly => "local_only",
+        NoModel => "no_model",
+        /// The automations' model cannot be used now.
+        Unusable => "unusable",
+        /// The day of the count of calls (UTC) has its one call already.
+        Used => "used",
+        /// The call failed.
+        NoAnswer => "no_answer",
+        Unreadable => "unreadable",
+        /// Shodh closed during the call.
+        Stopped => "stopped",
+    }
+);
+
 /// What a fix changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +131,8 @@ pub(crate) enum FixField {
     Due,
     Status,
     Duplicate,
+    /// Only the model suggests one.
+    Priority,
 }
 
 /// The change a finding suggests.
@@ -106,14 +140,14 @@ pub(crate) enum FixField {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Fix {
     pub field: FixField,
-    /// The due date as the task stores it, the status, or the older task's id.
+    /// The due date as the task stores it, the status, the priority, or the older task's id.
     pub value: String,
     /// The older task's key, for a duplicate.
     pub other_key: Option<String>,
 }
 
 /// What one rule found about one task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NewFinding {
     pub rule: Rule,
     pub task_id: String,
@@ -152,6 +186,31 @@ impl NewFinding {
     pub(crate) fn fact_key(&self) -> FactKey {
         (self.rule, self.task_id.clone(), self.value_key.clone())
     }
+}
+
+/// What the model said of a review. It names findings by their facts, so another review of
+/// the same day takes it over.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Answer {
+    /// The findings it named, the most pressing first.
+    pub ranking: Vec<FactKey>,
+    /// Its words, in place of the rule's.
+    pub words: Vec<(FactKey, String)>,
+    /// Its own suggestions, checked.
+    pub added: Vec<NewFinding>,
+    pub reasoning: Option<String>,
+}
+
+/// A day's model help, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pass {
+    pub state: PassState,
+    /// The day's one call was made.
+    pub called: bool,
+    pub reason: Option<PassReason>,
+    /// The provider's words, when the call failed.
+    pub detail: Option<String>,
+    pub answer: Answer,
 }
 
 /// The vector of a task's title.
@@ -209,6 +268,110 @@ fn finding_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Finding> {
         },
         state: parsed(8, &r.get::<_, String>(8)?, FindingState::parse)?,
     })
+}
+
+/// A JSON column, or its default when empty.
+fn json_column<T: serde::de::DeserializeOwned + Default>(
+    r: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let text: Option<String> = r.get(index)?;
+    text.map_or_else(
+        || Ok(T::default()),
+        |text| parsed(index, &text, |t| serde_json::from_str(t).ok()),
+    )
+}
+
+fn json_text<T: Serialize>(value: &T) -> rusqlite::Result<String> {
+    serde_json::to_string(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn pass_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Pass> {
+    let reason: Option<String> = r.get(2)?;
+    Ok(Pass {
+        state: parsed(0, &r.get::<_, String>(0)?, PassState::parse)?,
+        called: r.get(1)?,
+        reason: reason
+            .map(|text| parsed(2, &text, PassReason::parse))
+            .transpose()?,
+        detail: r.get(3)?,
+        answer: Answer {
+            reasoning: r.get(4)?,
+            ranking: json_column(r, 5)?,
+            words: json_column(r, 6)?,
+            added: json_column(r, 7)?,
+        },
+    })
+}
+
+/// A day as `review_pass` keys it.
+fn day_text(day: NaiveDate) -> String {
+    day.format("%Y-%m-%d").to_string()
+}
+
+fn insert_finding(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    found: &NewFinding,
+    rank: usize,
+    at: &str,
+) -> rusqlite::Result<()> {
+    let fix = found.fix.as_ref().map(json_text).transpose()?;
+    tx.execute(
+        "INSERT INTO review_finding (id, run_id, rule, subject_kind, subject_id,
+             other_id, value_key, fix_json, reason, rank, state, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11)",
+        params![
+            finding_id(run_id, found.rule, &found.task_id),
+            run_id,
+            found.rule.as_str(),
+            TASK,
+            found.task_id,
+            found.other_id,
+            found.value_key,
+            fix,
+            found.reason,
+            i64::try_from(rank).unwrap_or(i64::MAX),
+            at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Puts a run's findings in the model's order (those it did not name after, as the rules
+/// ranked them) and its own suggestions last. Again, it changes nothing.
+fn arrange(
+    tx: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    ranking: &[FactKey],
+    added: &[NewFinding],
+    at: &str,
+) -> rusqlite::Result<()> {
+    let mut findings: Vec<Finding> = tx
+        .prepare(&format!(
+            "SELECT {FINDING_COLS} FROM review_finding WHERE run_id = ?1 ORDER BY rank"
+        ))?
+        .query_map(params![run_id], finding_row)?
+        .collect::<Result<_, _>>()?;
+    findings.sort_by_key(|f| {
+        let key = f.found.fact_key();
+        ranking.iter().position(|k| *k == key).unwrap_or(usize::MAX)
+    });
+    for (rank, finding) in findings.iter().enumerate() {
+        tx.execute(
+            "UPDATE review_finding SET rank = ?2 WHERE id = ?1",
+            params![finding.id, i64::try_from(rank).unwrap_or(i64::MAX)],
+        )?;
+    }
+    let new = added.iter().filter(|a| {
+        !findings
+            .iter()
+            .any(|f| f.found.rule == a.rule && f.found.task_id == a.task_id)
+    });
+    for (at_end, found) in new.enumerate() {
+        insert_finding(tx, run_id, found, findings.len() + at_end, at)?;
+    }
+    Ok(())
 }
 
 const RUN_COLS: &str = "run_id, cause, empty, more, duplicates_skipped";
@@ -273,30 +436,7 @@ impl ReviewStore {
                     params![run.run_id],
                 )?;
                 for (rank, found) in findings.iter().enumerate() {
-                    let fix = found
-                        .fix
-                        .as_ref()
-                        .map(serde_json::to_string)
-                        .transpose()
-                        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-                    tx.execute(
-                        "INSERT INTO review_finding (id, run_id, rule, subject_kind, subject_id,
-                             other_id, value_key, fix_json, reason, rank, state, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'open', ?11)",
-                        params![
-                            finding_id(&run.run_id, found.rule, &found.task_id),
-                            run.run_id,
-                            found.rule.as_str(),
-                            TASK,
-                            found.task_id,
-                            found.other_id,
-                            found.value_key,
-                            fix,
-                            found.reason,
-                            i64::try_from(rank).unwrap_or(i64::MAX),
-                            at
-                        ],
-                    )?;
+                    insert_finding(tx, &run.run_id, found, rank, &at)?;
                 }
                 Ok(true)
             })
@@ -315,6 +455,162 @@ impl ReviewStore {
         )
         .optional()
         .map_err(db_error)
+    }
+
+    /// When a run was recorded, with what it found; `None` when it was not.
+    pub(crate) fn recorded_at(&self, run_id: &str) -> Result<Option<DateTime<Utc>>, String> {
+        let conn = self.db.connection().read().map_err(db_error)?;
+        let at: Option<String> = conn
+            .query_row(
+                "SELECT created_at FROM review_run WHERE run_id = ?1",
+                params![run_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(at.as_deref().and_then(parse_instant))
+    }
+
+    /// The model help of a day on this computer.
+    pub(crate) fn pass_on(&self, day: NaiveDate) -> Result<Option<Pass>, String> {
+        let conn = self.db.connection().read().map_err(db_error)?;
+        conn.query_row(
+            "SELECT state, calls, reason, detail, reasoning, ranking_json, words_json, added_json
+               FROM review_pass WHERE local_day = ?1",
+            params![day_text(day)],
+            pass_row,
+        )
+        .optional()
+        .map_err(db_error)
+    }
+
+    /// Takes the day's one call for `run_id`; false when it was taken already. Written
+    /// before the call is made, as one that Shodh closed during: [`Self::finish_pass`] or
+    /// [`Self::fail_pass`] says how it went.
+    pub(crate) fn claim_pass(
+        &self,
+        run_id: &str,
+        day: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.begin_pass(run_id, day, true, (PassReason::Stopped, None), now)
+    }
+
+    /// Says why `day` has no model help so far. A day whose call was made keeps its row.
+    pub(crate) fn skip_pass(
+        &self,
+        run_id: &str,
+        day: NaiveDate,
+        why: (PassReason, Option<&str>),
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.begin_pass(run_id, day, false, why, now)
+    }
+
+    fn begin_pass(
+        &self,
+        run_id: &str,
+        day: NaiveDate,
+        call: bool,
+        (reason, detail): (PassReason, Option<&str>),
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let day = day_text(day);
+        let state = if call {
+            PassState::Failed
+        } else {
+            PassState::Skipped
+        };
+        self.db
+            .connection()
+            .write(|tx| -> rusqlite::Result<bool> {
+                tx.execute(
+                    "DELETE FROM review_pass WHERE calls = 0 AND (local_day = ?1 OR run_id = ?2)",
+                    params![day, run_id],
+                )?;
+                let added = tx.execute(
+                    "INSERT OR IGNORE INTO review_pass
+                         (run_id, local_day, state, calls, reason, detail, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        run_id,
+                        day,
+                        state.as_str(),
+                        call,
+                        reason.as_str(),
+                        detail,
+                        timestamp(now)
+                    ],
+                )?;
+                Ok(added > 0)
+            })
+            .map_err(db_error)
+    }
+
+    /// Keeps what the model said, and arranges the run's findings by it.
+    pub(crate) fn finish_pass(
+        &self,
+        run_id: &str,
+        answer: &Answer,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let at = timestamp(now);
+        self.db
+            .connection()
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "UPDATE review_pass SET state = 'done', reason = NULL, detail = NULL,
+                         reasoning = ?2, ranking_json = ?3, words_json = ?4, added_json = ?5
+                      WHERE run_id = ?1",
+                    params![
+                        run_id,
+                        answer.reasoning,
+                        json_text(&answer.ranking)?,
+                        json_text(&answer.words)?,
+                        json_text(&answer.added)?
+                    ],
+                )?;
+                arrange(tx, run_id, &answer.ranking, &answer.added, &at)
+            })
+            .map_err(db_error)
+    }
+
+    /// The call gave nothing to use: why, the provider's words, and the start of the
+    /// answer that could not be read.
+    pub(crate) fn fail_pass(
+        &self,
+        run_id: &str,
+        reason: PassReason,
+        detail: Option<&str>,
+        reply: Option<&str>,
+    ) -> Result<(), String> {
+        self.db
+            .connection()
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE review_pass SET state = 'failed', reason = ?2, detail = ?3, reply = ?4
+                      WHERE run_id = ?1",
+                    params![run_id, reason.as_str(), detail, reply],
+                )
+            })
+            .map(|_| ())
+            .map_err(db_error)
+    }
+
+    /// Arranges a later run of the day by the help it already had. `added` are the model's
+    /// suggestions that still hold.
+    pub(crate) fn reuse_pass(
+        &self,
+        run_id: &str,
+        ranking: &[FactKey],
+        added: &[NewFinding],
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        let at = timestamp(now);
+        self.db
+            .connection()
+            .write(|tx| arrange(tx, run_id, ranking, added, &at))
+            .map_err(db_error)
     }
 
     /// Whether a review ran for a first open task at or after `since`.
@@ -514,7 +810,8 @@ impl ReviewStore {
     }
 
     /// Deletes what nothing needs any more: lapsed dismissals, the findings of runs the
-    /// engine no longer keeps, and the vectors of deleted tasks.
+    /// engine no longer keeps, their model help once its day is over (until then it is
+    /// what says the day's call was made), and the vectors of deleted tasks.
     pub(crate) fn prune(&self, now: DateTime<Utc>) -> Result<(), String> {
         self.db
             .connection()
@@ -532,11 +829,25 @@ impl ReviewStore {
                     [],
                 )?;
                 tx.execute(
+                    "DELETE FROM review_pass
+                      WHERE local_day < ?1 AND run_id NOT IN (SELECT id FROM engine_run)",
+                    params![day_text(now.with_timezone(&Local).date_naive())],
+                )?;
+                tx.execute(
                     "DELETE FROM review_title_vec WHERE task_id NOT IN (SELECT id FROM task)",
                     [],
                 )?;
                 Ok(())
             })
+            .map_err(db_error)
+    }
+
+    /// Forgets every day's model help, for a sample review.
+    pub(crate) fn forget_passes(&self) -> Result<(), String> {
+        self.db
+            .connection()
+            .write(|tx| tx.execute("DELETE FROM review_pass", []))
+            .map(|_| ())
             .map_err(db_error)
     }
 
@@ -737,6 +1048,70 @@ mod tests {
             store.finding(&finding.id).unwrap().unwrap().state,
             FindingState::Open
         );
+    }
+
+    fn day(n: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, n).unwrap()
+    }
+
+    #[test]
+    fn a_day_has_one_call_and_a_skipped_one_leaves_it_free() {
+        let (_dir, store) = store();
+        assert_eq!(store.pass_on(day(11)).unwrap(), None);
+        let skip = (PassReason::LocalOnly, None);
+        assert!(store.skip_pass("r1", day(11), skip, now()).unwrap());
+        let skipped = store.pass_on(day(11)).unwrap().unwrap();
+        assert_eq!(skipped.state, PassState::Skipped);
+        assert_eq!(skipped.reason, Some(PassReason::LocalOnly));
+        assert!(!skipped.called);
+
+        assert!(store.claim_pass("r2", day(11), now()).unwrap());
+        let claimed = store.pass_on(day(11)).unwrap().unwrap();
+        assert_eq!(claimed.state, PassState::Failed, "until it answered");
+        assert_eq!(claimed.reason, Some(PassReason::Stopped));
+        assert!(claimed.called);
+        assert!(!store.claim_pass("r2", day(11), now()).unwrap());
+        assert!(!store.claim_pass("r3", day(11), now()).unwrap());
+        assert!(!store.skip_pass("r3", day(11), skip, now()).unwrap());
+        assert_eq!(store.pass_on(day(11)).unwrap(), Some(claimed));
+        // The engine keeps neither run; today's row stays all the same.
+        store.prune(now()).unwrap();
+        assert!(store.pass_on(day(11)).unwrap().is_some());
+        store.prune(now() + TimeDelta::days(2)).unwrap();
+        assert_eq!(store.pass_on(day(11)).unwrap(), None);
+        assert!(store.claim_pass("r3", day(12), now()).unwrap());
+    }
+
+    #[test]
+    fn the_models_order_and_suggestions_are_kept_once() {
+        let (_dir, store) = store();
+        let all = ["a", "b", "c"].map(|t| found(Rule::Overdue, t));
+        store.record(&run("r1"), &all, now()).unwrap();
+        store.claim_pass("r1", day(11), now()).unwrap();
+        let answer = Answer {
+            ranking: vec![all[2].fact_key(), all[0].fact_key()],
+            words: vec![(all[2].fact_key(), "Blocks the draft".to_string())],
+            added: vec![found(Rule::Model, "d")],
+            reasoning: Some("The draft waits on it.".to_string()),
+        };
+        store.finish_pass("r1", &answer, now()).unwrap();
+        store
+            .reuse_pass("r1", &answer.ranking, &answer.added, now())
+            .unwrap();
+        let tasks = |run: &str| -> Vec<String> {
+            let findings = store.findings(run).unwrap();
+            findings.into_iter().map(|f| f.found.task_id).collect()
+        };
+        assert_eq!(tasks("r1"), ["c", "a", "b", "d"]);
+        let pass = store.pass_on(day(11)).unwrap().unwrap();
+        assert_eq!((pass.state, pass.reason), (PassState::Done, None));
+        assert_eq!(pass.answer, answer);
+        // Another review of the day is arranged the same.
+        store.record(&run("r2"), &all, now()).unwrap();
+        store
+            .reuse_pass("r2", &pass.answer.ranking, &pass.answer.added, now())
+            .unwrap();
+        assert_eq!(tasks("r2"), ["c", "a", "b", "d"]);
     }
 
     #[test]

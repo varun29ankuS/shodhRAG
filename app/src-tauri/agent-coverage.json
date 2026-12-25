@@ -60,6 +60,8 @@
     "review_dismiss": { "excluded": "Which of the review's suggestions to set aside is the user's judgement." },
     "review_undismiss": { "excluded": "Which of the review's suggestions to set aside is the user's judgement." },
     "review_run_now": { "excluded": "Starting the review is the user's; the assistant reads the current one with `task_review`." },
+    "review_settings_get": { "excluded": "Shows the daily review's model help in Settings → General; a user-only setting about spending." },
+    "review_settings_set": { "excluded": "Model help spends a model call every day and sends issue titles to the model; spending is the user's decision." },
     "task_issue_key_get": { "tool": "list_tasks" },
     "task_link": { "tool": "link_tasks" },
     "task_project_delete": { "tool": "delete_project" },

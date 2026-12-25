@@ -124,7 +124,29 @@ impl<'a> Rules<'a> {
             Rule::DueSoon => self.due_soon(task),
             Rule::Duplicate => self.duplicate(task, other_id?),
             Rule::RepeatWaiting => self.repeat_waiting(task),
+            // The model's, not a rule's: see [`Self::facts_key`].
+            Rule::Model => None,
         }
+    }
+
+    /// The key of the facts `rule` stands on now, or `None` when it no longer holds. The
+    /// model's own suggestions stand on the task as it was shown to it.
+    pub(super) fn facts_key(
+        &self,
+        rule: Rule,
+        task_id: &str,
+        other_id: Option<&str>,
+    ) -> Option<String> {
+        if rule != Rule::Model {
+            return self
+                .check(rule, task_id, other_id)
+                .map(|found| found.value_key);
+        }
+        self.tasks
+            .get(task_id)
+            .copied()
+            .filter(|t| !is_closed(&t.status))
+            .map(shown_key)
     }
 
     fn overdue(&self, task: &TodoItem) -> Option<NewFinding> {
@@ -357,6 +379,7 @@ pub(super) fn plain_title(title: &str) -> String {
 pub(super) fn counts(rules: &[Rule], separator: &str) -> String {
     RULES
         .iter()
+        .chain(&[Rule::Model])
         .filter_map(|rule| {
             let n = rules.iter().filter(|r| *r == rule).count();
             (n > 0).then(|| {
@@ -368,6 +391,7 @@ pub(super) fn counts(rules: &[Rule], separator: &str) -> String {
                     Rule::DueSoon => "due soon",
                     Rule::Duplicate => "duplicate",
                     Rule::RepeatWaiting => "waiting on you",
+                    Rule::Model => "from the model",
                 };
                 format!("{n} {words}")
             })
@@ -378,6 +402,16 @@ pub(super) fn counts(rules: &[Rule], separator: &str) -> String {
 
 fn key(facts: &[&str]) -> String {
     sha_hex(&json!(facts).to_string())
+}
+
+/// The key of what the model is shown of a task, besides its project and its finding.
+pub(super) fn shown_key(task: &TodoItem) -> String {
+    key(&[
+        &task.title,
+        &task.status,
+        &task.priority,
+        task.due_date.as_deref().unwrap_or_default(),
+    ])
 }
 
 /// A day as the review writes it: "Tue 9 Dec".
@@ -400,7 +434,7 @@ fn next_weekday(day: NaiveDate) -> Option<NaiveDate> {
         .find(|d| !matches!(d.weekday(), Weekday::Sat | Weekday::Sun))
 }
 
-fn status_fix(status: &str) -> Fix {
+pub(super) fn status_fix(status: &str) -> Fix {
     Fix {
         field: FixField::Status,
         value: status.to_string(),
@@ -408,7 +442,7 @@ fn status_fix(status: &str) -> Fix {
     }
 }
 
-fn due_fix(stored: &str, day: NaiveDate) -> Option<Fix> {
+pub(super) fn due_fix(stored: &str, day: NaiveDate) -> Option<Fix> {
     Some(Fix {
         field: FixField::Due,
         value: on_day(stored, day)?,

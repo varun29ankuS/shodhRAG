@@ -262,6 +262,8 @@
           "review_apply",
           "review_dismiss",
           "review_run_now",
+          "review_settings_get",
+          "review_settings_set",
           "review_today",
           "review_unapply",
           "review_undismiss",

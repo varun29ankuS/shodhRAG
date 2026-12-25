@@ -2,15 +2,19 @@
 //! aside, and takes either back. Each is looked at again first, so nothing is written on
 //! facts that changed since the review.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 use shodh_rag::engine::lease::timestamp;
 use shodh_rag::engine::store::{HoldReason, JobPatch, Run, RunState};
 use shodh_rag::inbox::NewInboxItem;
 
+use super::help::{local_day, waits_for_model};
 use super::rules::Rules;
 use super::store::{
-    Cause, DuplicatesSkipped, Finding, FindingState, Fix, FixField, ReviewStore, Rule,
+    Cause, DuplicatesSkipped, FactKey, Finding, FindingState, Fix, FixField, PassReason, PassState,
+    ReviewStore, Rule,
 };
 use super::{blocking, load, look, told, Loaded, Look, Review, REVIEW_JOB};
 use crate::calendar_store::{CalendarError, CalendarStore, TaskPatch, TodoItem};
@@ -33,6 +37,9 @@ pub struct ReviewFinding {
     /// The issue's title as it is now.
     pub title: String,
     pub reason: String,
+    /// The model's words, shown in place of the reason. Plain text, never to be trusted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
     pub other_id: Option<String>,
     pub(super) fix: Option<Fix>,
 }
@@ -46,6 +53,28 @@ pub enum ReviewState {
     Done,
     Skipped,
     Failed,
+}
+
+/// Where the model help of the latest review's day stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelpState {
+    /// The call comes after the user's chat.
+    Waiting,
+    Done,
+    Failed,
+    Skipped,
+}
+
+/// The model help of the latest review's day.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelpToday {
+    pub state: HelpState,
+    /// Why it failed or was skipped.
+    pub(super) reason: Option<PassReason>,
+    /// The provider's words, when there are any.
+    pub detail: Option<String>,
 }
 
 /// The latest review and its open suggestions.
@@ -66,6 +95,9 @@ pub struct ReviewToday {
     pub more: usize,
     pub(super) duplicates_skipped: Option<DuplicatesSkipped>,
     pub next_at: Option<String>,
+    /// `None` when the model was not to help, and while it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_help: Option<HelpToday>,
 }
 
 /// A suggestion after the user decided, and the task that changed with it, if any.
@@ -85,7 +117,23 @@ struct Outcome {
     told: Option<Shown>,
 }
 
-fn shown(finding: &Finding, state: FindingState, tasks: &[TodoItem]) -> ReviewFinding {
+/// The model's words about a run's findings: its day's.
+fn words_for(store: &ReviewStore, run_id: &str) -> Result<HashMap<FactKey, String>, String> {
+    let Some(at) = store.recorded_at(run_id)? else {
+        return Ok(HashMap::new());
+    };
+    Ok(store
+        .pass_on(local_day(at))?
+        .map(|pass| pass.answer.words.into_iter().collect())
+        .unwrap_or_default())
+}
+
+fn shown(
+    finding: &Finding,
+    state: FindingState,
+    tasks: &[TodoItem],
+    words: &HashMap<FactKey, String>,
+) -> ReviewFinding {
     let task = tasks.iter().find(|t| t.id == finding.found.task_id);
     ReviewFinding {
         id: finding.id.clone(),
@@ -100,6 +148,7 @@ fn shown(finding: &Finding, state: FindingState, tasks: &[TodoItem]) -> ReviewFi
         key: task.and_then(|t| t.key.clone()),
         title: task.map_or_else(|| "Deleted issue".to_string(), |t| t.title.clone()),
         reason: finding.found.reason.clone(),
+        words: words.get(&finding.found.fact_key()).cloned(),
         other_id: finding.found.other_id.clone(),
         fix: finding.found.fix.clone(),
     }
@@ -114,12 +163,12 @@ fn still_holds(finding: &Finding, rules: &Rules<'_>, now: DateTime<Utc>) -> bool
     });
     !past
         && rules
-            .check(
+            .facts_key(
                 finding.found.rule,
                 &finding.found.task_id,
                 finding.found.other_id.as_deref(),
             )
-            .is_some_and(|again| again.value_key == finding.found.value_key)
+            .is_some_and(|now| now == finding.found.value_key)
 }
 
 /// The Inbox item for the findings of `run_id`, when that is still the latest review: a
@@ -155,6 +204,10 @@ fn patch_of(fix: &Fix) -> TaskPatch {
             status: Some("canceled".to_string()),
             ..TaskPatch::default()
         },
+        FixField::Priority => TaskPatch {
+            priority: Some(fix.value.clone()),
+            ..TaskPatch::default()
+        },
     }
 }
 
@@ -169,6 +222,10 @@ fn patch_back(fix: &Fix, before: Option<String>) -> TaskPatch {
             status: before,
             ..TaskPatch::default()
         },
+        FixField::Priority => TaskPatch {
+            priority: before,
+            ..TaskPatch::default()
+        },
     }
 }
 
@@ -177,6 +234,7 @@ fn held<'a>(fix: &Fix, task: &'a TodoItem) -> Option<&'a str> {
     match fix.field {
         FixField::Due => task.due_date.as_deref(),
         FixField::Status | FixField::Duplicate => Some(&task.status),
+        FixField::Priority => Some(&task.priority),
     }
 }
 
@@ -233,6 +291,7 @@ impl Review {
                 return Ok((today, None));
             };
             let told = add_findings(&mut today, &store, &loaded, now)?;
+            add_help(&mut today, &store, latest.as_ref())?;
             Ok((today, told))
         })
         .await?;
@@ -330,7 +389,7 @@ impl Review {
             };
             let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
             let written = match fix.field {
-                FixField::Due | FixField::Status => fix.value.clone(),
+                FixField::Due | FixField::Status | FixField::Priority => fix.value.clone(),
                 FixField::Duplicate => "canceled".to_string(),
             };
             let task = calendar
@@ -477,7 +536,7 @@ fn outcome(
 ) -> Result<Outcome, String> {
     Ok(Outcome {
         decided: Decided {
-            finding: shown(finding, state, tasks),
+            finding: shown(finding, state, tasks, &words_for(store, &finding.run_id)?),
             task,
         },
         told: item_after(store, &finding.run_id)?,
@@ -507,6 +566,7 @@ fn standing(run: Option<&Run>) -> ReviewToday {
         more: 0,
         duplicates_skipped: None,
         next_at: None,
+        model_help: None,
     }
 }
 
@@ -525,6 +585,7 @@ fn add_findings(
     today.more = run.more;
     today.duplicates_skipped = run.duplicates_skipped;
     let rules = Rules::new(loaded.facts(&[], now));
+    let words = words_for(store, &run.run_id)?;
     let mut went_stale = false;
     for finding in &findings {
         match finding.state {
@@ -532,7 +593,7 @@ fn add_findings(
             FindingState::Open if still_holds(finding, &rules, now) => {
                 today
                     .findings
-                    .push(shown(finding, FindingState::Open, &loaded.tasks));
+                    .push(shown(finding, FindingState::Open, &loaded.tasks, &words));
             }
             FindingState::Open => went_stale |= store.mark_stale(&finding.id, now)?,
             FindingState::Stale | FindingState::Superseded => {}
@@ -543,6 +604,56 @@ fn add_findings(
     } else {
         Ok(None)
     }
+}
+
+/// Adds where the model help stands. A run whose checks are done, and which only waits for
+/// the model or is asking it, reads as done: its suggestions are there to act on.
+fn add_help(
+    today: &mut ReviewToday,
+    store: &ReviewStore,
+    latest: Option<&Run>,
+) -> Result<(), String> {
+    let Some(review) = store.latest_run()? else {
+        return Ok(());
+    };
+    let Some(at) = store.recorded_at(&review.run_id)? else {
+        return Ok(());
+    };
+    let going = latest.filter(|run| {
+        run.id == review.run_id
+            && matches!(
+                run.state,
+                RunState::Queued | RunState::Running | RunState::Waiting
+            )
+    });
+    if let Some(run) = going.filter(|_| !review.empty) {
+        let rules: Vec<Rule> = store
+            .findings(&review.run_id)?
+            .iter()
+            .map(|f| f.found.rule)
+            .collect();
+        today.state = ReviewState::Done;
+        today.finished_at = Some(timestamp(at));
+        today.summary = Some(super::summary(&rules));
+        if waits_for_model(run) {
+            today.model_help = Some(HelpToday {
+                state: HelpState::Waiting,
+                reason: None,
+                detail: None,
+            });
+        }
+        return Ok(());
+    }
+    today.model_help = store.pass_on(local_day(at))?.map(|pass| HelpToday {
+        state: match pass.state {
+            PassState::Done => HelpState::Done,
+            PassState::Failed => HelpState::Failed,
+            PassState::Skipped => HelpState::Skipped,
+        },
+        reason: pass.reason,
+        detail: pass.detail,
+    });
+    Ok(())
 }
 
 /// What a fix does, for the assistant: "due Fri 12 Dec".
@@ -564,6 +675,7 @@ fn fix_words(fix: &Fix) -> String {
             "canceling it as a duplicate of {}",
             fix.other_key.as_deref().unwrap_or("the older issue")
         ),
+        FixField::Priority => format!("priority {}", fix.value),
     }
 }
 

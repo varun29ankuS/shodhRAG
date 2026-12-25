@@ -433,6 +433,13 @@ pub trait AutomationEnv: Send + Sync {
     fn changed(&self);
 }
 
+/// A run waits: until when, and for what. Never a failure, so never an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GateWait {
+    pub at: DateTime<Utc>,
+    pub reason: WaitReason,
+}
+
 /// The chat rules and the provider's reset, before `run` spends `planned_calls` calls of
 /// `model`: when it waits, how. Every kind of background work that calls the automations'
 /// model asks this first.
@@ -442,10 +449,10 @@ pub(crate) async fn chat_first_gate(
     model: &RunModel,
     planned_calls: u32,
     now: DateTime<Utc>,
-) -> Option<Handled> {
+) -> Option<GateWait> {
     if let Some(until) = env.cooldown(&model.pool).filter(|u| *u > now) {
         post_yield(env, until).await;
-        return Some(Handled::Defer {
+        return Some(GateWait {
             at: until,
             reason: WaitReason::Quota,
         });
@@ -455,7 +462,7 @@ pub(crate) async fn chat_first_gate(
         return None;
     }
     if env.user_answering() {
-        return Some(Handled::Defer {
+        return Some(GateWait {
             at: now + TimeDelta::seconds(YIELD_RECHECK_SECS),
             reason: WaitReason::Yield,
         });
@@ -467,7 +474,7 @@ pub(crate) async fn chat_first_gate(
             if left < planned_calls.saturating_add(reserve) {
                 let until = next_utc_midnight(now);
                 post_yield(env, until).await;
-                return Some(Handled::Defer {
+                return Some(GateWait {
                     at: until,
                     reason: WaitReason::Quota,
                 });
@@ -982,7 +989,10 @@ impl PlaybookHandler {
         if let Some(wait) =
             chat_first_gate(self.env.as_ref(), run, &model, AGENT_STEP_CALLS, now).await
         {
-            return wait;
+            return Handled::Defer {
+                at: wait.at,
+                reason: wait.reason,
+            };
         }
         let store = self.engine.store().clone();
         let id = run.id.clone();

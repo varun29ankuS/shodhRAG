@@ -4,6 +4,7 @@
 use tauri::AppHandle;
 
 use super::decide::{Decided, ReviewFinding, ReviewToday};
+use super::help::{AppHelp, ReviewSettings};
 use crate::agent_tools::CalendarChange;
 
 /// Tells the rest of the app about the task a decision changed.
@@ -47,6 +48,35 @@ pub async fn review_dismiss(app: AppHandle, finding_id: String) -> Result<Review
 pub async fn review_undismiss(app: AppHandle, finding_id: String) -> Result<ReviewFinding, String> {
     let review = crate::engine_commands::review(&app).await?;
     Ok(done(&app, review.undismiss(finding_id).await?))
+}
+
+/// Settings → General's Daily review: the model help's switch, and what it means now.
+#[tauri::command]
+pub async fn review_settings_get(app: AppHandle) -> Result<ReviewSettings, String> {
+    AppHelp::new(app).view()
+}
+
+/// Turns the model help on or off. User-only: it spends a model call a day.
+#[tauri::command]
+pub async fn review_settings_set(
+    app: AppHandle,
+    model_pass: bool,
+) -> Result<ReviewSettings, String> {
+    let dir = crate::profile::app_data_dir(&app)
+        .map_err(|e| format!("Failed to get app data directory: {e}"))?;
+    let (settings, ()) = crate::app_settings::SettingsStore::in_dir(&dir)
+        .update(|s| {
+            s.review.model_pass = model_pass;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    crate::app_settings::broadcast(&app, &settings);
+    // A review that waits for the model hears of it at once.
+    if let Some(review) = crate::engine_commands::review_if_open(&app) {
+        review.help_changed();
+        crate::engine_commands::wake(&app);
+    }
+    AppHelp::new(app).view()
 }
 
 /// Makes the review due now.

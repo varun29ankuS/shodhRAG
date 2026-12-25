@@ -213,7 +213,9 @@ impl EngineState {
                     .map_err(|e| format!("Failed to get app data directory: {e}"))?;
                 let sink = Arc::new(crate::review::TauriSink { app: app.clone() });
                 let titles = Arc::new(crate::review::AppTitles { app: app.clone() });
-                Ok(Arc::new(Review::new(engine, &dir, sink, titles)))
+                let help = Arc::new(crate::review::help::AppHelp::new(app.clone()));
+                let review = Review::new(engine, &dir, sink, titles).with_model_help(help);
+                Ok(Arc::new(review))
             })
             .await
             .cloned()

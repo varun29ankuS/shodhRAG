@@ -1041,6 +1041,31 @@ const MIGRATIONS: &[(i64, &str)] = &[
             updated_at TEXT NOT NULL
         );",
     ),
+    (
+        27,
+        // The daily review's model help: at most one row a day on this computer
+        // (`local_day`, YYYY-MM-DD) and at most one call in it. The row is written before
+        // the call, so whatever happens to the call the day has no second one; a row
+        // without a call (`skipped`) may be replaced the same day. `reason` is why it was
+        // skipped or failed, `detail` the provider's words, `reply` the start of an answer
+        // that could not be read. The JSON columns name findings by rule, task and facts,
+        // so another review of the day has the same help.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS review_pass (
+            run_id TEXT PRIMARY KEY,
+            local_day TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL CHECK (state IN ('done', 'failed', 'skipped')),
+            calls INTEGER NOT NULL CHECK (calls IN (0, 1)),
+            reason TEXT NULL,
+            detail TEXT NULL,
+            reply TEXT NULL,
+            reasoning TEXT NULL,
+            ranking_json TEXT NULL,
+            words_json TEXT NULL,
+            added_json TEXT NULL,
+            created_at TEXT NOT NULL
+        );",
+    ),
 ];
 
 fn latest_schema_version() -> i64 {
@@ -3027,6 +3052,33 @@ mod tests {
             .query_row("SELECT count(*) FROM chat_proposal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "re-applied, the rows stay");
+    }
+
+    #[test]
+    fn migration_27_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let pass = |run: &str, day: &str, state: &str, calls: i64| {
+            conn.execute(
+                "INSERT INTO review_pass (run_id, local_day, state, calls, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'c')",
+                rusqlite::params![run, day, state, calls],
+            )
+        };
+        pass("r1", "2026-12-11", "done", 1).unwrap();
+        assert!(pass("r2", "2026-12-11", "done", 1).is_err(), "one a day");
+        assert!(pass("r1", "2026-12-12", "done", 1).is_err(), "one a run");
+        assert!(pass("r2", "2026-12-12", "later", 1).is_err(), "a state");
+        assert!(pass("r2", "2026-12-12", "done", 2).is_err(), "one call");
+        conn.execute_batch("DELETE FROM schema_version WHERE version >= 27;")
+            .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let rows: i64 = raw(&dir)
+            .query_row("SELECT count(*) FROM review_pass", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "re-applied, the row stays");
     }
 
     #[test]

@@ -24,7 +24,11 @@ function automationsBackend({ automations, runs, model, draft, templates }) {
   const saved = (a, d) => Object.assign(a, d, { when: '', nextDueAt: d.schedule ? new Date(Date.now() + 3_600_000).toISOString() : null, state: d.schedule ? 'scheduled' : d.trigger ? 'watching' : 'manual' });
   commands.get_app_settings = () => ({ automations: { model } });
   commands.model_usage_today = () => ({ day: '2026-12-25', total: 6, bySpender: [{ spender: 'automations', calls: 6 }], resetsAt: '2026-12-26T00:00:00Z' });
-  commands.workspaces_list = () => [{ id: 'w1', name: 'Vector search', archived: false }, { id: 'w2', name: 'Thesis', archived: false }];
+  commands.workspaces_list = () => [['w1', 'Vector search'], ['w2', 'Thesis']].map(([id, name]) => ({
+    id, name, description: '', icon: 'folder', color: 'gray', template: 'blank', pinned: false, archived: false,
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', lastActiveAt: null, instructionsVersion: 0,
+    sourceCounts: { folders: 1, files: 0, snippets: 0, papers: 0 }, chatCount: 0, lastChatAt: null,
+  }));
   commands.whats_new_list = () => ({ items: [], folders: [{ sourceId: 's1', folder: 'C:\\Users\\me\\Downloads', on: true }], alerts: [{ id: 'p1', words: 'vector databases' }], blockedReason: null });
   commands.automations_list = () => structuredClone(state.automations);
   commands.automation_templates = () => templates;

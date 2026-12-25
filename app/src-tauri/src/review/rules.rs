@@ -493,7 +493,8 @@ struct TitleKey {
 }
 
 /// Case, articles and the punctuation around words are ignored, and the order of the words
-/// where nothing in the title gives it a meaning. Applying a duplicate cancels a task, so
+/// where nothing in the title gives it a meaning: no word of [`RELATING`], no parts, no
+/// number or letter that may name something ("section 2 figure 3"). Applying a duplicate cancels a task, so
 /// what may tell two tasks apart is kept: every other word, numbers, and signs within or
 /// before a word ("C++", "1.2", "-5").
 fn title_key(title: &str) -> TitleKey {
@@ -522,7 +523,9 @@ fn title_key(title: &str) -> TitleKey {
         let word = word.to_lowercase().replace('’', "'");
         ordered |= RELATING.contains(&word.as_str())
             || word.ends_with("n't")
-            || !word.chars().any(char::is_alphanumeric);
+            || !word.chars().any(char::is_alphanumeric)
+            || word.chars().any(char::is_numeric)
+            || word.chars().count() == 1;
         words.push(word);
     }
     let too_little = match words.as_slice() {

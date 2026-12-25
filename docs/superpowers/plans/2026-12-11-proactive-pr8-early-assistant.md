@@ -238,8 +238,10 @@ in this order.
   ignoring case, the punctuation around words, and the articles a, an and the. No stemming, no fuzzy matching.
   - Apply cancels a task, so in doubt titles differ. Prepositions, negations, numbers and signs stay ("C++",
     "1.2"). A capital "A" and an "a" at the end stay, since they may be names.
-  - Word order is ignored only in titles of plain words. With a word such as "to", "about" or "not", or a comma
-    or colon between parts, it counts: "Email Asha about Ben" is not "Email Ben about Asha".
+  - Word order is ignored only in titles of plain words. This is stricter than the user's rule, which ignores
+    order. With a word such as "to", "about" or "not", a comma or colon between parts, a number or a single
+    letter, it counts: "Email Asha about Ben" is not "Email Ben about Asha", nor "section 2 figure 3" "section 3
+    figure 2".
   - A title with no words, or one word of at most 4 letters, needs an exact match after case and spacing.
 - Only pairs inside one project are compared. Pairs already linked (`duplicate_of` or `relates`, either way) and
   parent/child pairs are skipped. Titles are grouped by their words, so a project's size does not matter.

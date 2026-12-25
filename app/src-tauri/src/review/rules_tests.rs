@@ -192,8 +192,12 @@ fn a_findings_key_follows_the_facts_that_fired_it() {
     tasks[0].title = "  run the BASELINES ".to_string();
     assert_eq!(key_of(Rule::Duplicate, &tasks, &[]), duplicate);
 
+    tasks[1].title = "Baselines run".to_string();
+    let reworded = key_of(Rule::Duplicate, &tasks, &[]);
+    assert!(reworded.is_some());
+    assert_ne!(reworded, duplicate, "another title is another fact");
     tasks[1].title = "Run ablations".to_string();
-    assert_ne!(key_of(Rule::Duplicate, &tasks, &[]), duplicate);
+    assert_eq!(key_of(Rule::Duplicate, &tasks, &[]), None);
     tasks[0].due_date = Some("2026-12-08".to_string());
     let moved = key_of(Rule::Overdue, &tasks, &[]);
     assert!(moved.is_some());
@@ -277,6 +281,8 @@ fn a_word_a_sign_or_an_order_that_matters_tells_titles_apart() {
         ("Asha: call Ben", "Ben: call Asha"),
         ("Merge A → B", "Merge B → A"),
         ("Learn C", "Learn C++"),
+        ("Fix section 2 figure 3", "Fix section 3 figure 2"),
+        ("Check appendix A table B", "Check appendix B table A"),
         ("Release 1.2", "Release 2.1"),
         ("Set offset 5", "Set offset -5"),
         ("Cut the 5' pipe", "Cut the 5\" pipe"),

@@ -1671,7 +1671,7 @@ const SAMPLE_HELP: crate::review::sample::SampleHelp<'static> = crate::review::s
     ),
     start: (
         "launch-probe-issue-08",
-        "Nothing blocks it, and its section is due next",
+        "Nothing blocks it: a good one to start",
     ),
 };
 

@@ -26,11 +26,13 @@ test('off, on and saving', () => {
   assert.deepEqual([saving.disabled, saving.saving], [true, true]);
 });
 
-test('the model, and where the titles go, are said before it is turned on', () => {
-  const cloud = helpSwitch(settings(), 'ready');
+test('where the titles go is said before it is turned on, the model once it is', () => {
+  const off = helpSwitch(settings(), 'ready');
+  assert.deepEqual([off.model, off.sends], [null, 'Sends issue titles and details to Google']);
+  const cloud = helpSwitch(settings({ modelPass: true }), 'ready');
   assert.equal(cloud.model, 'Gemini 2.5 Flash · shares chat’s limit');
   assert.equal(cloud.sends, 'Sends issue titles and details to Google');
-  const own = helpSwitch(settings({ sharesChat: false, model: 'Qwen3 8B', sentTo: null }), 'ready');
+  const own = helpSwitch(settings({ modelPass: true, sharesChat: false, model: 'Qwen3 8B', sentTo: null }), 'ready');
   assert.equal(own.model, 'Qwen3 8B');
   assert.equal(own.sends, null, 'they stay on this computer');
 });

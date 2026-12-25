@@ -46,9 +46,9 @@ export interface HelpSwitch {
   line: string;
   /** Settings → Model is where to put that right. */
   toModels: boolean;
-  /** The model asked, and whether its limit is chat's too. */
+  /** Once on: the model asked, and whether its limit is chat's too. */
   model: string | null;
-  /** Where the issues' titles go, when they leave this computer. */
+  /** Where the issues' titles go, when they leave this computer: said before it is turned on too. */
   sends: string | null;
   saving: boolean;
   problem: string | null;
@@ -65,7 +65,7 @@ export function helpSwitch(settings: ReviewSettings, status: SettingsStatus): He
     disabled: status === 'saving' || (blocked !== null && !modelPass),
     line,
     toModels: blocked === 'no_model' || blocked === 'unusable',
-    model: blocked || !model ? null : sharesChat ? tr('settings.review.sharesChat', { model }) : model,
+    model: blocked || !modelPass || !model ? null : sharesChat ? tr('settings.review.sharesChat', { model }) : model,
     sends: blocked || !sentTo ? null : tr('settings.review.sendsTo', { provider: sentTo }),
     saving: status === 'saving',
     problem: status === 'failed' ? tr('settings.review.couldNotSave') : null,

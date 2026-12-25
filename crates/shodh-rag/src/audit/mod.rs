@@ -126,15 +126,22 @@ pub enum AuditEventType {
     /// A paired phone called the desktop (or paired, or was removed): the
     /// phone's name, the command and how it ended, never its arguments.
     PhoneLink,
+    /// Another AI app on this computer asked for the shared library: its name for
+    /// itself, the tool and how it ended, never the question or a path.
+    LibraryRequest,
     /// The user's screen shortcut read a window (`action: read`: the app, how it
     /// was read and how many words), or screen text was sent to a model
     /// (`action: sent`: the app, the words, the model and its provider). Never
     /// the window's title or any of its text.
     ScreenRead,
+    /// Desktop control: an app opened, an action on an element, or a prompt a person
+    /// answered. The app, the element's name and role, the kind and the result; never
+    /// what was typed.
+    ScreenControl,
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 18] = [
+    pub const ALL: [AuditEventType; 20] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -152,7 +159,9 @@ impl AuditEventType {
         AuditEventType::CitationCorrected,
         AuditEventType::ScopeChange,
         AuditEventType::PhoneLink,
+        AuditEventType::LibraryRequest,
         AuditEventType::ScreenRead,
+        AuditEventType::ScreenControl,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -174,7 +183,9 @@ impl AuditEventType {
             AuditEventType::CitationCorrected => "citation_corrected",
             AuditEventType::ScopeChange => "scope_change",
             AuditEventType::PhoneLink => "phone_link",
+            AuditEventType::LibraryRequest => "library_request",
             AuditEventType::ScreenRead => "screen_read",
+            AuditEventType::ScreenControl => "screen_control",
         }
     }
 }
@@ -423,8 +434,16 @@ mod tests {
             AuditEventType::PhoneLink
         );
         assert_eq!(
+            "library_request".parse::<AuditEventType>().unwrap(),
+            AuditEventType::LibraryRequest
+        );
+        assert_eq!(
             "screen_read".parse::<AuditEventType>().unwrap(),
             AuditEventType::ScreenRead
+        );
+        assert_eq!(
+            "screen_control".parse::<AuditEventType>().unwrap(),
+            AuditEventType::ScreenControl
         );
     }
 

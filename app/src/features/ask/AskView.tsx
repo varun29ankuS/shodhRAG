@@ -83,6 +83,7 @@ import { useConversationModes } from './useConversationModes';
 import { useSearchAll } from './searchAllStore';
 import { useSendKey } from '../../hooks/useSendKey';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
+import { ControlBar } from './ControlBar';
 import { RUN_LOCKED_REASON } from '../agent/composerRow';
 import { TokensSavedChip } from '../codeIntel/TokensSavedChip';
 import { CodeMapChip } from '../codeIntel/CodeMapChip';
@@ -1367,6 +1368,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
 
   const composer = (autoFocus: boolean) => (
     <SnippetDropZone onInsert={insertContext}>
+      <ControlBar />
       <AgentComposer
         id="ask-composer"
         ref={composerRef}
@@ -1386,6 +1388,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
         sendKey={sendKey}
         approvalDock={waitingStep?.approval ? (
           <ApprovalPrompt
+            key={waitingStep.id}
             approval={waitingStep.approval}
             onDecide={(approved, forConversation, reviewToken) => approve(waitingStep.id, approved, forConversation, reviewToken)}
           />

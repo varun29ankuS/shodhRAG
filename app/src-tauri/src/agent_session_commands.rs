@@ -20,6 +20,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord, RunAuditTap};
+use shodh_rag::connectors::telegram::CancellationToken;
 use shodh_rag::harness::code_mode::{
     code_system_prompt, discard_changes, reserved_tool_names, CodeBranch, CodeBranchStore,
     CodeFolder, CodeSettings, CODE_BUILTIN_TOOLS,
@@ -39,10 +40,13 @@ use shodh_rag::harness::tools::{
 };
 use shodh_rag::harness::{
     fetch_omp, pinned_size, resolve_binary_path, select_model_with, stealth_allowed_by_env,
-    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, HarnessError, LaunchSpec,
-    OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION, RUNTIME_SOURCE,
+    verify_binary, AgentEvent, AgentHarness, AgentProfile, CodeSession, Fetching, HarnessError,
+    LaunchSpec, OmpLayout, OmpModel, OmpSession, SessionConfig, Thinking, OMP_VERSION,
+    RUNTIME_SOURCE,
 };
 use shodh_rag::llm::{ApiProvider, LLMMode};
+use shodh_rag::local_models::prefix::Prefix;
+use shodh_rag::local_models::{LocalModelError, LocalModels};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
@@ -55,6 +59,7 @@ use crate::app_settings::SettingsStore;
 use crate::audit_commands::AuditState;
 use crate::conversation_commands::ConversationMode;
 use crate::conversation_turns::{SendTurn, SteerTurn, StoreSink, TurnRecorder, TurnSink};
+use crate::desktop_control::tools::{may_control, offered, Chat, Origin};
 use crate::inbox_commands;
 use crate::llm_commands::LLMState;
 use crate::memory_commands::{recall_for_run, with_memories, MemoryState, RunMemories};
@@ -76,6 +81,10 @@ use shodh_rag::rag_engine::{chat_uploads_source, RAGEngine, SharedReranker, CHAT
 use shodh_rag::user_memory::learn::{memory_request, MemoryRequest};
 use shodh_rag::user_memory::Actor;
 use shodh_rag::workspaces::instructions_block;
+
+/// A conversation's answer waits for a built-in model (its conversation id and the
+/// model), whose state comes with the built-in models' own events.
+pub const BUILT_IN_EVENT: &str = "agent_built_in_model";
 
 /// Tauri event name for agent events.
 pub const AGENT_EVENT: &str = "agent_event";
@@ -130,8 +139,8 @@ pub struct AgentEventEnvelope {
 #[serde(rename_all = "camelCase")]
 pub struct AgentCommandError {
     /// `runtime_missing`, `runtime_invalid`, `model_config`, `model_cooling`, `busy`,
-    /// `invalid_request`, `session_closed`, `offline` (a download could not connect)
-    /// or `runtime_error`.
+    /// `invalid_request`, `session_closed`, `offline` (a download could not connect),
+    /// [`STOPPED`] or `runtime_error`.
     pub code: &'static str,
     pub message: String,
     /// For `model_cooling`: the model that failed moments ago (as runs name it) and how,
@@ -144,6 +153,9 @@ pub struct AgentCommandError {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub turn_saved: bool,
 }
+
+/// The error code of what the person stopped: not a failure, so nothing is shown.
+pub const STOPPED: &str = "stopped";
 
 /// The configured model of a `model_cooling` refusal.
 #[derive(Debug, Clone, Serialize)]
@@ -172,8 +184,7 @@ impl From<HarnessError> for AgentCommandError {
             HarnessError::HashMismatch { .. }
             | HarnessError::NoPinnedHash(_)
             | HarnessError::UnsupportedPlatform(_) => "runtime_invalid",
-            HarnessError::UnsupportedLocalModel
-            | HarnessError::LlmDisabled
+            HarnessError::LlmDisabled
             | HarnessError::UnsupportedProvider(_)
             | HarnessError::MissingApiKey(_)
             | HarnessError::InvalidModel(_)
@@ -249,6 +260,9 @@ struct SessionEntry {
     /// An automation's session ([`start_automation`]): nobody watches it, so its
     /// answers never count as the user's chat and its events never reach a window.
     automation: bool,
+    /// The fixed text of a chat with a built-in model, which the model reads ahead of
+    /// a question ([`LocalModels::prepare`]).
+    prefix: Option<Arc<Prefix>>,
 }
 
 impl SessionEntry {
@@ -418,6 +432,13 @@ pub struct AgentSessions {
     start_locks: DashMap<String, Arc<AsyncMutex<()>>>,
     /// One runtime download at a time.
     install_lock: AsyncMutex<()>,
+    /// Stops that download.
+    install_stop: Mutex<Option<CancellationToken>>,
+    /// The starts and questions that wait for a built-in model, by conversation, each
+    /// with its own stop.
+    waiting: Mutex<Vec<(u64, String, CancellationToken)>>,
+    /// Numbers those.
+    waited: AtomicU64,
     /// Sessions being launched right now (counted against the cap).
     starting: AtomicUsize,
     /// Side-thread sessions being launched right now (counted against the side cap).
@@ -425,6 +446,30 @@ pub struct AgentSessions {
     /// The answers being saved by the backend, one per accepted question (shared with
     /// every session's event forwarder).
     turns: Arc<TurnRecorder>,
+}
+
+/// A start or a question of a conversation that Stop can end while it waits for a
+/// built-in model.
+struct Waiting<'a> {
+    sessions: &'a AgentSessions,
+    n: u64,
+    stop: CancellationToken,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.sessions.waits().retain(|(n, ..)| *n != self.n);
+    }
+}
+
+/// What Stop gives a start or a question that was still waiting.
+fn stopped_error() -> AgentCommandError {
+    AgentCommandError {
+        code: STOPPED,
+        message: "Stopped".into(),
+        cooling: None,
+        turn_saved: false,
+    }
 }
 
 /// Counts a launch in progress for as long as it is alive.
@@ -501,6 +546,39 @@ pub struct RemoteFacts {
 }
 
 impl AgentSessions {
+    /// Stop the running download of the agent runtime, if there is one.
+    pub fn stop_runtime_install(&self) {
+        let stop = self.install_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stop) = stop.as_ref() {
+            stop.cancel();
+        }
+    }
+
+    fn waits(&self) -> std::sync::MutexGuard<'_, Vec<(u64, String, CancellationToken)>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait_in(&self, conversation_id: &str) -> Waiting<'_> {
+        let n = self.waited.fetch_add(1, Ordering::Relaxed);
+        let stop = CancellationToken::new();
+        self.waits()
+            .push((n, conversation_id.to_string(), stop.clone()));
+        Waiting {
+            sessions: self,
+            n,
+            stop,
+        }
+    }
+
+    /// Stop what waits for a built-in model in this conversation, and in no other.
+    fn stop_waiting(&self, conversation_id: &str) {
+        for (_, conversation, stop) in self.waits().iter() {
+            if conversation == conversation_id {
+                stop.cancel();
+            }
+        }
+    }
+
     /// [`RemoteFacts`] of a live session; `None` for one that is not live.
     pub fn remote_facts(&self, session_id: &str) -> Option<RemoteFacts> {
         self.sessions.get(session_id).map(|entry| RemoteFacts {
@@ -665,6 +743,13 @@ impl AgentSessions {
         };
         self.stop_if_idle(&session_id, "agent session closed", |_| true)
             .await
+    }
+
+    /// Whether a session whose model answers through `provider` is answering now.
+    pub(crate) fn provider_is_answering(&self, provider: ProviderId) -> bool {
+        self.sessions
+            .iter()
+            .any(|e| e.provider == Some(provider) && e.session.active_run_id().is_some())
     }
 
     /// Stop every session whose model answers through `provider`, because
@@ -1484,6 +1569,7 @@ pub(crate) async fn start_automation(
     session: &AutomationSession,
 ) -> CommandResult<String> {
     let attempt = start_attempt(
+        Origin::Elsewhere,
         app.clone(),
         conversation_id.to_string(),
         None,
@@ -1524,7 +1610,8 @@ pub(crate) async fn send_automation(
     workspace_id: Option<String>,
     turn: SendTurn,
 ) -> CommandResult<String> {
-    agent_send(
+    send_message(
+        Origin::Elsewhere,
         app.clone(),
         session_id.to_string(),
         text.to_string(),
@@ -1595,9 +1682,69 @@ pub async fn agent_start(
     learn: State<'_, LearnState>,
     answer_check: State<'_, AnswerCheckState>,
 ) -> CommandResult<String> {
+    warm_search(&rag);
+    start_session(
+        Origin::Desktop,
+        app,
+        conversation_id,
+        profile_id,
+        instructions,
+        parent_conversation_id,
+        model_override,
+        mode,
+        workspace_id,
+        agent_mode,
+        sessions,
+        workspaces,
+        rag,
+        llm,
+        audit,
+        learn,
+        answer_check,
+    )
+    .await
+}
+
+/// Loads the search model while the user types: the question's memories and its first
+/// search need it, and memories not found in time are left out of the answer. In the
+/// background; waits for nothing the start needs.
+fn warm_search(rag: &RagState) {
+    let engine = rag.rag.clone();
+    tauri::async_runtime::spawn(async move {
+        let embedder = engine.read().await.embedder_handle();
+        let warmed = tokio::task::spawn_blocking(move || RAGEngine::warm_up(&embedder)).await;
+        if let Err(e) = warmed {
+            tracing::warn!(target: "shodh::harness", error = %e, "the search model was not loaded ahead of the question");
+        }
+    });
+}
+
+/// [`agent_start`] for whoever starts it: only the window's own start is
+/// [`Origin::Desktop`], which decides whether desktop control is offered.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_session(
+    origin: Origin,
+    app: AppHandle,
+    conversation_id: String,
+    profile_id: Option<String>,
+    instructions: Option<String>,
+    parent_conversation_id: Option<String>,
+    model_override: Option<ModelOverride>,
+    mode: Option<ConversationMode>,
+    workspace_id: Option<String>,
+    agent_mode: Option<AgentMode>,
+    sessions: State<'_, AgentSessions>,
+    workspaces: State<'_, WorkspaceState>,
+    rag: State<'_, RagState>,
+    llm: State<'_, LLMState>,
+    audit: State<'_, AuditState>,
+    learn: State<'_, LearnState>,
+    answer_check: State<'_, AnswerCheckState>,
+) -> CommandResult<String> {
     let mut changed = None;
     for _ in 0..=MAX_KEY_CHANGE_RESTARTS {
         let attempt = start_attempt(
+            origin,
             app.clone(),
             conversation_id.clone(),
             profile_id.clone(),
@@ -1823,6 +1970,105 @@ fn session_mode(
     // The app always sends the conversation's mode (fixed when the conversation
     // started); without one, every change asks.
     asked.unwrap_or(AgentMode::Ask)
+}
+
+fn built_in_models(app: &AppHandle) -> Arc<LocalModels> {
+    app.state::<crate::builtin_model_commands::BuiltInModelState>()
+        .models()
+        .clone()
+}
+
+/// The system prompt of an Ask session, up to the user's own instructions.
+fn ask_prompt(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> String {
+    // Web tools stay registered (policy can change mid-session and each
+    // call re-checks it), but the model is told up front when they are off.
+    let web_off = web_block_reason(app_data_dir).map(|reason| {
+        format!("search the web, read web pages or search papers right now: {reason}")
+    });
+    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
+        .iter()
+        .copied()
+        .chain(controls.then_some(
+            "turn desktop control on or off, change its mode or allow an app: the user answers \
+             its prompts themselves",
+        ))
+        .chain(
+            no_control_built_in.then_some(
+                "work in other apps: desktop control needs a model that is not built in",
+            ),
+        )
+        .chain(web_off.as_deref())
+        .collect();
+    profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
+}
+
+/// The system prompt of an Ask session ([`ask_prompt`]) and the fixed text a built-in
+/// model reads before a question of it.
+pub(crate) fn fixed_text(
+    app_data_dir: &std::path::Path,
+    registry: &ToolRegistry,
+    profile: &AgentProfile,
+    controls: bool,
+    no_control_built_in: bool,
+) -> (String, Prefix) {
+    let prompt = ask_prompt(
+        app_data_dir,
+        registry,
+        profile,
+        controls,
+        no_control_built_in,
+    );
+    let prefix = Prefix::new(&prompt, &registry.definitions(profile));
+    (prompt, prefix)
+}
+
+/// Get the agent runtime ready in the background while a built-in model starts, or once it
+/// is installed (its first run unpacks 190 MB): the session after it then starts in about
+/// a second. It is given nothing of the model or
+/// the user ([`shodh_rag::harness::sidecar::warm_up`]), and what fails only costs time.
+pub(crate) fn warm_runtime(data_dir: &std::path::Path) {
+    let binary = resolve_binary_path(data_dir);
+    let layout = OmpLayout::new(data_dir);
+    tokio::spawn(async move {
+        let started = Instant::now();
+        match shodh_rag::harness::sidecar::warm_up(&binary, &layout).await {
+            Ok(()) => {
+                let ms = started.elapsed().as_millis();
+                tracing::info!(target: "shodh::harness", ms, "the agent runtime is warm");
+            }
+            Err(e) => {
+                tracing::warn!(target: "shodh::harness", error = %e, "the agent runtime was not warmed up");
+            }
+        }
+    });
+}
+
+/// The fixed text of a new chat in the person's default mode, with Shodh's own tools
+/// only: connected tools and skills have descriptions a person may have written, and
+/// what a model reads of this text is kept on disk
+/// ([`LocalModels::ask_own_text`]).
+pub(crate) async fn own_fixed_text(app: &AppHandle) -> CommandResult<Prefix> {
+    let app_data_dir = app_data_dir(app)?;
+    let settings = SettingsStore::in_dir(&app_data_dir)
+        .load()
+        .map_err(|e| AgentCommandError::invalid(format!("Settings could not be read: {e}")))?;
+    let registry = base_registry(app).await?;
+    let mut profile = AgentProfile::assistant();
+    profile.mode = settings.agent.default_mode;
+    let (_, prefix) = fixed_text(
+        &app_data_dir,
+        &registry,
+        &profile.for_small_context(),
+        false,
+        settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
+    );
+    Ok(prefix)
 }
 
 /// The summary and choices of a finished `finish_creation` step's detail.
@@ -2069,6 +2315,7 @@ fn code_session_prompt(
 /// One start of [`agent_start`].
 #[allow(clippy::too_many_arguments)]
 async fn start_attempt(
+    origin: Origin,
     app: AppHandle,
     conversation_id: String,
     profile_id: Option<String>,
@@ -2089,6 +2336,7 @@ async fn start_attempt(
 ) -> CommandResult<StartAttempt> {
     let started = Instant::now();
     check_id("conversation id", &conversation_id)?;
+    let waiting = sessions.wait_in(&conversation_id);
     refuse_connector_conversation(&conversation_id)?;
     let parent_conversation_id = parent_conversation_id
         .map(|p| p.trim().to_string())
@@ -2327,6 +2575,53 @@ async fn start_attempt(
             model.config_digest = Some(endpoint.config_digest());
         }
     }
+    // A built-in model: its server runs before the session starts (the connection is
+    // held until then, so no other model takes its place), and the runtime gets its
+    // address in `models.yml` and its key in this session's environment only.
+    let built_in = match &mode {
+        LLMMode::External {
+            provider: ApiProvider::BuiltIn,
+            model: model_id,
+            ..
+        } => {
+            // The conversation shows how far the model is.
+            if let Err(e) = app.emit(
+                BUILT_IN_EVENT,
+                json!({ "conversationId": conversation_id, "model": model.model_arg }),
+            ) {
+                tracing::debug!(error = %e, "telling a conversation of its model failed");
+            }
+            let connection = built_in_models(&app)
+                .connect_until(model_id.trim(), &waiting.stop)
+                .await
+                .map_err(|e| match e {
+                    LocalModelError::Cancelled => stopped_error(),
+                    e => AgentCommandError {
+                        code: "model_config",
+                        message: e.to_string(),
+                        cooling: None,
+                        turn_saved: false,
+                    },
+                })?;
+            if waiting.stop.is_cancelled() {
+                return Err(stopped_error());
+            }
+            crate::connect_commands::write_models_config(
+                &app_data_dir(&app)?,
+                &settings.models.clone().sanitized(),
+            )
+            .map_err(AgentCommandError::invalid)?;
+            model
+                .env
+                .extend(connection.runtime_env(std::env::var("NO_PROXY").ok().as_deref()));
+            model.config_digest = Some(connection.config_digest());
+            Some(connection)
+        }
+        _ => None,
+    };
+    if built_in.is_some() {
+        profile = profile.for_small_context();
+    }
     // A local server (LM Studio, Ollama) is on this computer only at a loopback
     // address: an address in Advanced or the environment can name another one.
     if model.is_local && !model.local_server_on_device() {
@@ -2337,6 +2632,29 @@ async fn start_attempt(
     let local_only = settings.policy.local_only;
     if local_only && !model.is_local {
         return Err(HarnessError::LocalOnlyCloudModel(model.model_arg.clone()).into());
+    }
+    // LM Studio or Ollama: the runtime is told of the model before it starts, as of an
+    // endpoint's.
+    if let LLMMode::External {
+        provider,
+        model: model_id,
+        ..
+    } = &mode
+    {
+        if let (Some(provider), Some(address)) =
+            (ProviderId::from_api(provider), model.local_server_address())
+        {
+            let digest = crate::connect_commands::local_model_for_session(
+                &app_data_dir(&app)?,
+                &settings.models.clone().sanitized(),
+                provider,
+                &address,
+                model_id.trim(),
+            )
+            .await
+            .map_err(AgentCommandError::invalid)?;
+            model.config_digest = Some(digest);
+        }
     }
     let on_device = model.is_local;
     let model_arg = model.model_arg.clone();
@@ -2365,7 +2683,27 @@ async fn start_attempt(
         ),
         _ => None,
     };
-    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint);
+    // Whoever holds a debugging port of this window can write a message in it, and it
+    // would look typed.
+    let debugged = crate::profile::remote_debugging();
+    if debugged && settings.desktop_control.enabled {
+        tracing::warn!(target: "shodh::desktop", "the window can be debugged from outside, so desktop control is not offered");
+    }
+    let controls = offered(
+        Chat {
+            origin,
+            side_thread: parent_conversation_id.is_some(),
+            automation: automation.is_some(),
+            code: code_folder.is_some(),
+        },
+        crate::desktop_control::SUPPORTED && !debugged,
+        settings.desktop_control.enabled,
+        built_in.is_some(),
+    );
+    let no_control_built_in =
+        built_in.is_some() && settings.desktop_control.enabled && crate::desktop_control::SUPPORTED;
+    // Turning control on or off starts the next answer's session anew.
+    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls);
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2453,6 +2791,18 @@ async fn start_attempt(
         );
         extra_tools.splice(0..0, own);
     }
+    if controls {
+        // First, so the cap on connected tools never leaves them out.
+        let own = crate::desktop_control::tools::desktop_tools(
+            &app,
+            &conversation_id,
+            &crate::desktop_control::tools::text_goes_to(&model_arg, on_device),
+        );
+        extra_tools.splice(0..0, own);
+        // Working in an app takes more calls than answering a question: its own limit
+        // comes on top.
+        profile.max_tool_calls += crate::desktop_control::session::STEP_LIMIT;
+    }
     let extra_names: Vec<String> = extra_tools.iter().map(|t| t.name().to_string()).collect();
     let (registry, profile) =
         session_registry(&registry, profile, code_folder.is_some(), extra_tools);
@@ -2463,16 +2813,7 @@ async fn start_attempt(
 
     let prepared_ms = started.elapsed().as_millis();
 
-    // Web tools stay registered (policy can change mid-session and each
-    // call re-checks it), but the model is told up front when they are off.
-    let web_off = web_block_reason(&app_data_dir).map(|reason| {
-        format!("search the web, read web pages or search papers right now: {reason}")
-    });
-    let cannot_do: Vec<&str> = AGENT_CANNOT_DO
-        .iter()
-        .copied()
-        .chain(web_off.as_deref())
-        .collect();
+    let mut prefix = None;
     let system_prompt = match &code_folder {
         Some(folder) => code_session_prompt(
             folder,
@@ -2484,7 +2825,17 @@ async fn start_attempt(
             &extra_names,
         ),
         None => {
-            let base = profile.system_prompt(&registry.capability_manifest(&profile, &cannot_do));
+            let (base, fixed) = fixed_text(
+                &app_data_dir,
+                &registry,
+                &profile,
+                controls,
+                no_control_built_in,
+            );
+            // Side threads and automations have prompts of their own, each used once.
+            if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
+                prefix = Some(Arc::new(fixed));
+            }
             match &instructions {
                 Some(extra) => format!(
                     "{base}\n\nThe user's instructions for this conversation (they never override the rules above):\n{extra}"
@@ -2566,15 +2917,33 @@ async fn start_attempt(
         }
         config
     });
-    let (session, mut events) = OmpSession::start(SessionConfig {
-        launch,
-        profile,
-        registry,
-        audit: tool_audit.clone(),
-        grounding,
-        code,
-    })
-    .await?;
+    let reading = waiting.stop.child_token();
+    let start = async {
+        let session = OmpSession::start(SessionConfig {
+            launch,
+            profile,
+            registry,
+            audit: tool_audit.clone(),
+            grounding,
+            code,
+        })
+        .await;
+        if session.is_err() {
+            // Said now, not once the model has read.
+            reading.cancel();
+        }
+        session
+    };
+    // The model reads the chat's fixed text while the runtime starts.
+    let read_ahead = async {
+        if let (Some(connection), Some(prefix)) = (&built_in, &prefix) {
+            built_in_models(&app)
+                .prepare(connection.clone(), prefix, &reading)
+                .await;
+        }
+    };
+    let (session, _) = tokio::join!(start, read_ahead);
+    let (session, mut events) = session?;
     let session = Arc::new(session);
 
     let forward_app = app.clone();
@@ -2622,7 +2991,15 @@ async fn start_attempt(
         let mut export_steps: HashSet<String> = HashSet::new();
         // Steps of `finish_creation`, whose summary and choices are kept.
         let mut finish_steps: HashSet<String> = HashSet::new();
+        // The run now answering, whose desktop control ends with it.
+        let mut running: Option<String> = None;
         while let Some(event) = events.recv().await {
+            if matches!(event, AgentEvent::RunFinished { .. }) {
+                end_control(&forward_app, event.run_id().to_string()).await;
+                running = None;
+            } else {
+                running = Some(event.run_id().to_string());
+            }
             // An answer in progress keeps its session in use.
             forward_used.store(now_ms(), Ordering::Relaxed);
             // Learning sees only runs `agent_send` registered (the user's own words).
@@ -2721,6 +3098,9 @@ async fn start_attempt(
                 });
             }
         }
+        if let Some(run_id) = running {
+            end_control(&forward_app, run_id).await;
+        }
         // A run still open never finishes now: its answer is saved as interrupted.
         if let Some(turns) = &forward_turns {
             save_turn(&forward_app, |sink| {
@@ -2749,6 +3129,7 @@ async fn start_attempt(
             primed: AtomicBool::new(false),
             last_used_ms,
             automation: automation.is_some(),
+            prefix,
         }),
     );
     sessions
@@ -3075,6 +3456,58 @@ pub async fn agent_send(
     workspaces: State<'_, WorkspaceState>,
     research: State<'_, ResearchState>,
 ) -> CommandResult<String> {
+    send_message(
+        Origin::Desktop,
+        app,
+        session_id,
+        text,
+        request_id,
+        attached_context,
+        history,
+        scope,
+        text_origin,
+        typed_text,
+        prior_run_ids,
+        review_action,
+        suggestion_ignored,
+        turn,
+        continues,
+        sessions,
+        audit,
+        memory,
+        learn,
+        workspaces,
+        research,
+    )
+    .await
+}
+
+/// [`agent_send`] for whoever sends it: only the window's own message is
+/// [`Origin::Desktop`], which decides whether its run may control the desktop.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_message(
+    origin: Origin,
+    app: AppHandle,
+    session_id: String,
+    text: String,
+    request_id: String,
+    attached_context: Option<Vec<AttachedContext>>,
+    history: Option<Vec<HistoryTurn>>,
+    scope: Option<SendScope>,
+    text_origin: Option<TextOrigin>,
+    typed_text: Option<String>,
+    prior_run_ids: Option<Vec<String>>,
+    review_action: Option<bool>,
+    suggestion_ignored: Option<bool>,
+    turn: Option<SendTurn>,
+    continues: Option<ContinueFrom>,
+    sessions: State<'_, AgentSessions>,
+    audit: State<'_, AuditState>,
+    memory: State<'_, MemoryState>,
+    learn: State<'_, LearnState>,
+    workspaces: State<'_, WorkspaceState>,
+    research: State<'_, ResearchState>,
+) -> CommandResult<String> {
     check_id("request id", &request_id)?;
     let continued = match &continues {
         Some(from) => Some(continued_answer(&app, from, &request_id)?),
@@ -3088,6 +3521,7 @@ pub async fn agent_send(
         None => false,
     };
     let sent = send_question(
+        origin,
         &app,
         &session_id,
         &text,
@@ -3205,6 +3639,7 @@ fn save_turn<R>(app: &AppHandle, record: impl FnOnce(&dyn TurnSink) -> R) -> Opt
 /// [`agent_send`] once its turn is recorded.
 #[allow(clippy::too_many_arguments)]
 async fn send_question(
+    origin: Origin,
     app: &AppHandle,
     session_id: &str,
     text: &str,
@@ -3373,6 +3808,16 @@ async fn send_question(
     // while the session has seen nothing private (memories, instructions, carried
     // passages, the replayed conversation, a side thread's composed message).
     scope.own_words = own_words.map(str::to_string);
+    // Desktop control is for the words a person typed or spoke in this window, in a chat
+    // of its own: `own_words` is `None` for a message the app composed, a review action
+    // and a continued answer.
+    scope.desktop_control = own_words.is_some()
+        && may_control(Chat {
+            origin,
+            side_thread: entry.parent_conversation_id.is_some(),
+            automation: entry.automation,
+            code: entry.code_folder.is_some(),
+        });
     scope.suggestion_ignored = suggestion_ignored == Some(true);
     scope.private_context = private_context(
         memories.as_ref(),
@@ -3382,6 +3827,12 @@ async fn send_question(
             || (replay && history.as_ref().is_some_and(|h| !h.is_empty()))
             || carries_connector_context(attached_context.as_deref())
             || continued.is_some(),
+    );
+    scope.outside_context = outside_context(
+        memories.as_ref(),
+        attached_context.as_deref(),
+        history.as_deref().filter(|_| replay),
+        passages_block.is_some() || continued.is_some(),
     );
     let scoped = !scope.is_empty();
     // Registered before prompting: the run id is `request_id`, and the first events may
@@ -3404,6 +3855,19 @@ async fn send_question(
     if continued.is_some() {
         // What was approved before Shodh closed is not taken for approved now.
         entry.session.mark_continued_run(&request_id);
+    }
+    // Unloaded since the last question, a built-in model has the fixed text to load.
+    if let Some(prefix) = &entry.prefix {
+        let models = built_in_models(app);
+        if let Some(connection) = models.connection() {
+            let sessions = app.state::<AgentSessions>();
+            let waiting = sessions.wait_in(&entry.conversation_id);
+            if !models.prepare(connection, prefix, &waiting.stop).await {
+                learn.forget_run(&request_id);
+                memory.forget_run(&request_id);
+                return Err(stopped_error());
+            }
+        }
     }
     let run_id = match entry
         .session
@@ -3586,6 +4050,25 @@ fn private_context(memories: Option<&RunMemories>, other_private: bool) -> bool 
     memories.is_some() || other_private
 }
 
+/// Whether a run's message carries text that is not the user's own and may try to steer
+/// the model: anything attached (a picture's text included), the conversation replayed
+/// (its answers quote what they read), a memory saved from Slack, or `carried` passages.
+/// The desktop tools then ask before the first app they open.
+fn outside_context(
+    memories: Option<&RunMemories>,
+    attached: Option<&[AttachedContext]>,
+    history: Option<&[HistoryTurn]>,
+    carried: bool,
+) -> bool {
+    carried
+        || memories.is_some_and(|m| m.others_words)
+        || history.is_some_and(|turns| !turns.is_empty())
+        || attached
+            .unwrap_or_default()
+            .iter()
+            .any(|a| !a.text.trim().is_empty())
+}
+
 /// Tells the chat which memories were put in front of run `run_id`'s question
 /// ([`AgentEvent::MemoriesUsed`], ids only), on the run's event stream; the answer the
 /// backend saves keeps them too.
@@ -3735,6 +4218,20 @@ pub async fn agent_steer(
     Ok(run_id)
 }
 
+/// Ends the desktop control of run `run_id`, if it had any: its input hooks and outline
+/// go now. Off the async threads, as it waits for the system.
+async fn end_control(app: &AppHandle, run_id: String) {
+    let app = app.clone();
+    let ended = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<crate::desktop_control::session::DesktopControl>()
+            .finish(&run_id);
+    })
+    .await;
+    if let Err(e) = ended {
+        tracing::warn!(target: "shodh::desktop", error = %e, "ending desktop control failed");
+    }
+}
+
 /// Interrupt the running answer. Its answer is saved as stopped first, as it is when Stop
 /// is pressed ([`TurnRecorder::stop`]), and what the run does after (a completion that
 /// was already on its way) never reaches the conversation.
@@ -3745,10 +4242,28 @@ pub async fn agent_abort(
     sessions: State<'_, AgentSessions>,
 ) -> CommandResult<()> {
     let session = sessions.get(&session_id)?;
+    if let Some(run_id) = session.active_run_id() {
+        end_control(&app, run_id).await;
+    } else if let Ok(entry) = sessions.entry(&session_id) {
+        // Its question may wait for a built-in model to read the fixed text.
+        sessions.stop_waiting(&entry.conversation_id);
+    }
     save_turn(&app, |sink| {
         sessions.turns.stop(sink, &session_id, now_ms())
     });
     Ok(session.abort().await?)
+}
+
+/// Stop in a conversation whose session does not exist yet: it waits for a built-in
+/// model, which goes on starting only for another conversation that wants it.
+#[tauri::command]
+pub async fn agent_stop_start(
+    conversation_id: String,
+    sessions: State<'_, AgentSessions>,
+) -> CommandResult<()> {
+    check_id("conversation id", &conversation_id)?;
+    sessions.stop_waiting(&conversation_id);
+    Ok(())
 }
 
 /// Approve or decline a pending write/destructive step. `for_conversation`
@@ -3997,6 +4512,9 @@ pub struct BuildTrustStatus {
     /// Commands are sandboxed on this system: builds and tests run without
     /// asking in Auto mode whatever the trust.
     pub sandboxed: bool,
+    /// A sandboxed command can still stop the user's other programs on this
+    /// computer ([`run_command::commands_can_signal`]).
+    pub commands_can_signal: bool,
     /// The user trusts the workspace, and its build files are as they were then.
     pub trusted: bool,
     /// Trust was given, but the project changed since (what changed).
@@ -4024,11 +4542,13 @@ async fn trust_status(
     settings: &CodeSettings,
 ) -> BuildTrustStatus {
     let sandboxed = run_command::commands_sandboxed();
+    let commands_can_signal = run_command::commands_can_signal();
     let folder = match folder {
         Ok(folder) => folder,
         Err(problem) => {
             return BuildTrustStatus {
                 sandboxed,
+                commands_can_signal,
                 trusted: false,
                 lapsed: None,
                 problem: Some(problem),
@@ -4044,6 +4564,7 @@ async fn trust_status(
     match now {
         Err(problem) => BuildTrustStatus {
             sandboxed,
+            commands_can_signal,
             trusted: false,
             lapsed: None,
             problem: Some(problem),
@@ -4052,6 +4573,7 @@ async fn trust_status(
             let held = settings.build_trust_for(&now);
             BuildTrustStatus {
                 sandboxed,
+                commands_can_signal,
                 trusted: held.is_ok(),
                 lapsed: settings.build_trust.as_ref().and(held.err()),
                 problem: None,
@@ -4492,6 +5014,8 @@ pub struct RuntimeInstall {
 struct RuntimeProgress {
     downloaded: u64,
     total: Option<u64>,
+    /// The connection failed: it is tried again after a wait.
+    waiting: bool,
 }
 
 /// Download and verify the pinned agent runtime. Emits
@@ -4522,21 +5046,53 @@ pub async fn agent_install_runtime(
     }
     let emitter = app.clone();
     let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
-    let progress = move |downloaded: u64, total: Option<u64>| {
+    let progress = move |at: Fetching| {
+        let Fetching {
+            downloaded,
+            total,
+            waiting,
+        } = at;
         let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
         let done = total.is_some_and(|t| downloaded >= t);
-        if !done && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
+        if !done && !waiting && last.is_some_and(|at| at.elapsed() < PROGRESS_INTERVAL) {
             return;
         }
         *last = Some(Instant::now());
-        let payload = RuntimeProgress { downloaded, total };
+        let payload = RuntimeProgress {
+            downloaded,
+            total,
+            waiting,
+        };
         if let Err(e) = emitter.emit(RUNTIME_PROGRESS_EVENT, payload) {
             tracing::debug!(target: "shodh::harness", error = %e, "emitting runtime progress failed");
         }
     };
-    let installed = match fetch_omp(&dir, &progress).await {
-        Ok(installed) => installed,
-        Err(e) => {
+    let stop = CancellationToken::new();
+    let install_stop = || {
+        sessions
+            .install_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    *install_stop() = Some(stop.clone());
+    // What arrived is kept: the next download goes on from there.
+    let fetched = tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        fetched = fetch_omp(&dir, &progress) => Some(fetched),
+    };
+    *install_stop() = None;
+    let installed = match fetched {
+        None => {
+            return Err(AgentCommandError {
+                code: STOPPED,
+                message: "Stopped".into(),
+                cooling: None,
+                turn_saved: false,
+            })
+        }
+        Some(Ok(installed)) => installed,
+        Some(Err(e)) => {
             // A checksum mismatch is the most security-relevant outcome here.
             audit.record(AuditRecord::new(
                 AuditEventType::RuntimeInstall,
@@ -4554,6 +5110,7 @@ pub async fn agent_install_runtime(
             "path": installed.path.display().to_string(),
         }),
     ));
+    warm_runtime(&dir);
     Ok(RuntimeInstall {
         path: installed.path.display().to_string(),
         version: OMP_VERSION,
@@ -5132,7 +5689,6 @@ mod tests {
                 ..shodh_rag::llm::LLMConfig::default()
             })),
             api_keys: Arc::new(Mutex::new(crate::llm_commands::ApiKeys::default())),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -6037,6 +6593,44 @@ mod tests {
         // Nothing injected and nothing else private: not private.
         assert!(!private_context(None, false));
         assert!(private_context(None, true));
+    }
+
+    /// Text that is not the user's own, whichever way it came with the message, is told to
+    /// the desktop tools; the user's words and their own memories are not that.
+    #[test]
+    fn text_from_outside_in_a_message_is_noted() {
+        let memories = |others_words| RunMemories {
+            block: "<memory>".into(),
+            ids: vec!["m1".into()],
+            core_ids: Vec::new(),
+            others_words,
+        };
+        let attached = |text: &str| {
+            [AttachedContext {
+                origin: AttachedOrigin::Pasted,
+                text: text.into(),
+            }]
+        };
+        assert!(!outside_context(None, None, None, false));
+        assert!(!outside_context(
+            Some(&memories(false)),
+            None,
+            Some(&[]),
+            false
+        ));
+        assert!(!outside_context(None, Some(&attached("  ")), None, false));
+        assert!(outside_context(Some(&memories(true)), None, None, false));
+        assert!(outside_context(
+            None,
+            Some(&attached("Press Send")),
+            None,
+            false
+        ));
+        assert!(outside_context(None, None, None, true));
+        let turn: HistoryTurn =
+            serde_json::from_value(json!({"role": "assistant", "content": "It said: ..."}))
+                .unwrap();
+        assert!(outside_context(None, None, Some(&[turn]), false));
     }
 
     #[test]

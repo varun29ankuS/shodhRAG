@@ -16,7 +16,8 @@ use shodh_rag::harness::events::NavigationTarget;
 use shodh_rag::harness::profile::app_tools;
 use shodh_rag::harness::tools::navigate::{emit_shown, SHOWN_TO_USER};
 use shodh_rag::harness::tools::{
-    ApprovalPreview, HostTool, RegistryError, ToolContext, ToolError, ToolOutput, ToolRegistry,
+    ApprovalPreview, HostTool, RegistryError, ShortTool, ToolContext, ToolError, ToolOutput,
+    ToolRegistry,
 };
 use shodh_rag::harness::RiskTier;
 
@@ -154,6 +155,12 @@ impl HostTool for SearchConversationsTool {
         "Search the user's saved conversations by words in their titles and messages. Returns ids, \
          titles, dates and a snippet around the first match. Without a query, lists the most \
          recent conversations."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "Search the user's earlier chats by words; without a query, the latest.",
+            arguments: &["query"],
+        })
     }
     fn schema(&self) -> Value {
         json!({

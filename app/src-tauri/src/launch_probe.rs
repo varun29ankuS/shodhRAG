@@ -14,7 +14,9 @@
 //!    (the page) and above it (the app); and logs the screen points, which
 //!    the launch job reads the screen's pixels at;
 //! 4. waits for the job to say it took its screenshot, then reports the pane
-//!    gone, as leaving Artifacts does, and checks both layers hid;
+//!    gone, as leaving Artifacts does, and checks both layers hid; then turns
+//!    library sharing on, asks for the library as another app does, through
+//!    this same program, and turns it off ([`library_bridge`]);
 //! 5. then, through the main window's own frontend ([`creator_finish`]): a
 //!    Creator build's moves as the assistant sends them (the page opening in
 //!    Artifacts, then the design check Creator runs before finishing, a real
@@ -403,6 +405,8 @@ async fn run(app: &AppHandle) -> Result<(), String> {
         return Err("a layer stayed up after the pane went".to_string());
     }
 
+    library_bridge(app, &data_dir).await?;
+
     creator_finish(app, &window, &data_dir, &creation).await?;
 
     if tour_requested(std::env::var_os(TOUR_ENV).as_deref()) {
@@ -437,14 +441,19 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
 /// work runs), and `settings-screen` Settings at its Screen part (the screen shortcut, off
-/// as on a new profile). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
+/// as on a new profile). `settings-control` is Settings at its Desktop control part, on with
+/// two apps always allowed ([`set_sample_control`], for that scene only), and
+/// `control-working` a chat while Shodh works in an app. The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
 /// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
 /// that scene only), Sarvam's setup, and an http address with a host name refused.
 /// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
 /// `sign-in-antigravity-warning` the warning its "Sign in" shows before any sign-in opens
-/// (the tour never continues past it). `inbox-sign-in-removed` is the Inbox open on the notice
+/// (the tour never continues past it). The `built-in-model*` scenes ([`BUILT_IN_SCENES`]) are
+/// the built-in model's card at each step: offered, downloading, starting, ready and failed,
+/// from a sample status, so nothing is downloaded. `inbox-sign-in-removed` is the Inbox open on the notice
 /// the launch posted: the launch job starts the profile with a settings file as 0.0.11 left it
 /// for a person answering with GitHub Copilot, so the real move off the removed sign-in runs.
+/// The [`LIBRARY_SHARING_SCENES`] are Settings' Library sharing card.
 /// `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
 /// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
@@ -464,14 +473,24 @@ pub const TOUR_SCENES: &[&str] = &[
     "run-stopped",
     "run-summary",
     "build-card",
+    "control-working",
     "settings-background",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "code-map",
     "task-sheet",
     "issues-my",
@@ -523,13 +542,36 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "task-sheet",
+];
+/// Settings → Tools & connections at its Library sharing card: on, with the sample project
+/// shared and an app that connected; then with how to connect Claude Code. Sharing is on
+/// while each is shown, and only then ([`set_sample_sharing`]).
+pub const LIBRARY_SHARING_SCENES: &[&str] = &["library-sharing", "library-sharing-connect"];
+/// The built-in model scenes: Settings → Model at the card, in each of its states
+/// (`builtin_model_commands::sample_status`).
+pub const BUILT_IN_SCENES: &[&str] = &[
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
 ];
 /// The scene that shows an own server connected: its endpoint is in the settings while
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
@@ -1156,15 +1198,25 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, true)?;
             }
+            let sharing = LIBRARY_SHARING_SCENES.contains(view);
+            if sharing {
+                set_sample_sharing(app, data_dir, true)?;
+                wait_for("library sharing to start", 30, || {
+                    crate::library_share::is_listening(app)
+                })
+                .await?;
+            }
+            set_sample_control(app, data_dir, view, true)?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
                 None
             };
+            let built_in = crate::builtin_model_commands::sample_status(view);
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1216,6 +1268,14 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, false)?;
             }
+            if sharing {
+                set_sample_sharing(app, data_dir, false)?;
+                wait_for("library sharing to stop", 30, || {
+                    !crate::library_share::is_listening(app)
+                })
+                .await?;
+            }
+            set_sample_control(app, data_dir, view, false)?;
         }
     }
     tracing::info!(
@@ -1234,6 +1294,66 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
         return Err(format!(
             "in {chats_short} views the sidebar shows too few chats whole (each is a \"Launch probe: chats cut\" line)"
         ));
+    }
+    Ok(())
+}
+
+/// Shows (`on`) what the two desktop control scenes are of, or takes it away again; no
+/// other scene has any, nor has a system without desktop control. Nothing is controlled:
+/// the settings are changed as a person's answer changes them, and the chat is told of a
+/// step as a task tells it.
+fn set_sample_control(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
+    use crate::desktop_control::session::{ControlState, Phase};
+
+    if !crate::desktop_control::SUPPORTED {
+        return Ok(());
+    }
+
+    match view {
+        "settings-control" => {
+            let prefs = if on {
+                let allowed = |name: &str, key: &str| AllowedApp {
+                    key: key.to_string(),
+                    name: name.to_string(),
+                };
+                DesktopControlPrefs {
+                    enabled: true,
+                    mode: ControlMode::Ask,
+                    allowed_apps: vec![
+                        allowed("Notepad", "c:\\windows\\notepad.exe"),
+                        allowed("Calculator", "c:\\windows\\calc.exe"),
+                    ],
+                }
+            } else {
+                DesktopControlPrefs::default()
+            };
+            let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+                .update(|s| {
+                    s.desktop_control = prefs;
+                    Ok(())
+                })
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+            crate::app_settings::broadcast(app, &saved);
+        }
+        "control-working" => {
+            let state = ControlState {
+                conversation_id: SAMPLE_CONVERSATION_ID.to_string(),
+                app: "Notepad".to_string(),
+                step: "Typing in “Text editor”".to_string(),
+                mode: ControlMode::Ask,
+                always: false,
+                phase: if on { Phase::Working } else { Phase::Ended },
+            };
+            app.emit(crate::desktop_control::tools::STATE_EVENT, &state)
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1282,6 +1402,134 @@ fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(),
         })
         .map_err(|e| format!("the sample own server: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Shares the sample project's workspace with other apps (`on`), or nothing again. The
+/// change is broadcast as the card's switch broadcasts it, so the app listens, or stops.
+fn set_sample_sharing(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            s.library_sharing.enabled = on;
+            s.library_sharing.workspaces = if on {
+                vec![CODE_WORKSPACE_ID.to_string()]
+            } else {
+                Vec::new()
+            };
+            Ok(())
+        })
+        .map_err(|e| format!("the sample library sharing: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Library sharing in the installed app: the switch opens the channel, the installed
+/// program answers as another app's bridge ([`bridge_answers`]), the request is in the
+/// Activity log with that app's name, and off closes the channel.
+async fn library_bridge(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    use shodh_rag::audit::{AuditEventType, AuditQuery};
+
+    if crate::library_share::is_listening(app) {
+        return Err("the library was shared before anyone turned it on".to_string());
+    }
+    set_sample_sharing(app, data_dir, true)?;
+    wait_for("library sharing to start", 30, || {
+        crate::library_share::is_listening(app)
+    })
+    .await?;
+    bridge_answers().await?;
+    let log = app
+        .state::<crate::audit_commands::AuditState>()
+        .log()
+        .ok_or("the audit log is not open")?;
+    wait_for("the other app's request in the Activity log", 10, || {
+        let asked = log.query(&AuditQuery {
+            types: vec![AuditEventType::LibraryRequest],
+            ..AuditQuery::default()
+        });
+        asked.is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                row.principal == "app:claude-code"
+                    && row.payload["client"] == "claude-code"
+                    && row.payload["tool"] == "list_documents"
+                    && row.payload["outcome"] == "refused"
+            })
+        })
+    })
+    .await?;
+    set_sample_sharing(app, data_dir, false)?;
+    wait_for("library sharing to stop", 30, || {
+        !crate::library_share::is_listening(app)
+    })
+    .await?;
+    tracing::info!("Launch probe: library sharing answered another app and recorded it");
+    Ok(())
+}
+
+/// Starts this very program as another app starts its bridge, and asks it for the shared
+/// documents: the installed program, which has no console on Windows, must speak MCP on its
+/// pipes and reach the running app. No workspace exists yet, so the answer that proves both
+/// is the app's own "No workspace is shared".
+async fn bridge_answers() -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let failed = |what: &str, e: std::io::Error| format!("the library bridge {what}: {e}");
+    let exe = std::env::current_exe().map_err(|e| failed("has no program", e))?;
+    let mut child = tokio::process::Command::new(exe)
+        .arg(shodh_rag::library_mcp::BRIDGE_ARG)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| failed("did not start", e))?;
+    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("the library bridge has no pipes".to_string());
+    };
+    let mut lines = BufReader::new(output).lines();
+    let talk = async {
+        let mut answer = serde_json::Value::Null;
+        for message in [
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "1" } } }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "list_documents", "arguments": {} } }),
+        ] {
+            input
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            input
+                .flush()
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            let line = lines
+                .next_line()
+                .await
+                .map_err(|e| failed("does not answer", e))?
+                .ok_or("the library bridge ended without an answer")?;
+            answer = serde_json::from_str(&line)
+                .map_err(|e| format!("the library bridge said something else ({e}): {line}"))?;
+        }
+        Ok::<_, String>(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(30), talk)
+        .await
+        .map_err(|_| "the library bridge did not answer within 30 s".to_string())??;
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    if !text.contains("No workspace is shared") {
+        return Err(format!("the library bridge did not reach Shodh: {answer}"));
+    }
+    drop(input);
+    let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .map_err(|_| "the library bridge did not end with its input".to_string())?
+        .map_err(|e| failed("ended badly", e))?;
+    if !status.success() {
+        return Err(format!("the library bridge ended with {status}"));
+    }
     Ok(())
 }
 
@@ -1718,7 +1966,13 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 74, "9 views and 28 scenes, in 2 themes");
+        assert_eq!(count, 94, "9 views and 38 scenes, in 2 themes");
+        // Each built-in model scene has its sample, shows no conversation, and is toured.
+        for scene in BUILT_IN_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+            assert!(crate::builtin_model_commands::sample_status(scene).is_some());
+        }
+        assert!(crate::builtin_model_commands::sample_status("settings").is_none());
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }

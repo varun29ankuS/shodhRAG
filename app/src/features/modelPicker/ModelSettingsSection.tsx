@@ -6,10 +6,11 @@ import { ModelPicks } from './ModelPicks';
 import { AdvancedModelSettings } from './AdvancedModelSettings';
 import { BackupModels } from './BackupModels';
 import { CallsToday } from './CallsToday';
+import { BuiltInModelCard } from '../builtinModel/BuiltInModelCard';
 import { tr } from '../../i18n/tr';
 
 /**
- * Settings → Model, in four parts: Connect (a subscription, an API key,
+ * Settings → Model, in five parts: a built-in model (Shodh downloads and runs it), Connect (a subscription, an API key,
  * a model on this computer or your own API), Model (four picks from what is connected, and
  * today's model calls),
  * Backup models (what is tried when a model can't answer) and Advanced
@@ -21,6 +22,7 @@ export function ModelSettingsSection() {
   const modelId = useId();
   return (
     <div className="flex flex-col gap-5">
+      <BuiltInModelCard className="p-5 rounded-[14px] bg-shodh-surface border border-shodh-border" />
       <section className="p-5 rounded-[14px] bg-shodh-surface border border-shodh-border flex flex-col gap-4" aria-labelledby={connectId}>
         <h3 id={connectId} className="m-0 text-body-lg font-semibold text-shodh-text">
           {tr('settings.modelSettingsSection.connect')}

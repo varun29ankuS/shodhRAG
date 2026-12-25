@@ -17,7 +17,7 @@ tantivy = "0.27"
 # Embeddings (ONNX)
 ort = "2.0.0-rc.13"
 # default-features = false drops `esaxx_fast`, whose esaxx-rs build script hardcodes
-# `static_crt(true)` (/MT). Every other native dep (llama.cpp, onnxruntime, onig) is
+# `static_crt(true)` (/MT). Every other native dep (onnxruntime, onig) is
 # built against the dynamic CRT (/MD), so the static esaxx object caused LNK2038
 # RuntimeLibrary mismatches + LNK2005 duplicate STL symbols when linking test
 # binaries. esaxx is only used by the Unigram *trainer*, which we never call; the
@@ -41,8 +41,7 @@ tracing = "0.1"
 lru = "0.19"
 futures = "0.3"
 
-# LLM providers (llama.cpp GGUF, external APIs) and the search model downloader
-llama-cpp-2 = "0.1"
+# LLM providers and the search model downloader
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 # Agent web tools: URL parsing, HTML to text, arXiv Atom feeds.
@@ -71,6 +70,9 @@ pdf-extract = "0.12"
 # Kept on pdf-extract's lopdf line so documents are parsed by one lopdf.
 lopdf = "0.42"
 zip = "9"
+# The built-in model server's archive on macOS and Linux (local_models/install.rs).
+tar = "0.4"
+flate2 = "1"
 calamine = { version = "0.38", features = ["dates"] }
 csv = "1"
 encoding_rs = "0.8"
@@ -147,15 +149,19 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # Free disk space and the computer's memory (local_models/computer.rs).
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 
-# Code mode's command runner on macOS (harness/run_command/mac.rs: process
-# groups, CPU limits, the memory watchdog).
+# Code mode's command runner on macOS and Linux (harness/run_command/mac.rs and
+# linux.rs: process groups, CPU limits, the memory watchdog, Linux's sandbox).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

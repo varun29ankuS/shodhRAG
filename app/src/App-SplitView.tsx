@@ -86,7 +86,8 @@ import { useTheme } from './contexts/ThemeContext';
 import { useSidebar } from './contexts/SidebarContext';
 import { useQueuedQuestionSender } from './features/setup/useQueuedQuestion';
 import { useTextSizeShortcuts } from './hooks/useTextSize';
-import { ChatSessionProvider, useChatSession } from './features/ask/ChatSessionContext';
+import { ChatSessionProvider, useChatShell } from './features/ask/ChatSessionContext';
+import type { ChatMessage } from './features/ask/types';
 import { WorkspaceProvider, useWorkspaces } from './features/workspaces/WorkspaceContext';
 import { scopeChip, sourceSummary, workspaceForNewChat } from './features/workspaces/model';
 import { useSearchAll } from './features/ask/searchAllStore';
@@ -199,7 +200,6 @@ function AppSplitView() {
     deleteConversation,
     pinConversation,
     updateConversationMeta,
-    messages,
     appendMessage,
     appendMessageTo,
     updateMessage,
@@ -210,7 +210,7 @@ function AppSplitView() {
     noteViewOpened,
     streamingConversationId,
     sideRun,
-  } = useChatSession();
+  } = useChatShell();
   // A question asked before Shodh was ready goes out once it is, whichever view is open.
   useQueuedQuestionSender(activeConversationId, streamingConversationId !== null || sideRun !== null);
 
@@ -1462,7 +1462,7 @@ function AppSplitView() {
   };
 
   /** Save the conversation as Markdown where the user picks. */
-  const exportChat = async () => {
+  const exportChat = async (messages: readonly ChatMessage[]) => {
     try {
       const md = messages.map(m =>
         `**${m.role === 'user' ? 'You' : 'Shodh'}** (${new Date(m.timestamp || Date.now()).toLocaleString()}):\n\n${m.content}`
@@ -1644,8 +1644,7 @@ function AppSplitView() {
               <ChatActionsMenu
                 conversationId={activeConversationId}
                 conversationTitle={activeConversation?.title ?? ''}
-                messages={messages}
-                onExport={messages.length > 0 ? () => void exportChat() : null}
+                onExport={messages => void exportChat(messages)}
               />
             )}
             {viewTab === 'ask' && activeConversationId && (

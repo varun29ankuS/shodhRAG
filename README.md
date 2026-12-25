@@ -26,7 +26,7 @@
 
 ---
 
-**Shodh** (Sanskrit: शोध, "research") is a desktop app for researchers and teams. Point it at your folders and ask questions about them. Your documents are parsed, OCR'd, indexed and embedded on your computer; answers come from the language model you choose, running locally (Ollama or LM Studio) or in the cloud with your own key or subscription.
+**Shodh** (Sanskrit: शोध, "research") is a desktop app for researchers and teams. Point it at your folders and ask questions about them. Your documents are parsed, OCR'd, indexed and embedded on your computer; answers come from the language model you choose, running locally (built in, or through Ollama or LM Studio) or in the cloud with your own key or subscription.
 
 https://github.com/user-attachments/assets/16719eb6-af1b-49a0-8adf-8ee3b34b4fe1
 
@@ -53,6 +53,8 @@ The full list, by area, is in [docs/FEATURES.md](docs/FEATURES.md).
 |---|---|
 | Windows 10 or 11, 64-bit | [`Shodh_x64-setup.exe`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_x64-setup.exe) |
 | macOS 13.3 or later on Apple silicon (no Intel build) | [`Shodh_aarch64.dmg`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_aarch64.dmg) |
+| Linux, x64: Ubuntu 24.04, Debian 13 or later (from Shodh 0.0.13) | `Shodh_amd64.deb` in the [latest release](https://github.com/varun29ankuS/shodhRAG/releases/latest) |
+| Linux, x64: other distributions with glibc 2.39 or later, untested (from Shodh 0.0.13) | `Shodh_amd64.AppImage` in the [latest release](https://github.com/varun29ankuS/shodhRAG/releases/latest) |
 | Android 7 or later, 64-bit (pairs with Shodh on your computer) | [`Shodh_android.apk`](https://github.com/varun29ankuS/shodhRAG/releases/latest/download/Shodh_android.apk) |
 
 Each [release](https://github.com/varun29ankuS/shodhRAG/releases/latest) also lists every file under its versioned name, with SHA-256 checksums.
@@ -65,13 +67,20 @@ The installers are not code-signed yet, so the system warns you before the first
   - **macOS 14 (Sonoma) and earlier:** Control-click (or right-click) Shodh in Applications, choose **Open**, then **Open** again.
   - If macOS says the app "is damaged", run `xattr -dr com.apple.quarantine /Applications/Shodh.app` in Terminal and open it again.
 
-Shodh checks for updates once a day and installs one only when you choose to. Updates are signed, and one whose signature does not verify is refused.
+On Linux:
+
+- **.deb:** `sudo apt install ./Shodh_amd64.deb`
+- **AppImage:** `chmod +x Shodh_amd64.AppImage`, then run it. It mounts itself, so your system needs FUSE; without it, run it with `--appimage-extract-and-run`.
+
+The limits on Linux are in [docs/FEATURES.md](docs/FEATURES.md#linux).
+
+Shodh checks for updates once a day and installs one only when you choose to. Updates are signed, and one whose signature does not verify is refused. The `.deb` only tells you about a new version, with a link to download it.
 
 ## Quick start
 
 1. Install and open Shodh.
 2. Click **Set up search**. Shodh downloads its search and OCR models (about 650 MB) once and checks each file's SHA-256. When asked, also click **Install agent runtime** (a one-time download from GitHub).
-3. Choose a model in **Settings → Models**: a local one (Ollama or LM Studio), an API key, or a subscription sign-in.
+3. Choose a model in **Settings → Models**: a local one (**Download** gets the built-in model; LM Studio works too), an API key, or a subscription sign-in.
 4. In the Library, click **Add folder** and pick a folder of papers or documents.
 5. Ask a question in **Ask**, then click a citation to see the passage.
 

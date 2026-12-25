@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CornerDownRight, Download, Loader2, Pencil, Pin, PinOff, Sparkles, Square, Trash2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
 import type { OpenFocus } from '../focus/focusHost';
 import { deleteWithUndo, goToMessage, runExport } from './actions';
@@ -42,7 +42,7 @@ export function VisualBar({
   onClose: () => void;
 }) {
   const focus = useFocus();
-  const { switchConversation } = useChatSession();
+  const { switchConversation } = useChatShell();
   const visual = level.visual;
   const [detail, setDetail] = useState<VisualDetail | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);

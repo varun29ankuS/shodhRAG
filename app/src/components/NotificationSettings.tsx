@@ -15,6 +15,7 @@ import {
   withSwitch,
 } from '../features/notifications/notificationPrefs';
 import type { NotificationKey, NotificationPrefs } from '../features/notifications/notificationPrefs';
+import { THIS_PLATFORM } from '../lib/startupText';
 import { tr } from '../i18n/tr';
 
 const FOCUS_RING =
@@ -120,9 +121,12 @@ export default function NotificationSettings() {
           >
             {tr('settings.notificationSettings.sendATestNotification')}
           </button>
-          <button type="button" className={BUTTON} onClick={openSystemSettings} aria-describedby={helpId}>
-            {tr('settings.notificationSettings.openSystemNotificationSettings')}
-          </button>
+          {/* Linux desktops have no settings page Shodh could open. */}
+          {THIS_PLATFORM !== 'linux' && (
+            <button type="button" className={BUTTON} onClick={openSystemSettings} aria-describedby={helpId}>
+              {tr('settings.notificationSettings.openSystemNotificationSettings')}
+            </button>
+          )}
         </div>
         <p id={helpId} className="m-0 text-small text-shodh-text-muted">{TEST_HELP}</p>
         {/* Always present, so screen readers hear each new message. */}

@@ -196,15 +196,11 @@ impl PolicySource for SettingsPolicy {
 
 /// Which model learning would use, or why none.
 #[derive(Debug, Clone)]
-enum ModelChoice {
-    /// The local model loaded in the LLM manager.
-    Local { id: String },
-    /// An API provider (Ollama counts as local).
-    External {
-        provider: ApiProvider,
-        model: String,
-        local: bool,
-    },
+struct ModelChoice {
+    provider: ApiProvider,
+    model: String,
+    /// It answers on this computer.
+    local: bool,
 }
 
 /// Chooses the learning model from the LLM mode and settings (pure, tested).
@@ -215,23 +211,19 @@ fn choose_model(
 ) -> Result<ModelChoice, String> {
     match mode {
         LLMMode::Disabled => Err("no model is configured (Settings → Model)".to_string()),
-        LLMMode::Local { model_path } => Ok(ModelChoice::Local {
-            id: model_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "local".to_string()),
-        }),
         LLMMode::External {
             provider, model, ..
         } => {
-            let local = matches!(provider, ApiProvider::Ollama);
+            let local = matches!(provider, ApiProvider::Ollama | ApiProvider::BuiltIn);
+            // Another built-in model would take the place of the one that answers.
+            let learn_model = learn_model.filter(|_| !matches!(provider, ApiProvider::BuiltIn));
             if local_only && !local {
                 return Err(
                     "Local-only mode is on: learning needs a local model (Settings → Model)"
                         .to_string(),
                 );
             }
-            Ok(ModelChoice::External {
+            Ok(ModelChoice {
                 provider: provider.clone(),
                 model: learn_model
                     .map(str::trim)
@@ -282,66 +274,47 @@ impl AppModel {
             .load()
             .map(|s| s.policy.local_only)
             .unwrap_or(true);
-        match &self.choice {
-            ModelChoice::Local { .. } => {
-                let guard = self.manager.read().await;
-                let manager = guard.as_ref().ok_or_else(|| {
-                    LearnError::ModelUnavailable("the local model is not loaded".into())
-                })?;
-                // The local runtime does not say where it stopped.
-                manager
-                    .generate_custom(prompt, max_output_tokens)
-                    .await
-                    .map(|text| BoundedCompletion {
-                        text,
-                        truncated: false,
-                    })
-                    .map_err(model_error)
-            }
-            ModelChoice::External {
-                provider,
-                model,
-                local,
-            } => {
-                if local_only && !local {
-                    return Err(LearnError::ModelUnavailable(
-                        "Local-only mode is on".to_string(),
-                    ));
-                }
-                let mode = self
-                    .config
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .mode
-                    .clone();
-                let llm = LLMState {
-                    manager: self.manager.clone(),
-                    config: self.config.clone(),
-                    api_keys: self.api_keys.clone(),
-                    custom_model_path: Arc::new(std::sync::Mutex::new(None)),
-                };
-                let key = match provider {
-                    ApiProvider::Ollama => "ollama".to_string(),
-                    // The person's own server may need no key: the call then carries
-                    // none, and a server that does need one refuses it plainly.
-                    ApiProvider::Custom { .. } => {
-                        crate::agent_session_commands::resolve_key(&llm, &mode)
-                            .await
-                            .unwrap_or_default()
-                    }
-                    _ => crate::agent_session_commands::resolve_key(&llm, &mode)
-                        .await
-                        .ok_or_else(|| {
-                            LearnError::ModelUnavailable(
-                                "no API key for the configured provider".to_string(),
-                            )
-                        })?,
-                };
-                let client = SimpleExternalProvider::new(provider.clone(), key, model.clone())
-                    .map_err(model_error)?;
-                external_completion(&client, prompt, &self.generation(max_output_tokens)).await
-            }
+        let ModelChoice {
+            provider,
+            model,
+            local,
+        } = &self.choice;
+        if local_only && !local {
+            return Err(LearnError::ModelUnavailable(
+                "Local-only mode is on".to_string(),
+            ));
         }
+        let mode = self
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mode
+            .clone();
+        let llm = LLMState {
+            manager: self.manager.clone(),
+            config: self.config.clone(),
+            api_keys: self.api_keys.clone(),
+        };
+        let key = match provider {
+            ApiProvider::Ollama => "ollama".to_string(),
+            // The running server's key is looked up for each call.
+            ApiProvider::BuiltIn => String::new(),
+            // The person's own server may need no key: the call then carries
+            // none, and a server that does need one refuses it plainly.
+            ApiProvider::Custom { .. } => crate::agent_session_commands::resolve_key(&llm, &mode)
+                .await
+                .unwrap_or_default(),
+            _ => crate::agent_session_commands::resolve_key(&llm, &mode)
+                .await
+                .ok_or_else(|| {
+                    LearnError::ModelUnavailable(
+                        "no API key for the configured provider".to_string(),
+                    )
+                })?,
+        };
+        let client = SimpleExternalProvider::new(provider.clone(), key, model.clone())
+            .map_err(model_error)?;
+        external_completion(&client, prompt, &self.generation(max_output_tokens)).await
     }
 }
 
@@ -372,10 +345,7 @@ fn text_model_error(e: LearnError) -> String {
 #[async_trait::async_trait]
 impl LearnModel for AppModel {
     fn model_id(&self) -> String {
-        match &self.choice {
-            ModelChoice::Local { id } => id.clone(),
-            ModelChoice::External { model, .. } => model.clone(),
-        }
+        self.choice.model.clone()
     }
 
     async fn complete(&self, prompt: &str, max_output_tokens: usize) -> Result<String, LearnError> {
@@ -415,15 +385,10 @@ pub(crate) fn configured_model(
     }))
 }
 
-/// The picker entry of `choice` when the app's fallback can serve it: an API provider
-/// the picker knows (the local llama.cpp model and other providers keep their own path).
+/// The picker entry of `choice` when the app's fallback can serve it: a provider
+/// the picker knows (other providers keep their own path).
 fn fallback_target(choice: &ModelChoice) -> Option<ModelRef> {
-    match choice {
-        ModelChoice::External {
-            provider, model, ..
-        } => ProviderId::from_api(provider).map(|p| ModelRef::new(p, model.trim())),
-        ModelChoice::Local { .. } => None,
-    }
+    ProviderId::from_api(&choice.provider).map(|p| ModelRef::new(p, choice.model.trim()))
 }
 
 /// The model answers come from, with the app's fallback (`crate::model_fallback`):
@@ -511,7 +476,7 @@ where
     // With a model set, the only refusal left is Local-only mode against a cloud model.
     let choice = choose_model(mode, None, local_only).map_err(|_| TableModelError::LocalOnly)?;
     let reasoning = match &choice {
-        ModelChoice::External {
+        ModelChoice {
             provider: ApiProvider::OpenRouter,
             model,
             ..
@@ -519,11 +484,7 @@ where
         _ => ReasoningRule::Plain,
     };
     if !reasoning.usable() {
-        let model = match &choice {
-            ModelChoice::Local { id } => id.clone(),
-            ModelChoice::External { model, .. } => model.clone(),
-        };
-        return Err(TableModelError::RefusedReasoning(model));
+        return Err(TableModelError::RefusedReasoning(choice.model));
     }
     Ok((choice, reasoning))
 }
@@ -557,14 +518,12 @@ pub(crate) async fn configured_table_model(
         catalog.rule(&model).await
     })
     .await?;
-    if let ModelChoice::External { provider, .. } = &choice {
-        if !matches!(provider, ApiProvider::Ollama)
-            && crate::agent_session_commands::resolve_key(llm, &mode)
-                .await
-                .is_none()
-        {
-            return Err(TableModelError::NoKey);
-        }
+    if !choice.local
+        && crate::agent_session_commands::resolve_key(llm, &mode)
+            .await
+            .is_none()
+    {
+        return Err(TableModelError::NoKey);
     }
     let model: Arc<dyn shodh_rag::research::results::TextModel> = Arc::new(AppModel {
         data_dir: data_dir.to_path_buf(),
@@ -1585,7 +1544,7 @@ mod tests {
             manager: Arc::new(AsyncRwLock::new(None)),
             config: Arc::new(std::sync::Mutex::new(LLMConfig::default())),
             api_keys: Arc::new(std::sync::Mutex::new(ApiKeys::default())),
-            choice: ModelChoice::External {
+            choice: ModelChoice {
                 provider: ApiProvider::OpenRouter,
                 model: "m".to_string(),
                 local: false,
@@ -1622,8 +1581,7 @@ mod tests {
     #[test]
     fn the_learning_model_follows_the_provider_and_local_only_mode() {
         let id = |choice: Result<ModelChoice, String>| match choice {
-            Ok(ModelChoice::External { model, local, .. }) => Ok((model, local)),
-            Ok(ModelChoice::Local { id }) => Ok((id, true)),
+            Ok(ModelChoice { model, local, .. }) => Ok((model, local)),
             Err(e) => Err(e),
         };
         assert!(choose_model(&LLMMode::Disabled, None, false).is_err());
@@ -1648,12 +1606,13 @@ mod tests {
             .unwrap_err()
             .contains("Local-only"));
         assert!(choose_model(&external(ApiProvider::Ollama), None, true).is_ok());
-        let local = LLMMode::Local {
-            model_path: PathBuf::from("C:/models/qwen3-4b.gguf"),
-        };
         assert_eq!(
-            id(choose_model(&local, Some("ignored"), true)),
-            Ok(("qwen3-4b.gguf".to_string(), true))
+            id(choose_model(
+                &external(ApiProvider::BuiltIn),
+                Some("ignored"),
+                true
+            )),
+            Ok(("big-model".to_string(), true))
         );
     }
 

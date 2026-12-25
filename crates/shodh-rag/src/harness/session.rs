@@ -76,6 +76,32 @@ use crate::audit::{payload as audit_payload, AuditEventType, LOCAL_OWNER, SYSTEM
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What a model whose tools were taken away reads instead of its last call's result.
+const ANSWER_WITHOUT_TOOLS: &str = "Not run: this answer has used all its tool calls, and you \
+     have no tools left for it. Answer the user now, in words, from what you found. If you found \
+     nothing that answers the question, say so plainly.";
+
+/// Said to a small model in the user's turn when it is first refused a call, and again when
+/// it loses its tools: it follows
+/// that more readily than a tool's result, and its tools can stay, so nothing it has read
+/// is read again. The app does not show or keep it.
+pub(super) const ANSWER_NOW: &str =
+    "Answer my last message now, in words and without calling any more \
+     tools. Say plainly what you did not find, and what you could not look up.";
+
+/// What a tool call past an answer's budget leads to ([`Inner::past_budget`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PastBudget {
+    /// It is refused, and the model may still answer.
+    Refuse,
+    /// It is refused, and the model is told to answer in the user's turn ([`ANSWER_NOW`]).
+    Ask,
+    /// The model's tools are taken away, so that it answers.
+    Withdraw,
+    /// The answer ends with the reason.
+    End,
+}
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 const STDERR_TAIL_LINES: usize = 20;
 /// Messages are sent as one JSONL frame; stay far below the frame limit.
@@ -634,6 +660,13 @@ struct GroundingRun {
     method: Option<ScoringMethod>,
 }
 
+/// A command sent to the runtime, not answered yet.
+struct SentCommand {
+    id: String,
+    command: &'static str,
+    response: oneshot::Receiver<ResponseFrame>,
+}
+
 struct Inner {
     session_id: String,
     model: String,
@@ -648,6 +681,13 @@ struct Inner {
     /// host_tool_call id → (step id, task)
     inflight: Mutex<HashMap<String, (String, AbortHandle)>>,
     calls_in_run: AtomicU32,
+    /// The model's finished turns in the active run.
+    turns_in_run: AtomicU32,
+    /// The turn a call was first refused in, past the budget.
+    refused_in_turn: Mutex<Option<u32>>,
+    /// The turn the model's tools were taken away in, so that it answers
+    /// ([`PastBudget::Withdraw`]). The next run gives them back.
+    withdrawn_in_turn: Mutex<Option<u32>>,
     /// Tools that succeeded in the active run: a claim that the user has
     /// none of some data stands only on one that reads it
     /// ([`flag_unverified_absence`]).
@@ -736,6 +776,12 @@ impl Inner {
     }
 
     async fn command(&self, frame: OutboundFrame) -> Result<ResponseFrame, HarnessError> {
+        let sent = self.start_command(frame)?;
+        self.command_response(sent).await
+    }
+
+    /// Send a command; [`Self::command_response`] waits for its answer.
+    fn start_command(&self, frame: OutboundFrame) -> Result<SentCommand, HarnessError> {
         let Some(id) = frame.command_id().map(str::to_string) else {
             self.send(frame)?;
             return Err(HarnessError::CommandFailed {
@@ -755,13 +801,26 @@ impl Inner {
             | OutboundFrame::HostToolResult { .. }
             | OutboundFrame::ExtensionUiResponse { .. } => "frame",
         };
-        let (tx, rx) = oneshot::channel();
+        let (tx, response) = oneshot::channel();
         lock(&self.pending).insert(id.clone(), tx);
         if let Err(e) = self.send(frame) {
             lock(&self.pending).remove(&id);
             return Err(e);
         }
-        let response = match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
+        Ok(SentCommand {
+            id,
+            command,
+            response,
+        })
+    }
+
+    async fn command_response(&self, sent: SentCommand) -> Result<ResponseFrame, HarnessError> {
+        let SentCommand {
+            id,
+            command,
+            response,
+        } = sent;
+        let response = match tokio::time::timeout(COMMAND_TIMEOUT, response).await {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => return Err(HarnessError::SessionClosed),
             Err(_) => {
@@ -800,6 +859,9 @@ impl Inner {
                         let _ = tx.send(response.clone());
                     }
                 }
+            }
+            InboundFrame::TurnEnd => {
+                self.turns_in_run.fetch_add(1, Ordering::SeqCst);
             }
             InboundFrame::Malformed { frame_type, error } => {
                 tracing::warn!(target: "shodh::harness", session = %self.session_id, frame_type, error, "unexpected omp frame shape; skipped");
@@ -1435,6 +1497,95 @@ impl Inner {
         });
     }
 
+    /// What a call past the budget leads to. All are refused, and the model told to
+    /// answer. A small model may go on calling tools all the same: the first refusal
+    /// also tells it so in the user's turn, and a call of a later turn, which has read
+    /// that, takes its tools away for this answer. An automation keeps to its estimate,
+    /// which a further request would pass.
+    fn past_budget(&self) -> PastBudget {
+        let turn = self.turns_in_run.load(Ordering::SeqCst);
+        let mut refused = lock(&self.refused_in_turn);
+        let first = refused.is_none();
+        let calls_on = turn > *refused.get_or_insert(turn);
+        drop(refused);
+        if !self.profile.small_context || self.profile.is_automation() {
+            return PastBudget::Refuse;
+        }
+        // A Code session has tools of the runtime's own, which stay.
+        if self.code.is_some() {
+            return if calls_on {
+                PastBudget::End
+            } else {
+                PastBudget::Refuse
+            };
+        }
+        if first {
+            return PastBudget::Ask;
+        }
+        if !calls_on {
+            return PastBudget::Refuse;
+        }
+        let mut withdrawn = lock(&self.withdrawn_in_turn);
+        match *withdrawn {
+            None => {
+                *withdrawn = Some(turn);
+                PastBudget::Withdraw
+            }
+            Some(at) if at == turn => PastBudget::Refuse,
+            Some(_) => PastBudget::End,
+        }
+    }
+
+    /// Tell the model of `run_id` to answer, in the user's turn, and wait until the
+    /// runtime has it: the model then reads it with the result that follows.
+    async fn ask_for_answer(&self, run_id: &str) {
+        let prompt_id = self.next_id("p");
+        let taken = {
+            let mut state = lock(&self.state);
+            if state.active_run_id() != Some(run_id) {
+                return;
+            }
+            // Sent under the state lock, so the run cannot finish in between.
+            let sent = self.start_command(OutboundFrame::Prompt {
+                id: prompt_id.clone(),
+                message: ANSWER_NOW.to_string(),
+                streaming_behavior: Some(StreamingBehavior::Steer),
+            });
+            if sent.is_ok() {
+                state.attach_prompt(&prompt_id);
+            }
+            sent
+        };
+        let taken = match taken {
+            Ok(sent) => self.command_response(sent).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = taken {
+            tracing::warn!(target: "shodh::harness", run_id = %run_id, error = %e, "the model could not be told to answer");
+        }
+    }
+
+    fn no_answer_reason(&self) -> String {
+        format!(
+            "No answer after {} steps. Try a narrower question or a larger model.",
+            self.profile.max_tool_calls
+        )
+    }
+
+    /// End an answer whose model still calls tools, with the reason.
+    fn end_past_budget(&self, run_id: &str) {
+        if !lock(&self.state).end_because(&self.no_answer_reason()) {
+            return;
+        }
+        tracing::warn!(target: "shodh::harness", run_id = %run_id, "the model kept calling tools past its budget; ending the answer");
+        let abort = OutboundFrame::Abort {
+            id: self.next_id("c"),
+        };
+        if self.send(abort).is_err() {
+            tracing::debug!(target: "shodh::harness", "omp writer closed before the answer was ended");
+        }
+    }
+
     fn dispatch_host_tool(self: &Arc<Self>, call: HostToolCallFrame) {
         let run_id = lock(&self.state).active_run_id().map(str::to_string);
         let Some(run_id) = run_id else {
@@ -1451,6 +1602,15 @@ impl Inner {
         } else {
             self.calls_in_run.fetch_add(1, Ordering::SeqCst) + 1
         };
+        let past_budget =
+            if call.tool_name != UPDATE_PLAN && call_index > self.profile.max_tool_calls {
+                self.past_budget()
+            } else {
+                PastBudget::Refuse
+            };
+        if past_budget == PastBudget::End {
+            self.end_past_budget(&run_id);
+        }
         // A Code session's commands are its own, not the registry's.
         if call.tool_name == RUN_COMMAND {
             if let Some(code) = &self.code {
@@ -1458,11 +1618,13 @@ impl Inner {
                 return;
             }
         }
+        let task_run_id = run_id.clone();
         let ctx = ToolContext::new(run_id, call.tool_call_id.clone(), self.events.clone())
             .with_host_call(call.id.clone(), self.outbound.clone())
             .with_run_passages(Arc::clone(&self.passages_in_run))
             .with_run_plan(Arc::clone(&self.plan_in_run))
             .with_scope(Arc::clone(&lock(&self.scope)))
+            .with_output_chars(self.profile.max_output_chars())
             .with_audit(self.audit.clone());
         let host_id = call.id.clone();
         let step_id = call.tool_call_id.clone();
@@ -1525,6 +1687,30 @@ impl Inner {
             if outcome.ok {
                 lock(&inner.tools_ok_in_run).insert(task_tool);
             }
+            let mut text_for_model = outcome.text_for_model;
+            if past_budget == PastBudget::Ask {
+                inner.ask_for_answer(&task_run_id).await;
+            }
+            if past_budget == PastBudget::Withdraw {
+                // Gone before the model reads this result: its next words are the answer.
+                let withdrawn = inner
+                    .command(OutboundFrame::SetHostTools {
+                        id: inner.next_id("c"),
+                        tools: Vec::new(),
+                    })
+                    .await;
+                match withdrawn {
+                    Ok(_) => {
+                        text_for_model = ANSWER_WITHOUT_TOOLS.to_string();
+                        lock(&inner.state).take_tools(&inner.no_answer_reason());
+                        inner.ask_for_answer(&task_run_id).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "shodh::harness", error = %e, "the tools could not be taken away");
+                        inner.end_past_budget(&task_run_id);
+                    }
+                }
+            }
             // Record the UI summary before omp can answer with tool_execution_end.
             lock(&inner.state).record_outcome(
                 &task_step_id,
@@ -1539,7 +1725,7 @@ impl Inner {
             if inner
                 .send(OutboundFrame::HostToolResult {
                     id: task_host_id,
-                    result: ToolResultPayload::text(outcome.text_for_model),
+                    result: ToolResultPayload::text(text_for_model),
                     is_error: !outcome.ok,
                 })
                 .is_err()
@@ -1923,6 +2109,8 @@ impl Inner {
             let started =
                 state.begin_run(&run_id, &self.session_id, &self.model, &prompt_id, now_ms());
             self.calls_in_run.store(0, Ordering::SeqCst);
+            self.turns_in_run.store(0, Ordering::SeqCst);
+            *lock(&self.refused_in_turn) = None;
             lock(&self.tools_ok_in_run).clear();
             self.passages_in_run.reset();
             self.passages_in_run
@@ -1932,6 +2120,9 @@ impl Inner {
             // away unasked; the session keeps that for its later runs.
             if scope.private_context || scope.own_words.is_none() {
                 self.passages_in_run.mark_private();
+            }
+            if scope.outside_context {
+                self.passages_in_run.mark_outside();
             }
             // Addresses the user wrote stay theirs for the rest of the session:
             // `fetch_url` opens them without asking.
@@ -1955,6 +2146,16 @@ impl Inner {
             };
             *lock(&self.scope) = Arc::new(scope);
             self.emit(started);
+        }
+        if lock(&self.withdrawn_in_turn).take().is_some() {
+            // The runtime applies it before the prompt that follows.
+            let tools = OutboundFrame::SetHostTools {
+                id: self.next_id("c"),
+                tools: self.registry.definitions(&self.profile),
+            };
+            if self.send(tools).is_err() {
+                tracing::debug!(target: "shodh::harness", "omp writer closed before its tools were given back");
+            }
         }
         tracing::info!(target: "shodh::audit", event = "question", session = %self.session_id, run_id = %run_id, profile = %self.profile.id, model = %self.model, chars = message.chars().count(), "agent prompt");
         if let Err(e) = self.send(OutboundFrame::Prompt {
@@ -2321,6 +2522,7 @@ impl Inner {
                 .with_run_passages(Arc::clone(&self.passages_in_run))
                 .with_run_plan(Arc::clone(&self.plan_in_run))
                 .with_scope(scope)
+                .with_output_chars(self.profile.max_output_chars())
                 .with_audit(self.audit.clone());
             let call = ToolCall {
                 tool: SEARCH_DOCUMENTS.to_string(),
@@ -2621,6 +2823,7 @@ impl OmpSession {
         let passages_in_run = Arc::new(RunPassages::new());
         if code.is_some() {
             passages_in_run.mark_private();
+            passages_in_run.mark_outside();
         }
         let inner = Arc::new(Inner {
             session_id: launch.session_id.clone(),
@@ -2648,6 +2851,9 @@ impl OmpSession {
             pending: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             calls_in_run: AtomicU32::new(0),
+            turns_in_run: AtomicU32::new(0),
+            refused_in_turn: Mutex::new(None),
+            withdrawn_in_turn: Mutex::new(None),
             tools_ok_in_run: Mutex::new(HashSet::new()),
             passages_in_run,
             plan_in_run: Arc::new(RunPlan::new()),
@@ -2970,6 +3176,7 @@ impl AgentHarness for OmpSession {
                 // and the app has not said it is the user's own words.
                 scope.question = None;
                 scope.own_words = None;
+                scope.desktop_control = false;
                 inner.start_run(message, None, scope)
             }
         }
@@ -3151,6 +3358,9 @@ mod tests {
             pending: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             calls_in_run: AtomicU32::new(0),
+            turns_in_run: AtomicU32::new(0),
+            refused_in_turn: Mutex::new(None),
+            withdrawn_in_turn: Mutex::new(None),
             tools_ok_in_run: Mutex::new(HashSet::new()),
             passages_in_run: Arc::new(RunPassages::new()),
             plan_in_run: Arc::new(RunPlan::new()),
@@ -6004,6 +6214,201 @@ mod tests {
             Answer::Deny,
         )
         .await;
+    }
+
+    /// The model is told to answer in the user's turn, and the refused call's result waits
+    /// until the runtime has that. Returns the prompt's id.
+    async fn told_to_answer(
+        inner: &Arc<Inner>,
+        out: &mut mpsc::UnboundedReceiver<OutboundFrame>,
+    ) -> String {
+        let OutboundFrame::Prompt {
+            id,
+            message,
+            streaming_behavior,
+        } = next_frame(out).await
+        else {
+            panic!("the model is not told to answer");
+        };
+        assert_eq!(message, ANSWER_NOW);
+        assert_eq!(streaming_behavior, Some(StreamingBehavior::Steer));
+        tokio::task::yield_now().await;
+        assert!(out.try_recv().is_err());
+        feed(
+            inner,
+            &format!(r#"{{"type":"response","id":"{id}","command":"prompt","success":true}}"#),
+        );
+        id
+    }
+
+    /// A small model that won't stop calling tools: the first refusal tells it to answer in
+    /// the user's turn too, a call of the next turn takes its tools away before it reads
+    /// on. Should it still call one, or write one, the run ends with the reason instead of
+    /// "Interrupted". The next question has the tools again.
+    #[tokio::test]
+    async fn a_small_model_that_keeps_calling_tools_answers_without_them() {
+        let call = |n: u32| {
+            format!(
+                r#"{{"type":"host_tool_call","id":"h{n}","toolCallId":"t{n}","toolName":"list_tasks","arguments":{{}}}}"#
+            )
+        };
+        #[derive(Clone, Copy, PartialEq)]
+        enum Then {
+            Answers,
+            CallsOn,
+            /// It has no tools, and writes a call as text.
+            WritesCall,
+            /// The runtime does not take the tools away.
+            Fails,
+        }
+        let small = || AgentProfile::assistant().for_small_context();
+        for (profile, withdraws, then) in [
+            (small(), true, Then::Answers),
+            (small(), true, Then::CallsOn),
+            (small(), true, Then::WritesCall),
+            (small(), true, Then::Fails),
+            (AgentProfile::assistant(), false, Then::Answers),
+            (AgentProfile::assistant(), false, Then::CallsOn),
+            (
+                AgentProfile::automation().for_small_context(),
+                false,
+                Then::Answers,
+            ),
+        ] {
+            let (mut inner, mut events, mut out) = offline_session(None, None);
+            Arc::get_mut(&mut inner).unwrap().profile = profile;
+            let max = inner.profile.max_tool_calls;
+            inner
+                .start_run("What is due?", Some("run-1".into()), RunScope::default())
+                .unwrap();
+            let (prompt_id, _) = sent_prompt(&mut out);
+            inner.calls_in_run.store(max, Ordering::SeqCst);
+
+            // Both of one turn: the model has not read the first refusal yet.
+            let mut prompts = vec![prompt_id];
+            for n in [1, 2] {
+                feed(&inner, &call(n));
+                if withdraws && n == 1 {
+                    prompts.push(told_to_answer(&inner, &mut out).await);
+                }
+                assert!(
+                    matches!(next_frame(&mut out).await, OutboundFrame::HostToolResult { id, is_error: true, .. } if id == format!("h{n}"))
+                );
+            }
+            feed(&inner, r#"{"type":"turn_end"}"#);
+
+            feed(&inner, &call(3));
+            let mut aborts = 0;
+            if withdraws {
+                let OutboundFrame::SetHostTools { id, tools } = next_frame(&mut out).await else {
+                    panic!("the tools stay");
+                };
+                assert!(tools.is_empty());
+                // The model reads nothing before they are gone.
+                tokio::task::yield_now().await;
+                assert!(out.try_recv().is_err());
+                let success = then != Then::Fails;
+                feed(
+                    &inner,
+                    &format!(
+                        r#"{{"type":"response","id":"{id}","command":"set_host_tools","success":{success}}}"#
+                    ),
+                );
+                if success {
+                    prompts.push(told_to_answer(&inner, &mut out).await);
+                }
+            }
+            // Ended at most once, however many calls come.
+            for n in [3, 4, 5] {
+                if n > 3 {
+                    if matches!(then, Then::Answers | Then::WritesCall) {
+                        break;
+                    }
+                    feed(&inner, r#"{"type":"turn_end"}"#);
+                    feed(&inner, &call(n));
+                }
+                loop {
+                    match next_frame(&mut out).await {
+                        OutboundFrame::Abort { .. } => aborts += 1,
+                        OutboundFrame::HostToolResult { id, result, .. } => {
+                            assert_eq!(id, format!("h{n}"));
+                            assert_eq!(
+                                result.joined_text() == ANSWER_WITHOUT_TOOLS,
+                                n == 3 && withdraws && then != Then::Fails
+                            );
+                            break;
+                        }
+                        other => panic!("unexpected {other:?}"),
+                    }
+                }
+            }
+            let ends = withdraws && then != Then::Answers;
+            assert_eq!(aborts, usize::from(ends && then != Then::WritesCall));
+            if then == Then::WritesCall {
+                feed(
+                    &inner,
+                    r#"{"type":"message_update","messageId":"m1","assistantMessageEvent":{"type":"text_delta","delta":"<tool_call>"}}"#,
+                );
+            }
+
+            let status = if matches!(then, Then::Answers | Then::WritesCall) {
+                "completed"
+            } else {
+                "aborted"
+            };
+            for prompt_id in prompts {
+                feed(
+                    &inner,
+                    &format!(
+                        r#"{{"type":"prompt_result","id":"{prompt_id}","agentInvoked":true,"status":"{status}","sessionSettled":true}}"#
+                    ),
+                );
+            }
+            let seen =
+                events_until(&mut events, |e| matches!(e, AgentEvent::RunFinished { .. })).await;
+            assert!(!seen
+                .iter()
+                .any(|e| matches!(e, AgentEvent::TextDelta { .. })));
+            let Some(AgentEvent::RunFinished {
+                status,
+                error,
+                provider_error,
+                ..
+            }) = seen.last()
+            else {
+                panic!("the run did not finish");
+            };
+            assert!(provider_error.is_none());
+            if ends {
+                assert_eq!(*status, RunStatus::Error);
+                assert!(error
+                    .as_deref()
+                    .unwrap()
+                    .contains("No answer after 8 steps"));
+            } else if then == Then::Answers {
+                assert_eq!((*status, error), (RunStatus::Completed, &None));
+            } else {
+                assert_eq!((*status, error), (RunStatus::Aborted, &None));
+            }
+
+            inner
+                .start_run("And now?", Some("run-2".into()), RunScope::default())
+                .unwrap();
+            let next = next_frame(&mut out).await;
+            if withdraws {
+                let OutboundFrame::SetHostTools { tools, .. } = next else {
+                    panic!("the tools are not back: {next:?}");
+                };
+                let own = inner.registry.definitions(&inner.profile);
+                assert_eq!(tools.len(), own.len());
+                assert!(matches!(
+                    next_frame(&mut out).await,
+                    OutboundFrame::Prompt { .. }
+                ));
+            } else {
+                assert!(matches!(next, OutboundFrame::Prompt { .. }), "{next:?}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -188,7 +188,7 @@ pub fn locate_shell() -> Result<PathBuf, String> {
 
 /// The current user's token information (`TOKEN_USER`), in a buffer aligned
 /// for it.
-fn current_user() -> Result<Vec<u64>, String> {
+pub(crate) fn current_user() -> Result<Vec<u64>, String> {
     let mut token = HANDLE::default();
     // SAFETY: the pseudo handle of this process needs no closing; the token
     // handle is owned below.

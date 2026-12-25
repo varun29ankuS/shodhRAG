@@ -25,13 +25,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-C target-feature=-crt-static"
-  # llama.cpp (llama-cpp-sys-2) builds its HTTP client with HTTPS when CMake
-  # finds OpenSSL. Shodh only loads local GGUF files and never uses llama.cpp's
-  # downloader, so it is built without it: the result no longer depends on
-  # which OpenSSL a runner has (OpenSSL 4 on macos-26 images from 20261012 does
-  # not compile with the vendored cpp-httplib). llama-cpp-sys-2 passes CMAKE_*
-  # variables to CMake, and llama.cpp's find_package(OpenSSL) is optional.
-  CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: "TRUE"
 
 # Every job has a timeout of about 1.5x its slowest successful run in the
 # last 60 runs (noted per job), so a hung step fails in minutes, not after
@@ -55,14 +48,15 @@ env:
 # restored by every job that builds the same thing with the same settings
 # (shared-key, the saving job's id, so its key is unchanged):
 #   macos           1.44 GB  saved by macos; restored by eval-retrieval-int8
-#                            and macos-app
+#                            macos-models and macos-app
 #   eval-retrieval  1.85 GB  saved by eval-retrieval; restored by eval-recall,
-#                            test and test-app
+#                            test, test-app and app-models
 #   release-x86_64-pc-windows-msvc  1.79 GB  footprint, release.yml (Windows)
 #   release-aarch64-apple-darwin    1.63 GB  release.yml (macOS)
 # With the two search-model entries (0.55 GB each), Gradle's two (0.41 GB
 # for the debug build, about as much for release.yml's release build) and
-# the small npm and ONNX Runtime ones, about 9 GB. Check, upgrade and the
+# the small npm and ONNX Runtime ones, about 9 GB. Check, upgrade, the
+# Linux jobs (here and in release.yml) and the
 # phone app's builds (Android and iOS) keep no Rust entry: their cold builds fit their limits
 # (noted per job) and their entries would push the total over 10 GB again.
 # After a Cargo.lock change the old entries stay until evicted, as the least
@@ -72,8 +66,8 @@ env:
 # Heavy jobs run on a pull request only when it changes a file they read:
 # Library store (0.0.10 upgrade, ANN recall), Retrieval eval, Retrieval eval
 # (int8, Apple silicon), Footprint budget, the release builds (release.yml:
-# the Windows and macOS installers, built and verified as a release would
-# be, without publishing), the Android phone
+# the Windows, macOS and Linux installers, built and verified as a
+# release would be, without publishing), the Android phone
 # app (its debug APK, launched on an emulator) and the iPhone app (its debug
 # build, launched on a simulator) are skipped when every
 # changed file is in their known-irrelevant set (the Changes job; an unknown
@@ -439,6 +433,18 @@ jobs:
       - name: OpenAI-compatible endpoint against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
 
+      # Against the real agent runtime in a new folder: it looks a session's model up
+      # before it asks LM Studio or Ollama for theirs, and refused to start.
+      - name: Local servers' models against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_local_servers_model_answers_on_a_fresh_install
+
+      # Built-in models, the whole path: the pinned llama.cpp server and a small
+      # real model are downloaded as the app downloads them, and the model calls a
+      # tool through the agent runtime. Also: the server's key, its unloading, the
+      # processor when the graphics card fails, and its end when Shodh is killed.
+      - name: Built-in models against the real server and the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
+
       # Against the real agent runtime: a Code session's host tool that is
       # discoverable on its own (the code map's, the Artifacts tab's) is offered
       # to the model as a tool and called by name. omp mounts a deferred tool
@@ -446,6 +452,15 @@ jobs:
       # tool could never be called there.
       - name: Code session host tools against the agent runtime
         run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
+
+      # A built-in model leaves an optional argument out as null; the agent runtime
+      # checks the call against the short schema before Shodh sees it.
+      - name: Null arguments against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_null_argument_reaches_the_tool_of_a_small_context
+
+      # A built-in model that never stops calling tools loses them for that answer.
+      - name: Answering without tools against the agent runtime
+        run: cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact harness::omp_live_tests::a_small_context_past_its_budget_answers_without_tools
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
@@ -484,6 +499,11 @@ jobs:
 
       - uses: ./.github/actions/onnxruntime
 
+      # Desktop control's tests work in this window, a program of its own;
+      # `--all-targets` builds an example only as a test.
+      - name: Build the desktop control test window
+        run: cargo build --package shodh-rag-app --example desktop_test_window
+
       - name: App tests (all targets)
         run: cargo test --package shodh-rag-app --all-targets
 
@@ -491,6 +511,48 @@ jobs:
       # Tests: the workspace's doc tests here built everything again).
       - name: Doc tests (the app)
         run: cargo test --package shodh-rag-app --doc
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # The smallest offered model with the assistant's own prompt and the app's
+  # tools, on this runner's processor: it searches when asked about a document,
+  # and reads the prompt's fixed part once. Prints the prompt's tokens and the
+  # time to the first word (the lines that start with MEASURED). A job of its
+  # own: App tests without a cache entry takes up to 51 of its 60 minutes.
+  app-models:
+    name: Built-in model with the app's tools
+    runs-on: windows-latest
+    # A new job, not yet measured: most of App tests' build, a download of
+    # 1.3 GB and three answers.
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      # Restores the Retrieval eval's entry and saves none, as in Tests.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: eval-retrieval
+          save-if: false
+
+      - name: Install Protobuf compiler
+        shell: pwsh
+        run: ./scripts/ci/install-protoc.ps1
+
+      - uses: ./.github/actions/onnxruntime
+
+      - name: A built-in model with the assistant's prompt and tools
+        run: cargo test --package shodh-rag-app --lib -- --ignored --nocapture --test-threads=1 builtin_model_live_tests
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
@@ -555,6 +617,58 @@ jobs:
       - name: Command runner tests (shodh-rag)
         run: cargo test --package shodh-rag --lib run_command
 
+      # The library shared with other AI apps: a real MCP client, a real bridge
+      # process and the Unix domain socket (its folder, mode and peer check);
+      # Tests runs the same on Windows' named pipe. The same test binary.
+      - name: Library sharing tests (shodh-rag)
+        run: cargo test --package shodh-rag --lib library_mcp
+
+      # Built-in models on a Mac: the tar archive and the guard process, in the same
+      # test binary as the OCR tests (the real server: macos-models).
+      - name: Built-in model tests (shodh-rag)
+        run: cargo test --package shodh-rag --lib local_models
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # Built-in models on a Mac against the real llama.cpp server (Metal) and the
+  # agent runtime. A job of its own: the macos job's cold build alone takes 29
+  # to 34 of its 35 minutes. It restores that job's entry and saves none.
+  macos-models:
+    name: "macOS: built-in models"
+    runs-on: macos-latest
+    # A new job, not yet measured: that same cold build, two downloads of half
+    # a gigabyte and eight tests that each start a model.
+    timeout-minutes: 60
+    env:
+      # The workflow's -crt-static is for the Windows MSVC builds.
+      RUSTFLAGS: ""
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: macos
+          save-if: false
+
+      # LanceDB's protobuf definitions are compiled at build time.
+      - name: Install Protobuf compiler
+        run: brew install protobuf
+
+      - uses: ./.github/actions/onnxruntime
+
+      - name: Built-in models against the real server and the agent runtime
+        run: cargo test --package shodh-rag --lib -- --ignored --nocapture --test-threads=1 local_models::live_tests
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 
@@ -599,6 +713,90 @@ jobs:
 
       - name: Screen context tests (the app)
         run: cargo test --package shodh-rag-app --lib screen_context
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # The same tests on Linux, in parallel with the Windows ones: what the .deb
+  # and the AppImage run on (built and launched by release.yml). Code mode's
+  # commands run in a sandbox of the kernel's there (Landlock and seccomp,
+  # crates/shodh-rag/src/harness/run_command/linux.rs), which only these jobs
+  # test. Ubuntu 24.04, the runner the packages are built on. No Rust cache
+  # (see the budget above): cold builds, so the limits are a cold run's.
+  linux:
+    name: Linux tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # The workflow's -crt-static is for the Windows MSVC builds.
+      RUSTFLAGS: ""
+      # What rust-cache sets for the jobs that use it.
+      CARGO_INCREMENTAL: 0
+      # Line tables only: smaller debug builds, as in Tests.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/linux-deps
+
+      - uses: ./.github/actions/onnxruntime
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Build the sandbox probe
+        run: cargo build --package sandbox-probe
+
+      # As in Tests; every failure is listed, not only the first crate's.
+      - name: Tests (workspace but the app, all targets)
+        run: cargo test --workspace --exclude shodh-rag-app --all-targets --no-fail-fast
+
+      # The pinned Linux agent runtime downloads, starts and answers (Tests
+      # says what each of these checks).
+      - name: The agent runtime
+        run: >
+          cargo test --workspace --exclude shodh-rag-app --lib -- --ignored --exact
+          harness::omp_live_tests::a_system_prompt_longer_than_a_command_line_reaches_omp_whole
+          harness::omp_live_tests::an_openai_compatible_endpoint_answers_through_chat_completions
+          harness::omp_live_tests::a_local_servers_model_answers_on_a_fresh_install
+          harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
+
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  linux-app:
+    name: Linux app tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      RUSTFLAGS: ""
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+          components: clippy
+
+      - uses: ./.github/actions/linux-deps
+
+      - uses: ./.github/actions/onnxruntime
+
+      # The same level as Check + Clippy, on the code only a Linux build has.
+      - name: Clippy
+        run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+
+      - name: App tests (all targets)
+        run: cargo test --package shodh-rag-app --all-targets --no-fail-fast
 
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
@@ -1110,7 +1308,7 @@ jobs:
   frontend:
     name: Frontend Typecheck + Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15  # under 1 minute
+    timeout-minutes: 15  # about 3 minutes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -1154,6 +1352,12 @@ jobs:
       - name: Unit tests
         working-directory: app
         run: npm test
+
+      # The app in the runner's own Chrome, with a stand-in for its backend: a click
+      # or a key answers one approval, never the next one.
+      - name: Approvals in a browser
+        working-directory: app
+        run: npm run test:browser
 
   # Memory and startup budget of the release build, on a fresh profile with
   # the search models installed (they load only when used).
@@ -2939,8 +3143,8 @@ jobs:
 
   # The installers (release.yml, build-only: no tag, so nothing is published
   # and the update bundles are signed with a throwaway key): the Windows NSIS
-  # installer and the Apple Silicon dmg are built and checked as a release
-  # checks them, and the latest published release is verified read-only.
+  # installer, the Apple Silicon dmg and the Linux .deb and AppImage are
+  # built and checked as a release checks them, and the latest published release is verified read-only.
   # release.yml declares the permissions its publishing jobs need (contents:
   # write, checks: read) and a caller must grant at least those for the call
   # to load; in this build-only call those jobs are skipped and the jobs that
@@ -2973,7 +3177,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, lint, scripts, fmt, check, test, test-app, macos, macos-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
+    needs: [changes, lint, scripts, fmt, check, test, test-app, app-models, macos, macos-models, macos-app, linux, linux-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

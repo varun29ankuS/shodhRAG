@@ -8,10 +8,12 @@
 //              with.
 //              The Android app (Shodh_<version>_android.apk, checked by
 //              android.mjs when it was signed) and its .sig likewise.
-//   stage      artifacts, then the release's eight files in one folder under
+//              The Linux packages (.deb and AppImage, each its own update
+//              bundle) and their .sig files likewise.
+//   stage      artifacts, then the release's files in one folder under
 //              their release names, with the latest.json installed apps read
 //              (the same shape tauri-action writes), plus, from ALIASES_SINCE
-//              on, versionless copies of the three installers (ALIAS_ROLES),
+//              on, versionless copies of the installers (ALIAS_ROLES),
 //              and a local record of them in the form of GitHub's release API
 //              (release.json).
 //   release    A release's assets (downloaded to --dir) against its API record:
@@ -24,7 +26,8 @@
 //              app's included (the phone's one-tap update checks it with that
 //              key: crates/shodh-link/src/update.rs). --no-android: a release
 //              published before Shodh shipped its Android app, which must not
-//              have one. Writes the SHA-256 table for the release notes.
+//              have one. --no-linux: likewise for the Linux packages. Writes
+//              the SHA-256 table for the release notes.
 //   is-newer   Prints true when --tag is newer than --than (or --than is
 //              empty): only then may a release be marked the latest.
 //   smoke      After publishing: the latest.json installed apps poll serves
@@ -36,13 +39,13 @@
 //              For the latest release from ALIASES_SINCE on, each
 //              releases/latest/download/<versionless name> link (README.md,
 //              site/) answers 200 with its installer's size, fetched the same
-//              way.
+//              way. --no-linux as for release.
 //
 //   node scripts/release/verify.mjs artifacts --dir D --version X.Y.Z [--pubkey-file F]
 //   node scripts/release/verify.mjs stage --dir D --out O --tag vX.Y.Z --repo O/R [--pubkey-file F]
-//   node scripts/release/verify.mjs release --release-json F --dir D --tag vX.Y.Z --repo O/R [--pubkey-file F] [--checksums-out F] [--no-android]
+//   node scripts/release/verify.mjs release --release-json F --dir D --tag vX.Y.Z --repo O/R [--pubkey-file F] [--checksums-out F] [--no-android] [--no-linux]
 //   node scripts/release/verify.mjs is-newer --tag vX.Y.Z --than vA.B.C
-//   node scripts/release/verify.mjs smoke --tag vX.Y.Z --repo O/R [--not-latest]
+//   node scripts/release/verify.mjs smoke --tag vX.Y.Z --repo O/R [--not-latest] [--no-linux]
 // Common: --config app/src-tauri/tauri.conf.json (product name, updater key);
 // --pubkey-file replaces the key with one in Tauri's base64 form (pull
 // requests sign with a throwaway key, never the release key).
@@ -59,15 +62,23 @@ import { compareVersions } from './versions.mjs';
 
 export class ReleaseError extends Error {}
 
-// Updater platforms tauri-action writes for the two builds, and the asset
-// each must point at.
+// Updater platforms tauri-action writes for the builds, and the asset each
+// must point at. The updater looks for its own package's entry first
+// (linux-x86_64-deb, linux-x86_64-appimage), then for linux-x86_64, which is
+// the AppImage, the one Linux package that updates itself: a copy installed
+// from the .deb learns of the version and never installs it
+// (app/src-tauri/src/updater.rs InstallKind).
 export const PLATFORMS = {
   'windows-x86_64': 'windows-updater',
   'windows-x86_64-nsis': 'windows-updater',
   'darwin-aarch64': 'macos-updater',
   'darwin-aarch64-app': 'macos-updater',
+  'linux-x86_64': 'linux-appimage',
+  'linux-x86_64-appimage': 'linux-appimage',
+  'linux-x86_64-deb': 'linux-deb',
 };
 export const REQUIRED_PLATFORMS = ['windows-x86_64', 'darwin-aarch64'];
+export const LINUX_PLATFORMS = Object.keys(PLATFORMS).filter((p) => p.startsWith('linux-'));
 
 /** The release assets for a version, by role. */
 export function releaseAssetNames(product, version) {
@@ -76,6 +87,8 @@ export function releaseAssetNames(product, version) {
   // The phone's one-tap update downloads exactly this name and its .sig
   // (crates/shodh-link/src/update.rs apk_name; a test keeps them equal).
   const android = `${product}_${version}_android.apk`;
+  const deb = `${product}_${version}_amd64.deb`;
+  const appimage = `${product}_${version}_amd64.AppImage`;
   return {
     'windows-installer': windows,
     'windows-updater': windows,
@@ -83,16 +96,22 @@ export function releaseAssetNames(product, version) {
     'macos-dmg': `${product}_${version}_aarch64.dmg`,
     'macos-updater': macos,
     'macos-signature': `${macos}.sig`,
+    'linux-deb': deb,
+    'linux-deb-signature': `${deb}.sig`,
+    'linux-appimage': appimage,
+    'linux-appimage-signature': `${appimage}.sig`,
     'android-apk': android,
     'android-signature': `${android}.sig`,
     'latest-json': 'latest.json',
     'windows-installer-latest': `${product}_x64-setup.exe`,
     'macos-dmg-latest': `${product}_aarch64.dmg`,
+    'linux-deb-latest': `${product}_amd64.deb`,
+    'linux-appimage-latest': `${product}_amd64.AppImage`,
     'android-apk-latest': `${product}_android.apk`,
   };
 }
 
-// Versionless copies of the three installers, byte for byte the same files
+// Versionless copies of the installers, byte for byte the same files
 // as the versioned ones (each alias role maps to the role it copies), so that
 // https://github.com/<repo>/releases/latest/download/<name> always downloads
 // the latest installer: README.md and site/ link to them. They are extra
@@ -104,6 +123,8 @@ export const ALIASES_SINCE = '0.0.12';
 export const ALIAS_ROLES = {
   'windows-installer-latest': 'windows-installer',
   'macos-dmg-latest': 'macos-dmg',
+  'linux-deb-latest': 'linux-deb',
+  'linux-appimage-latest': 'linux-appimage',
   'android-apk-latest': 'android-apk',
 };
 
@@ -115,16 +136,28 @@ export function hasAliases(version) {
 // The Android app's roles: not in releases published before it shipped.
 export const ANDROID_ROLES = ['android-apk', 'android-signature', 'android-apk-latest'];
 
+// The Linux packages' roles: not in releases published before they shipped.
+export const LINUX_ROLES = [
+  'linux-deb',
+  'linux-deb-signature',
+  'linux-appimage',
+  'linux-appimage-signature',
+  'linux-deb-latest',
+  'linux-appimage-latest',
+];
+
 /**
  * The names a release must have, exactly; without the Android app for
- * `android: false`, and without the versionless copies before ALIASES_SINCE.
+ * `android: false`, without the Linux packages for `linux: false`, and
+ * without the versionless copies before ALIASES_SINCE.
  */
-export function expectedAssetNames(product, version, { android = true } = {}) {
+export function expectedAssetNames(product, version, { android = true, linux = true } = {}) {
   const names = releaseAssetNames(product, version);
   const aliases = hasAliases(version);
   return new Set(
     Object.entries(names)
       .filter(([role]) => android || !ANDROID_ROLES.includes(role))
+      .filter(([role]) => linux || !LINUX_ROLES.includes(role))
       .filter(([role]) => aliases || !(role in ALIAS_ROLES))
       .map(([, name]) => name),
   );
@@ -203,7 +236,9 @@ export async function verifyArtifacts({ dir, version, product, pubkey, maxApkByt
   const macos = one(`${product}.app.tar.gz`, (f) => f.endsWith(`/${product}.app.tar.gz`));
   // The Android job uploads it under its release name.
   const android = one(names['android-apk'], (f) => f.endsWith(`/${names['android-apk']}`));
-  for (const file of [windows, dmg, macos, android].filter(Boolean)) {
+  const deb = one(names['linux-deb'], (f) => f.endsWith(`/${names['linux-deb']}`));
+  const appimage = one(names['linux-appimage'], (f) => f.endsWith(`/${names['linux-appimage']}`));
+  for (const file of [windows, dmg, macos, deb, appimage, android].filter(Boolean)) {
     const size = statSync(file).size;
     if (size === 0) errors.push(`${relative(dir, file)} is empty`);
     else console.log(`  ${String(size).padStart(12)}  ${relative(dir, file)}`);
@@ -214,7 +249,7 @@ export async function verifyArtifacts({ dir, version, product, pubkey, maxApkByt
   if (errors.length) throw new ReleaseError(`The build artifacts are incomplete:\n  ${errors.join('\n  ')}`);
 
   if (!pubkey) throw new ReleaseError('No updater public key, so the update bundles cannot be checked');
-  for (const file of [windows, macos, android]) {
+  for (const file of [windows, macos, deb, appimage, android]) {
     let signature;
     try {
       signature = readFileSync(`${file}.sig`, 'utf8');
@@ -223,16 +258,18 @@ export async function verifyArtifacts({ dir, version, product, pubkey, maxApkByt
     }
     await checkSignature(file, signature, pubkey, relative(dir, file));
   }
-  return { windows, dmg, macos, android };
+  return { windows, dmg, macos, deb, appimage, android };
 }
 
 /** latest.json as tauri-action writes it, with download URLs of this release. */
-export function latestJson({ repo, tag, product, windowsSignature, macosSignature, pubDate }) {
+export function latestJson({ repo, tag, product, windowsSignature, macosSignature, debSignature, appimageSignature, pubDate }) {
   const version = tagVersion(tag);
   const names = releaseAssetNames(product, version);
   const url = (name) => `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(name)}`;
   const windows = { signature: windowsSignature.trim(), url: url(names['windows-updater']) };
   const macos = { signature: macosSignature.trim(), url: url(names['macos-updater']) };
+  const deb = { signature: debSignature.trim(), url: url(names['linux-deb']) };
+  const appimage = { signature: appimageSignature.trim(), url: url(names['linux-appimage']) };
   return {
     version,
     notes: '',
@@ -240,6 +277,9 @@ export function latestJson({ repo, tag, product, windowsSignature, macosSignatur
     platforms: {
       'darwin-aarch64': macos,
       'darwin-aarch64-app': { ...macos },
+      'linux-x86_64': appimage,
+      'linux-x86_64-appimage': { ...appimage },
+      'linux-x86_64-deb': deb,
       'windows-x86_64': windows,
       'windows-x86_64-nsis': { ...windows },
     },
@@ -247,8 +287,8 @@ export function latestJson({ repo, tag, product, windowsSignature, macosSignatur
 }
 
 /**
- * Writes the release files to `out` under their release names (eight, and
- * the three versionless copies from ALIASES_SINCE on), plus release.json (a
+ * Writes the release files to `out` under their release names, with
+ * the versionless copies from ALIASES_SINCE on), plus release.json (a
  * local record of them shaped like GitHub's release API).
  */
 export async function stageRelease({ dir, out, tag, repo, product, pubkey, pubDate = new Date().toISOString() }) {
@@ -262,6 +302,10 @@ export async function stageRelease({ dir, out, tag, repo, product, pubkey, pubDa
     [found.dmg, names['macos-dmg']],
     [found.macos, names['macos-updater']],
     [`${found.macos}.sig`, names['macos-signature']],
+    [found.deb, names['linux-deb']],
+    [`${found.deb}.sig`, names['linux-deb-signature']],
+    [found.appimage, names['linux-appimage']],
+    [`${found.appimage}.sig`, names['linux-appimage-signature']],
     [found.android, names['android-apk']],
     [`${found.android}.sig`, names['android-signature']],
   ];
@@ -269,6 +313,8 @@ export async function stageRelease({ dir, out, tag, repo, product, pubkey, pubDa
     copies.push(
       [found.windows, names['windows-installer-latest']],
       [found.dmg, names['macos-dmg-latest']],
+      [found.deb, names['linux-deb-latest']],
+      [found.appimage, names['linux-appimage-latest']],
       [found.android, names['android-apk-latest']],
     );
   }
@@ -279,6 +325,8 @@ export async function stageRelease({ dir, out, tag, repo, product, pubkey, pubDa
     product,
     windowsSignature: readFileSync(`${found.windows}.sig`, 'utf8'),
     macosSignature: readFileSync(`${found.macos}.sig`, 'utf8'),
+    debSignature: readFileSync(`${found.deb}.sig`, 'utf8'),
+    appimageSignature: readFileSync(`${found.appimage}.sig`, 'utf8'),
     pubDate,
   });
   writeFileSync(join(out, 'latest.json'), `${JSON.stringify(latest, null, 2)}\n`);
@@ -319,12 +367,12 @@ function assetForUrl(url, release, repo, tag) {
  * Verifies a release (its API JSON and its assets downloaded into dir, under
  * their asset names). Returns [{ name, size, sha256 }] for the release notes.
  */
-export async function verifyRelease({ release, dir, tag, repo, product, pubkey, android = true, maxApkBytes = MAX_APK_BYTES }) {
+export async function verifyRelease({ release, dir, tag, repo, product, pubkey, android = true, linux = true, maxApkBytes = MAX_APK_BYTES }) {
   const version = tagVersion(tag);
   if (release.tag_name !== tag) throw new ReleaseError(`The release is for ${release.tag_name}, not ${tag}`);
   if (!pubkey) throw new ReleaseError('No updater public key: installed apps could not verify this release');
   const names = releaseAssetNames(product, version);
-  const expected = expectedAssetNames(product, version, { android });
+  const expected = expectedAssetNames(product, version, { android, linux });
   const present = new Map(release.assets.map((a) => [a.name, a]));
   const errors = [];
   if (present.size !== release.assets.length) errors.push('two assets have the same name');
@@ -354,6 +402,7 @@ export async function verifyRelease({ release, dir, tag, repo, product, pubkey, 
   }
 
   const signed = [names['windows-updater'], names['macos-updater']];
+  if (linux) signed.push(names['linux-deb'], names['linux-appimage']);
   if (android) signed.push(names['android-apk']);
   for (const file of signed) {
     await checkSignature(join(dir, file), readFileSync(join(dir, `${file}.sig`), 'utf8'), pubkey, file);
@@ -375,7 +424,7 @@ export async function verifyRelease({ release, dir, tag, repo, product, pubkey, 
   } catch (e) {
     throw new ReleaseError(`latest.json does not parse: ${e.message}`);
   }
-  verifyLatestJsonShape(latest, version);
+  verifyLatestJsonShape(latest, version, { linux });
   for (const [platform, entry] of Object.entries(latest.platforms)) {
     const asset = assetForUrl(entry.url, release, repo, tag);
     const wanted = names[PLATFORMS[platform]];
@@ -389,7 +438,7 @@ export async function verifyRelease({ release, dir, tag, repo, product, pubkey, 
   return rows;
 }
 
-export function verifyLatestJsonShape(latest, version) {
+export function verifyLatestJsonShape(latest, version, { linux = true } = {}) {
   if (typeof latest !== 'object' || latest === null) throw new ReleaseError('latest.json is not an object');
   if (latest.version !== version) throw new ReleaseError(`latest.json is for version ${JSON.stringify(latest.version)}, not ${version}`);
   if (latest.pub_date !== undefined && Number.isNaN(Date.parse(latest.pub_date))) {
@@ -397,9 +446,9 @@ export function verifyLatestJsonShape(latest, version) {
   }
   const platforms = latest.platforms;
   if (typeof platforms !== 'object' || platforms === null) throw new ReleaseError('latest.json has no platforms');
-  for (const p of REQUIRED_PLATFORMS) if (!(p in platforms)) throw new ReleaseError(`latest.json has no ${p} entry`);
+  for (const p of linux ? [...REQUIRED_PLATFORMS, ...LINUX_PLATFORMS] : REQUIRED_PLATFORMS) if (!(p in platforms)) throw new ReleaseError(`latest.json has no ${p} entry`);
   for (const [platform, entry] of Object.entries(platforms)) {
-    if (!(platform in PLATFORMS)) throw new ReleaseError(`latest.json has an unexpected platform ${platform}`);
+    if (!(platform in PLATFORMS) || (!linux && LINUX_PLATFORMS.includes(platform))) throw new ReleaseError(`latest.json has an unexpected platform ${platform}`);
     if (typeof entry?.url !== 'string' || typeof entry?.signature !== 'string' || !entry.signature.trim()) {
       throw new ReleaseError(`latest.json ${platform} needs a url and a signature`);
     }
@@ -452,6 +501,7 @@ export async function smoke({
   tag,
   product,
   expectLatest = true,
+  linux = true,
   fetchImpl = fetch,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   attempts = 12,
@@ -500,7 +550,7 @@ export async function smoke({
     console.log(`  not yet (${problems.join('; ')}); reading again in ${delayMs / 1000} s`);
     await sleep(delayMs);
   }
-  verifyLatestJsonShape(latest, version);
+  verifyLatestJsonShape(latest, version, { linux });
   // As tauri-plugin-updater downloads it: no credentials, octet-stream.
   const download = async (label, url, asset) => {
     const head = (credentials = {}) =>
@@ -528,6 +578,7 @@ export async function smoke({
   if (expectLatest && hasAliases(version)) {
     const names = releaseAssetNames(product, version);
     for (const alias of Object.keys(ALIAS_ROLES)) {
+      if (!linux && LINUX_ROLES.includes(alias)) continue;
       const asset = release.assets.find((a) => a.name === names[alias]);
       if (!asset) throw new ReleaseError(`${tag} has no ${names[alias]}`);
       await download(alias, `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(names[alias])}`, asset);
@@ -555,6 +606,7 @@ async function main(argv) {
       'checksums-out': { type: 'string' },
       'not-latest': { type: 'boolean', default: false },
       'no-android': { type: 'boolean', default: false },
+      'no-linux': { type: 'boolean', default: false },
     },
   });
   const need = (name) => {
@@ -572,6 +624,7 @@ async function main(argv) {
       tag: need('tag'),
       product: readConfig(values.config).product,
       expectLatest: !values['not-latest'],
+      linux: !values['no-linux'],
       token: process.env.GH_TOKEN || process.env.GITHUB_TOKEN,
     });
     return;
@@ -597,6 +650,7 @@ async function main(argv) {
       product,
       pubkey,
       android: !values['no-android'],
+      linux: !values['no-linux'],
     });
     const markdown = checksumsMarkdown(rows);
     console.log(markdown);

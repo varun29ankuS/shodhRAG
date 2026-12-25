@@ -68,7 +68,7 @@ pub struct NativeWindow {
 }
 
 impl NativeWindow {
-    fn hwnd(&self) -> HWND {
+    pub(crate) fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut c_void)
     }
 }
@@ -86,7 +86,7 @@ const CONNECTION_TIMEOUT_MS: u32 = 2_000;
 const TRANSACTION_TIMEOUT_MS: u32 = 2_000;
 /// How long a caller waits for the UI Automation thread beyond the walk's own
 /// budget (one call into a hung app can take both timeouts above).
-const UIA_WAIT_MARGIN: Duration = Duration::from_secs(10);
+pub(crate) const UIA_WAIT_MARGIN: Duration = Duration::from_secs(10);
 /// How long a capture may take (a window that stops answering mid-capture).
 const CAPTURE_WAIT: Duration = Duration::from_secs(5);
 
@@ -105,10 +105,10 @@ const CACHED: [UIA_PROPERTY_ID; 7] = [
 
 /// Per-monitor DPI awareness for this thread until dropped, so rectangles
 /// are in physical pixels whatever the process's own awareness.
-struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+pub(crate) struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
 
 impl PhysicalPixels {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: changes only this thread's awareness; restored on drop.
         Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
     }
@@ -123,7 +123,7 @@ impl Drop for PhysicalPixels {
     }
 }
 
-fn rect(r: RECT) -> ScreenRect {
+pub(crate) fn rect(r: RECT) -> ScreenRect {
     ScreenRect::new(
         f64::from(r.left),
         f64::from(r.top),
@@ -164,7 +164,7 @@ pub fn describe(native: &NativeWindow) -> Result<FrontWindow, PlatformError> {
 }
 
 /// The process that owns `hwnd` (0: none).
-fn window_pid(hwnd: HWND) -> u32 {
+pub(crate) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid out pointer.
     unsafe { GetWindowThreadProcessId(hwnd, Some(std::ptr::addr_of_mut!(pid))) };
@@ -250,7 +250,7 @@ pub fn window_title(w: &FrontWindow) -> Result<String, PlatformError> {
     Ok(caption(w.native.hwnd()))
 }
 
-fn caption(hwnd: HWND) -> String {
+pub(crate) fn caption(hwnd: HWND) -> String {
     // SAFETY: plain query; the buffer below is sized from it.
     let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
     let mut buf = vec![0u16; len + 1];
@@ -272,16 +272,41 @@ impl Drop for Owned {
 /// The app's name and its executable's file name. A process Shodh may not
 /// even query (protected, or above Shodh's rights) is not read at all.
 fn app_name(pid: u32) -> Result<(String, String), PlatformError> {
-    // SAFETY: plain call; the handle is owned below.
-    let process = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
-        Ok(handle) => Owned(handle),
-        Err(e) if e.code() == E_ACCESSDENIED => return Err(PlatformError::Elevated),
-        Err(e) => {
-            return Err(PlatformError::Failed(format!(
-                "the window's process could not be opened: {e}"
-            )))
-        }
-    };
+    let mut wide = process_path(&open_process(pid)?)?;
+    let path = String::from_utf16_lossy(&wide);
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+    let stem = file
+        .rsplit_once('.')
+        .map_or(file.as_str(), |(stem, _)| stem)
+        .to_string();
+    wide.push(0);
+    let app = file_description(&wide)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(stem);
+    Ok((app, file))
+}
+
+fn open_process(pid: u32) -> Result<Owned, PlatformError> {
+    // SAFETY: plain call; the handle is owned by the caller.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => Ok(Owned(handle)),
+        Err(e) if e.code() == E_ACCESSDENIED => Err(PlatformError::Elevated),
+        Err(e) => Err(PlatformError::Failed(format!(
+            "the window's process could not be opened: {e}"
+        ))),
+    }
+}
+
+/// Process `pid`'s executable (its full path) and whether it runs elevated
+/// (`None`: its rights cannot be read).
+pub(crate) fn process_facts(pid: u32) -> Result<(String, Option<bool>), PlatformError> {
+    let process = open_process(pid)?;
+    let path = String::from_utf16_lossy(&process_path(&process)?);
+    Ok((path, token_elevated(process.0)))
+}
+
+/// The full path of `process`'s executable.
+fn process_path(process: &Owned) -> Result<Vec<u16>, PlatformError> {
     let mut buf = vec![0u16; 32_768];
     let mut len = buf.len() as u32;
     // SAFETY: the buffer and its length in characters go together.
@@ -294,18 +319,8 @@ fn app_name(pid: u32) -> Result<(String, String), PlatformError> {
         )
     }
     .map_err(|e| PlatformError::Failed(format!("the window's app is unknown: {e}")))?;
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
-    let stem = file
-        .rsplit_once('.')
-        .map_or(file.as_str(), |(stem, _)| stem)
-        .to_string();
-    let mut wide: Vec<u16> = buf[..len as usize].to_vec();
-    wide.push(0);
-    let app = file_description(&wide)
-        .filter(|d| !d.is_empty())
-        .unwrap_or(stem);
-    Ok((app, file))
+    buf.truncate(len as usize);
+    Ok(buf)
 }
 
 /// The `FileDescription` of the executable at `path` (nul-terminated): the
@@ -469,7 +484,7 @@ fn create_automation() -> Result<IUIAutomation, String> {
 }
 
 /// Runs `f` on the UI Automation thread and waits up to `wait` for it.
-fn on_uia_thread<T: Send + 'static>(
+pub(crate) fn on_uia_thread<T: Send + 'static>(
     wait: Duration,
     f: impl FnOnce(&IUIAutomation) -> Result<T, PlatformError> + Send + 'static,
 ) -> Result<T, PlatformError> {
@@ -625,7 +640,7 @@ unsafe fn walk(
     Ok((selection, elements))
 }
 
-fn bool_of(value: ::windows::core::Result<::windows::Win32::Foundation::BOOL>) -> bool {
+pub(crate) fn bool_of(value: ::windows::core::Result<::windows::Win32::Foundation::BOOL>) -> bool {
     value.map(|b| b.as_bool()).unwrap_or(false)
 }
 
@@ -955,7 +970,7 @@ pub fn capture_region(rect: ScreenRect) -> Result<image::RgbaImage, PlatformErro
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ::windows::core::w;
     use ::windows::Win32::Foundation::HINSTANCE;
@@ -968,7 +983,7 @@ mod tests {
     };
 
     /// Window tests take the foreground and the screen: one at a time.
-    static ONE_WINDOW: Mutex<()> = Mutex::new(());
+    pub(crate) static ONE_WINDOW: Mutex<()> = Mutex::new(());
 
     /// A top-level window on a thread of its own that pumps its messages (UI
     /// Automation asks the window's thread), closed when dropped.
@@ -1106,9 +1121,21 @@ mod tests {
         assert!(elements
             .iter()
             .any(|e| e.text().contains("visible field text")));
-        // The window this test opened and brought forward is the one in front.
-        let front = crate::screen_context::platform::front_window().expect("a window in front");
-        assert_eq!(front.native, w.native, "front window: {}", front.app);
+        // The shortcut hands over the window that was in front, and it is this one that is read.
+        let described = describe(&w.native).expect("the test window");
+        assert_eq!(described.native, w.native);
+        assert!(described.is_shodh, "described as {}", described.app);
+        // Which window that is, Windows decides: it leaves another program's (the console the
+        // tests run in) in front, whatever this one asks. Whoever's it is, it is the one told.
+        let before = front_native().expect("a window in front");
+        let told = crate::screen_context::platform::front_window();
+        if let (Ok(told), Ok(after)) = (told, front_native()) {
+            assert!(
+                told.native == before || told.native == after,
+                "front window: {}",
+                told.app
+            );
+        }
     }
 
     #[test]

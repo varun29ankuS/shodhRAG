@@ -33,6 +33,7 @@ export type EventIcon =
   | 'connector'
   | 'phone'
   | 'screen'
+  | 'control'
   | 'other';
 
 /** A run of the details; `strong` marks a new value. */
@@ -266,6 +267,14 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
       return sentence('settings', 'Notifications changed', changesSegments(p.old, p.new));
     case 'tables_preferences_change':
       return sentence('settings', 'Table settings changed', changesSegments(p.old, p.new));
+    case 'library_sharing_change': {
+      const names = (Array.isArray(p.workspaces) ? p.workspaces : []).filter((name): name is string => typeof name === 'string');
+      return sentence('connector', 'Settings changed', join([
+        // Picking a workspace leaves the switch as it was: only what is shared changed.
+        p.old === p.new ? [text('Library sharing')] : change('Library sharing', onOff(p.old), onOff(p.new)),
+        p.new === true ? [text(names.length ? 'Shared: ' : ''), strong(names.length ? clip(names.join(', ')) : 'No workspace shared')] : [],
+      ]));
+    }
     case 'code_mode_change':
       return sentence('code', 'Settings changed', change('Code mode', onOff(p.old), onOff(p.new)));
     case 'default_mode_change': {
@@ -293,6 +302,18 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     case 'screen_blocked_apps': {
       const apps = Array.isArray(p.new) ? p.new.filter((app): app is string => typeof app === 'string' && app.trim() !== '') : [];
       return sentence('screen', 'Settings changed', [text('Never read: '), strong(apps.length > 0 ? clip(apps.join(', '), 100) : 'None')]);
+    }
+    case 'desktop_control_enabled':
+      return sentence('control', 'Settings changed', change('Desktop control', onOff(p.old), onOff(p.new)));
+    case 'desktop_control_mode': {
+      const mode = (value: unknown) => (value === 'auto' ? 'Auto' : 'Ask');
+      return sentence('control', 'Settings changed', change('Desktop control', mode(p.old), mode(p.new)));
+    }
+    case 'desktop_control_app': {
+      const added = str(p.new);
+      return added
+        ? sentence('control', 'Always allowed', [strong(clip(added, 60))])
+        : sentence('control', 'No longer always allowed', [strong(clip(str(p.old) ?? 'An app', 60))]);
     }
     case 'check_for_updates':
       return sentence('settings', 'Settings changed', change('Check for updates', onOff(p.old), onOff(p.new)));
@@ -625,6 +646,57 @@ function screenRead(p: Record<string, unknown>): EventSentence {
   return sentence('screen', `Read ${app} (${how ? `${words}, ${how}` : words})`, [], p.action === 'read');
 }
 
+/** What an action in another app did, by its kind. */
+const CONTROL_DID: Record<string, string> = {
+  press: 'Pressed',
+  set_text: 'Typed in',
+  choose: 'Chose',
+  scroll: 'Scrolled',
+  key: 'Pressed a key in',
+};
+
+/** How it ended, when it was not simply done. */
+const CONTROL_RESULTS: Record<string, string> = {
+  no_change: 'nothing changed',
+  not_confirmed: 'not confirmed',
+  stopped: 'stopped',
+  declined: 'you said no',
+  refused: 'never allowed',
+  stale: 'it had changed',
+  limit: 'limit reached',
+  failed: 'did not work',
+};
+
+/**
+ * Desktop control: an app opened, a prompt a person answered, an action. The line names
+ * the app and the element, never typed text (the Rust side never records any).
+ */
+function screenControl(p: Record<string, unknown>): EventSentence {
+  const app = clip(str(p.app) ?? 'an app', 60);
+  const element = str(p.element);
+  const target = element ? `“${clip(element, 60)}”` : `an unnamed ${str(p.role) ?? 'control'}`;
+  const result = str(p.result);
+  const ended = result && result !== 'done' ? [text(CONTROL_RESULTS[result] ?? humanize(result).toLowerCase())] : [];
+  const did = CONTROL_DID[str(p.kind) ?? ''];
+  const yes = p.answer !== 'deny';
+  switch (p.action) {
+    case 'open':
+      return sentence('control', result === 'done' ? 'Opened an app' : 'Tried to open an app', join([[strong(app)], ended]));
+    case 'permission':
+      return sentence(
+        'control',
+        yes ? 'You allowed control' : 'You refused control',
+        join([[strong(app)], p.answer === 'always' ? [text('always')] : p.answer === 'auto' ? [text('Auto')] : []]),
+      );
+    case 'ask':
+      return sentence('control', yes ? 'You allowed it' : 'You said no', join([[strong(target)], [text(app)]]));
+    case 'act':
+      return sentence('control', did ?? 'Acted on', join([[strong(target)], [text(app)], ended]), did !== undefined);
+    default:
+      return sentence('control', 'Desktop control', [text(app)], false);
+  }
+}
+
 function phoneLink(p: Record<string, unknown>): EventSentence {
   const device = str(p.device) ?? 'A phone';
   const command = str(p.command);
@@ -639,6 +711,32 @@ function phoneLink(p: Record<string, unknown>): EventSentence {
   if (outcome === 'failed') details.push([text('Did not work')]);
   if (command === 'remove') return sentence('phone', 'You removed a phone', [strong(device)]);
   return sentence('phone', `From ${device}`, join(details));
+}
+
+/** What another app did with the shared library (`library_mcp::library::TOOLS`), in words. */
+const LIBRARY_TOOLS: Record<string, string> = {
+  connect: 'Connected',
+  search_library: 'Searched the library',
+  read_document: 'Read a document',
+  list_documents: 'Listed documents',
+};
+
+/** Another AI app on this computer asked for the shared library. Its name is its own claim. */
+function libraryRequest(p: Record<string, unknown>): EventSentence {
+  const client = str(p.client) ?? 'Unknown app';
+  const tool = str(p.tool);
+  const known = tool !== null && Object.prototype.hasOwnProperty.call(LIBRARY_TOOLS, tool);
+  const outcome = str(p.outcome);
+  const reason = str(p.reason);
+  const documents = num(p.documents);
+  const details: Segment[][] = [[strong(known ? LIBRARY_TOOLS[tool] : 'Asked for something Shodh does not share')]];
+  if (outcome === 'done' && tool === 'search_library' && documents !== null) {
+    details.push([text(documents === 0 ? 'Nothing found' : `Passages from ${plural(documents, 'document', 'documents')}`)]);
+  }
+  if (outcome === 'refused') details.push([text(reason ? `Refused: ${clip(reason)}` : 'Refused')]);
+  if (outcome === 'failed') details.push([text('Did not work')]);
+  if (outcome === 'stopped') details.push([text('Stopped before an answer')]);
+  return sentence('connector', `Another app (${client})`, join(details));
 }
 
 function modelChange(p: Record<string, unknown>): EventSentence {
@@ -849,8 +947,12 @@ export function describeEvent(row: DescribedEvent): EventSentence {
     }
     case 'phone_link':
       return phoneLink(p);
+    case 'library_request':
+      return libraryRequest(p);
     case 'screen_read':
       return screenRead(p);
+    case 'screen_control':
+      return screenControl(p);
     default:
       return sentence('other', humanize(row.eventType || 'event'), [], false);
   }

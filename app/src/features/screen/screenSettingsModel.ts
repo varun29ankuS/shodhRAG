@@ -5,6 +5,12 @@
  * `app/tests/screenSettings.test.ts` checks it.
  */
 import { tr } from '../../i18n/tr.ts';
+import type { DesktopPlatform } from '../../lib/startupText.ts';
+
+/** Whether Shodh can read other windows on `platform` (`screen_context/platform/mod.rs`). */
+export function screenReadable(platform: DesktopPlatform): boolean {
+  return platform !== 'linux';
+}
 
 /** `screen_context::commands::ScreenStatus`. */
 export interface ScreenStatus {

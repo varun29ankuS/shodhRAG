@@ -129,7 +129,7 @@ function modelChoices(view: PickerView | null): { model: ModelRef; name: string 
   for (const pick of view.picks) add(pick.model, pick.name ? `${pick.label}: ${pick.name}` : null);
   for (const model of view.prefs.favourites) add(model);
   for (const model of view.prefs.recent) add(model);
-  for (const m of view.models) if (m.provider === 'lmstudio') add({ provider: m.provider, model: m.id }, m.name);
+  for (const m of view.models) if (m.provider === 'lmstudio' || m.provider === 'builtin') add({ provider: m.provider, model: m.id }, m.name);
   return out;
 }
 

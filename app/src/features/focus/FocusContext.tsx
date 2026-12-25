@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DrawPace, drawAtPace } from '../ask/drawPace';
 import { notify } from '../../lib/notify';
 import type { AgentEventEnvelope, ClaimCheck } from '../agent/events';
+import { approvalGuard } from '../agent/approvalGuard';
 import { CorrectionGuard, applyAuditedCorrection, citationCorrection, citeSuggested, sameCorrection } from '../agent/grounding';
 import type { CorrectionOutcome } from '../agent/grounding';
 import { recordCitationCorrection } from '../audit/api';
@@ -9,6 +11,7 @@ import type { Passage, TranscriptAction, TranscriptState } from '../agent/reduce
 import { carriedPassages, keptCarriedPassages, toWire } from './carriedPassages';
 import type { ContinuedAnswer } from './carriedPassages';
 import { toAgentError } from '../agent/agentApi';
+import { stopTarget } from '../agent/stopRun';
 import { useAgentSession } from '../agent/useAgentSession';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { composeSideQuestion } from './contextBlock';
@@ -100,6 +103,8 @@ interface SideLive {
   queue: TranscriptAction[];
   frame: number | null;
   settled: boolean;
+  /** What its session is started under, once it is asked for. */
+  startKey: string | null;
   abortTimer: number | null;
   /** Thread links stored with a thread created by this question. */
   links: { parentThreadId: string | null; parentTurnId: string | null };
@@ -394,16 +399,14 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     finish(live);
   }, [finish]);
 
+  const paceRef = useRef(new DrawPace());
   const enqueue = useCallback((live: SideLive, action: TranscriptAction, immediate = false) => {
     if (live.settled) return;
     live.queue.push(action);
     if (immediate) {
       flush(live);
     } else if (live.frame === null) {
-      live.frame = requestAnimationFrame(() => {
-        live.frame = null;
-        flush(live);
-      });
+      drawAtPace(live, paceRef.current, () => flush(live));
     }
   }, [flush]);
 
@@ -416,6 +419,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     // A side question never switches the app's view: the pop-out stays put.
     if (event.type === 'navigated') return;
     const immediate = event.type === 'run_started' || event.type === 'run_finished' || event.type === 'approval_requested';
+    if (event.type === 'approval_requested') approvalGuard.asked(event.stepId);
     enqueue(live, event, immediate);
   }, [enqueue]);
 
@@ -446,6 +450,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       threadId,
       anchor: { conversationId, parentMessageId, target: level.target },
       purpose,
+      startKey: null,
       sessionId: null,
       // Passages carried from the answers the question continues keep their
       // numbers, so the side answer's citations of them open them.
@@ -546,7 +551,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       : scope;
     const launch = async (override: ModelOverride | null) => {
       try {
-        const sessionId = await api.start(sideSessionKey(conversationId, threadId), instructions, conversationId, override, sideMode(conversationId));
+        live.startKey = sideSessionKey(conversationId, threadId);
+        const sessionId = await api.start(live.startKey, instructions, conversationId, override, sideMode(conversationId));
         if (live.settled) return;
         live.sessionId = sessionId;
         setRuntimeInstalled(true);
@@ -588,7 +594,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       const key = sideSessionKey(level.conversationId, `${level.threadId}-summary`);
       const launch = async (override: ModelOverride | null) => {
         try {
-          const sessionId = await api.start(key, instructions, level.conversationId, override, sideMode(level.conversationId));
+          live.startKey = key;
+          const sessionId = await api.start(live.startKey, instructions, level.conversationId, override, sideMode(level.conversationId));
           if (live.settled) return;
           live.sessionId = sessionId;
           setRuntimeInstalled(true);
@@ -635,7 +642,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
         const key = sideSessionKey(level.conversationId, `${level.threadId}-refine`);
         const launch = async (override: ModelOverride | null) => {
           try {
-            const sessionId = await api.start(key, instructions, level.conversationId, override, sideMode(level.conversationId));
+            live.startKey = key;
+            const sessionId = await api.start(live.startKey, instructions, level.conversationId, override, sideMode(level.conversationId));
             if (live.settled) return;
             live.sessionId = sessionId;
             setRuntimeInstalled(true);
@@ -685,8 +693,12 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       settle(live);
       return;
     }
-    if (live.sessionId === null) {
+    const target = stopTarget({ sessionId: live.sessionId, startKey: live.startKey, sent: live.sessionId !== null });
+    if (target.kind !== 'run') {
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
+      if (target.kind === 'start') {
+        api.stopStart(target.key).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+      }
       return;
     }
     if (live.transcript.interrupting) return;
@@ -695,7 +707,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       live.abortTimer = null;
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
     }, INTERRUPT_TIMEOUT_MS);
-    api.abort(live.sessionId).catch(error => {
+    api.abort(target.sessionId).catch(error => {
       console.error('Side answer interrupt failed:', toAgentError(error).message);
       enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
     });
@@ -779,7 +791,8 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
       }, REPAIR_TIMEOUT_MS);
       const launch = async (override: ModelOverride | null) => {
         try {
-          const sessionId = await api.start(key, null, conversationId, override, sideMode(conversationId));
+          live.startKey = key;
+          const sessionId = await api.start(live.startKey, null, conversationId, override, sideMode(conversationId));
           if (live.settled) {
             closeRepairSession();
             return;
@@ -800,6 +813,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
   const approve = useCallback((stepId: string, approved: boolean, forConversation = false, reviewToken?: string) => {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
+    if (!approvalGuard.answer(stepId, approved)) return;
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
       .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));

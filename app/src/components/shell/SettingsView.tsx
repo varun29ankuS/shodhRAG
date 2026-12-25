@@ -6,6 +6,9 @@ import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
 import ScreenSettings from '../ScreenSettings';
+import { screenReadable } from '../../features/screen/screenSettingsModel';
+import { THIS_PLATFORM } from '../../lib/startupText';
+import DesktopControlSettings from '../DesktopControlSettings';
 import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
@@ -17,6 +20,7 @@ import CodeSkillsSettings from '../../features/codeIntel/CodeSkillsSettings';
 import AppearanceSettings from '../AppearanceSettings';
 import SendKeySettings from '../SendKeySettings';
 import PhoneSettings from '../../features/phone/PhoneSettings';
+import LibrarySharing from '../../features/libraryShare/LibrarySharing';
 import { cn } from '../../lib/utils';
 import { useWorkspaces } from '../../features/workspaces/WorkspaceContext';
 import { useNavigationTarget } from '../../features/agent/useNavigationTarget';
@@ -217,7 +221,10 @@ export default function SettingsView({
                   <TableModelSettings />
                 </>
               ) : section === 'tools' ? (
-                <ToolsSettings />
+                <div className="flex flex-col gap-7">
+                  <LibrarySharing />
+                  <ToolsSettings />
+                </div>
               ) : section === 'code' ? (
                 <CodeSkillsSettings />
               ) : section === 'tables' ? (
@@ -226,7 +233,8 @@ export default function SettingsView({
                 <div className="flex flex-col gap-8">
                   <SendKeySettings />
                   <BackgroundSettings />
-                  <ScreenSettings />
+                  {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
+                  <DesktopControlSettings />
                 </div>
               ) : section === 'appearance' ? (
                 <AppearanceSettings />

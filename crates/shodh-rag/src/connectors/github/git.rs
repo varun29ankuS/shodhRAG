@@ -345,6 +345,7 @@ pub fn network_command(
     args: &[&str],
 ) -> Command {
     let mut command = Command::new("git");
+    crate::appimage::for_system_program(&mut command);
     command.arg("-C").arg(mirror).args(args);
     for (name, _) in parent {
         if dropped(&name.to_string_lossy()) {
@@ -828,6 +829,7 @@ impl HostGit {
     /// Checks git's version once per call site.
     pub async fn check_version(&self) -> Result<(), GitError> {
         let mut command = Command::new("git");
+        crate::appimage::for_system_program(&mut command);
         command.arg("--version");
         english(&mut command);
         no_window(&mut command);

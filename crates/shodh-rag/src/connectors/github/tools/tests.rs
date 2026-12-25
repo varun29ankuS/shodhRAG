@@ -1457,7 +1457,7 @@ async fn code_mode_without_a_sandbox_never_writes_to_github() {
     // The gate follows the command runner's own sandbox signal.
     assert_eq!(
         crate::harness::run_command::commands_sandboxed(),
-        cfg!(target_os = "macos")
+        cfg!(any(target_os = "macos", target_os = "linux"))
     );
 }
 

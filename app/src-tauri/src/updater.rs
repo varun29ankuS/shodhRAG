@@ -14,6 +14,13 @@
 //! announced to the window ([`UPDATE_AVAILABLE_EVENT`]); it is downloaded and
 //! installed only when the user chooses to.
 //!
+//! What Install does depends on how Shodh was installed ([`InstallKind`]). The
+//! Windows installer, the macOS app and a Linux AppImage replace themselves. A
+//! `.deb` belongs to the system's package manager: the check still runs and
+//! says a version is out, but Shodh never installs one (the plugin would ask
+//! for an administrator password itself); the window offers the download
+//! instead. A Linux binary that came in neither package is told the same.
+//!
 //! Every check ends in a [`LastCheck`] that Settings shows in plain words and
 //! the log records once, at the level the outcome deserves. The plugin's own
 //! log lines are filtered out (`log_filter`): it logs any refused request as
@@ -28,6 +35,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord};
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
@@ -47,6 +55,52 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const NOT_CONFIGURED: &str = "This build of Shodh was made without an update key, so it cannot verify updates. Download new versions from the Shodh releases page.";
 const LOCAL_ONLY: &str = "Local-only mode is on, so Shodh does not contact the update server. The user can turn it off in Settings → Privacy.";
 
+const PACKAGE_MANAGED: &str = "This copy of Shodh was installed from a .deb package, so Shodh cannot update itself. Download the new .deb and install it.";
+const NOT_PACKAGED: &str = "This copy of Shodh was not installed from a release package, so it cannot update itself. Download the new version.";
+
+/// How this copy of Shodh gets a newer version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstallKind {
+    /// Shodh downloads, verifies and installs it, then restarts.
+    Itself,
+    /// Installed from a `.deb`: the user installs the new one.
+    Deb,
+    /// Linux, in neither package: the user downloads the new version.
+    Unpackaged,
+}
+
+impl InstallKind {
+    /// `linux`: this is a Linux build; `bundle`: the package the bundler
+    /// marked the binary as, if any.
+    fn of(linux: bool, bundle: Option<BundleType>) -> Self {
+        match (linux, bundle) {
+            (false, _) | (true, Some(BundleType::AppImage)) => Self::Itself,
+            (true, Some(BundleType::Deb)) => Self::Deb,
+            (true, _) => Self::Unpackaged,
+        }
+    }
+
+    /// This running copy's.
+    pub fn current() -> Self {
+        Self::of(cfg!(target_os = "linux"), bundle_type())
+    }
+
+    /// Why Shodh does not install updates itself, when it does not.
+    fn refusal(self) -> Option<&'static str> {
+        match self {
+            Self::Itself => None,
+            Self::Deb => Some(PACKAGE_MANAGED),
+            Self::Unpackaged => Some(NOT_PACKAGED),
+        }
+    }
+}
+
+/// Says in the log which package this copy came in (the launch test reads it).
+pub fn log_install_kind() {
+    tracing::info!("Updates: {:?}", InstallKind::current());
+}
+
 /// A newer version the update server offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +111,8 @@ pub struct UpdateInfo {
     pub date: Option<String>,
     /// Release notes, when the server gives them.
     pub notes: Option<String>,
+    /// Whether Shodh installs it, or the user does.
+    pub install: InstallKind,
 }
 
 impl From<&Update> for UpdateInfo {
@@ -68,6 +124,7 @@ impl From<&Update> for UpdateInfo {
                 chrono::DateTime::from_timestamp(d.unix_timestamp(), 0).map(|d| d.to_rfc3339())
             }),
             notes: update.body.clone().filter(|b| !b.trim().is_empty()),
+            install: InstallKind::current(),
         }
     }
 }
@@ -496,6 +553,9 @@ pub async fn install_update(
     if let Some(reason) = block_reason(is_configured(&app), &settings) {
         return Err(reason.to_string());
     }
+    if let Some(reason) = InstallKind::current().refusal() {
+        return Err(reason.to_string());
+    }
     if state.installing.swap(true, Ordering::SeqCst) {
         return Err("An update is already being installed".to_string());
     }
@@ -589,6 +649,26 @@ mod tests {
         assert_eq!(block_reason(true, &settings), None);
     }
 
+    #[test]
+    fn only_a_copy_that_can_replace_itself_installs_updates() {
+        use InstallKind::{Deb, Itself, Unpackaged};
+        for bundle in [
+            None,
+            Some(BundleType::Nsis),
+            Some(BundleType::App),
+            Some(BundleType::Dmg),
+        ] {
+            assert_eq!(InstallKind::of(false, bundle), Itself);
+        }
+        assert_eq!(InstallKind::of(true, Some(BundleType::AppImage)), Itself);
+        assert_eq!(InstallKind::of(true, Some(BundleType::Deb)), Deb);
+        assert_eq!(InstallKind::of(true, None), Unpackaged);
+        assert_eq!(Itself.refusal(), None);
+        assert_eq!(Deb.refusal(), Some(PACKAGE_MANAGED));
+        assert_eq!(Unpackaged.refusal(), Some(NOT_PACKAGED));
+        assert_eq!(serde_json::to_value(Deb).unwrap(), json!("deb"));
+    }
+
     fn at() -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::from_timestamp(1_793_000_000, 0).unwrap()
     }
@@ -671,6 +751,7 @@ mod tests {
             current_version: "0.0.10".into(),
             date: None,
             notes: None,
+            install: InstallKind::Itself,
         };
         let check = LastCheck::failed(
             CheckOutcome::Unreachable,
@@ -710,6 +791,7 @@ mod tests {
             current_version: "0.0.10".into(),
             date: None,
             notes: None,
+            install: InstallKind::Itself,
         };
         let found = LastCheck::found(Some(&info), at());
         assert_eq!(found.outcome, CheckOutcome::Available);

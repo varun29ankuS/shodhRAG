@@ -73,6 +73,8 @@ export interface ModelSwitch {
   etaSeconds: number | null;
   downloadedBytes: number;
   downloadBytes: number;
+  /** The connection failed: the download is tried again after a wait. */
+  downloadWaiting: boolean;
   /** The target model's download size when it is not installed (0 when it is). */
   modelBytes: number;
   /** The plain reason of a failure. */
@@ -227,6 +229,7 @@ const NO_SWITCH: ModelSwitch = {
   etaSeconds: null,
   downloadedBytes: 0,
   downloadBytes: 0,
+  downloadWaiting: false,
   modelBytes: 0,
   error: null,
   errorDetail: null,
@@ -247,6 +250,7 @@ export function readModelSwitch(value: unknown): ModelSwitch {
     etaSeconds: count(value.etaSeconds),
     downloadedBytes: count(value.downloadedBytes) ?? 0,
     downloadBytes: count(value.downloadBytes) ?? 0,
+    downloadWaiting: value.downloadWaiting === true,
     modelBytes: count(value.modelBytes) ?? 0,
     error: text(value.error),
     errorDetail: text(value.errorDetail),
@@ -343,7 +347,7 @@ export function modelSwitchView(status: SystemStatus | null): SwitchView | null 
         title: `Downloading the ${modelName}`,
         detail:
           s.downloadBytes > 0
-            ? `${megabytesText(s.downloadedBytes)} of ${megabytesText(s.downloadBytes)}`
+            ? `${s.downloadWaiting ? 'Reconnecting · ' : ''}${megabytesText(s.downloadedBytes)} of ${megabytesText(s.downloadBytes)}`
             : 'Checking the model',
         technical: null,
         actions: busy,
@@ -512,7 +516,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   const report = status.search;
   if (!report) {
     return {
-      short: 'Not measured yet',
+      short: 'Ready',
       sentence: 'Search has not run yet; its speed is measured the first time it does.',
       tone: 'idle',
     };
@@ -520,7 +524,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   const where = report.accelerator === 'cpu' ? 'CPU' : 'GPU';
   if (report.pagesPerMinute === null || report.speed === null) {
     return {
-      short: `${where} · speed not measured`,
+      short: where,
       sentence: `Search runs on ${runsOnText(report)}; its speed could not be measured.`,
       tone: report.accelerator === 'cpu' ? 'warn' : 'good',
     };
@@ -528,7 +532,7 @@ export function searchSummary(status: SystemStatus | null): SearchSummary {
   if (showsDegraded(status, report)) {
     const recent = report.recentPagesPerMinute ?? report.pagesPerMinute;
     return {
-      short: `${where} · slower than usual`,
+      short: `${where} · slowed`,
       sentence: `The search model runs on ${runsOnText(report)} but slower than usual: ${pagesPerMinuteText(recent)} instead of ${pagesPerMinuteText(report.pagesPerMinute)}. Other programs may be busy, or the computer may be on battery or too warm.`,
       tone: 'warn',
     };

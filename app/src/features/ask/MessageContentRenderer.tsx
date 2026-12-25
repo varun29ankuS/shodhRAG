@@ -1,7 +1,5 @@
 import React, { Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
 import { Check, Copy, Globe } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
@@ -16,6 +14,8 @@ import { isHtmlLanguage } from './htmlPreview';
 import { WIDE_BLOCK_CLASS } from './wideBlock';
 import { TableArtifact } from '../../components/TableArtifact';
 import { ArtifactPreviewCard } from '../../components/ArtifactPreviewCard';
+import { ANSWER_MARKDOWN, answerPieces } from './answerPieces';
+import type { AnswerPieces } from './answerPieces';
 import type { SearchHit } from './types';
 import { sourceLabel, webHost } from './searchResults';
 import { ChartBlock, MermaidBlock } from './visual/VisualBlocks';
@@ -49,6 +49,7 @@ const CITE_PATTERN = new RegExp(`${CITE_OPEN}(\\d+)${CITE_CLOSE}`, 'g');
 const MARK_OPEN = 'XMSHODH';
 const MARK_CLOSE = 'XNSHODH';
 const MARK_TEST = new RegExp(`${MARK_OPEN}\\d+${MARK_CLOSE}`);
+const MARK_PATTERN = new RegExp(`${MARK_OPEN}(\\d+)${MARK_CLOSE}`, 'g');
 /** Citation, claim-flag and mark placeholders, in one pass. */
 const TOKEN_PATTERN = new RegExp(`${CITE_OPEN}(\\d+)${CITE_CLOSE}|${FLAG_OPEN}(\\d+)${FLAG_CLOSE}|${MARK_OPEN}(\\d+)${MARK_CLOSE}`, 'g');
 
@@ -126,6 +127,37 @@ function CodeCopyButton({ text }: { text: string }) {
   );
 }
 
+/** The last value whose `key` was the same: equal content keeps one identity between drawings. */
+function useSame<T>(value: T, key: (value: T) => string): T {
+  const kept = useRef<{ value: T; key: string } | null>(null);
+  if (!kept.current || kept.current.value !== value) {
+    const next = key(value);
+    if (!kept.current || kept.current.key !== next) kept.current = { value, key: next };
+  }
+  return kept.current.value;
+}
+
+interface MarkdownPieceProps {
+  text: string;
+  components: Record<string, React.FC<any>>;
+  rehypePlugins: readonly unknown[];
+  /**
+   * What `components` read through refs as they draw: how citations and flags show, and
+   * this piece's "go deeper" marks. Compared only, so a change draws the piece again.
+   */
+  inline: unknown;
+  marks: string;
+}
+
+/** One piece of an answer (`answerPieces`): drawn again only when something in it changes. */
+const MarkdownPiece = React.memo(function MarkdownPiece({ text, components, rehypePlugins }: MarkdownPieceProps) {
+  return (
+    <ReactMarkdown remarkPlugins={ANSWER_MARKDOWN} rehypePlugins={rehypePlugins as never} components={components}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export interface MessageContentRendererProps {
   content: string;
   /** Search hits for this answer; `[N]` maps to `hits` entry with number N. */
@@ -183,7 +215,8 @@ export interface MessageContentRendererProps {
  * 2. Protect code blocks and math from citation rewriting.
  * 3. Collapse citation-only lines into the previous line.
  * 4. Replace `[N]` / `【N†…】` with placeholders that survive markdown parsing.
- * 5. Render markdown; text nodes swap placeholders for citation pills.
+ * 5. Render markdown, piece by piece while the answer grows (`answerPieces`); text nodes
+ *    swap placeholders for citation pills.
  */
 export function MessageContentRenderer(props: MessageContentRendererProps) {
   // Content shown for the first time with math waits (hidden, in its final
@@ -203,14 +236,14 @@ export function MessageContentRenderer(props: MessageContentRendererProps) {
 
 function MessageContent({
   content,
-  hits,
+  hits: givenHits,
   artifacts,
   activeCitation = null,
-  onOpenCitation,
+  onOpenCitation: openGivenCitation,
   onOpenArtifact,
   compact = false,
   citations = true,
-  claims,
+  claims: givenClaims,
   onCiteInstead,
   flagUnknownCitations = false,
   print = false,
@@ -223,11 +256,18 @@ function MessageContent({
   const hasArtifacts = (artifacts?.length ?? 0) > 0;
   const proseRef = useRef<HTMLDivElement>(null);
 
+  // Finished pieces of a running answer are drawn again when any of these changes, and
+  // some hosts pass new ones with the same content for every piece of text.
+  const hits = useSame(givenHits, JSON.stringify);
+  const claims = useSame(givenClaims, JSON.stringify);
+  const openCitationRef = useRef(openGivenCitation);
+  openCitationRef.current = openGivenCitation;
+  const onOpenCitation = useCallback((hit: SearchHit, trigger: HTMLElement) => openCitationRef.current(hit, trigger), []);
+
   // Symbol meanings of the whole answer (from its ```symbols blocks), shown on its math.
-  const symbols = useMemo(() => symbolsInMessage(content), [content]);
+  const symbols = useSame(useMemo(() => symbolsInMessage(content), [content]), JSON.stringify);
   const symbolsRef = useRef(symbols);
   symbolsRef.current = symbols;
-  const symbolsKey = symbols.map(s => `${s.symbol}\u0001${s.meaning}`).join('\u0002');
   const hitsByNumber = useMemo(() => {
     const map = new Map<number, SearchHit>();
     for (const hit of hits) map.set(hit.number, hit);
@@ -235,7 +275,7 @@ function MessageContent({
   }, [hits]);
 
   // Which "go deeper" marks render: the first four of the answer, in order.
-  const budget = useMemo(() => markBudget(content), [content]);
+  const budget = useSame(useMemo(() => markBudget(content), [content]), b => JSON.stringify([b.text, ...b.blocks]));
 
   const prepared = useMemo(() => {
     // Flags first: their anchors are exact text of the message as written.
@@ -284,7 +324,12 @@ function MessageContent({
     return { text: text.replace(/\n{3,}/g, '\n\n'), textMarks };
   }, [content, hasArtifacts, citations, claims, budget, print]);
   const preprocessed = prepared.text;
-  const textMarks = prepared.textMarks;
+  const textMarksRef = useRef(prepared.textMarks);
+  textMarksRef.current = prepared.textMarks;
+  const answerRef = useRef<AnswerPieces | null>(null);
+  answerRef.current = answerPieces(preprocessed, answerRef.current);
+  const marksIn = (piece: string) =>
+    prepared.textMarks.length === 0 ? '' : JSON.stringify(Array.from(piece.matchAll(MARK_PATTERN), m => prepared.textMarks[Number(m[1])]));
 
   // KaTeX loads with the first math of the session (`$` is what remark-math
   // reads as math; currency is escaped above). Until then math renders as code.
@@ -297,8 +342,7 @@ function MessageContent({
           rehypeFocusEquations,
         ]
       : [],
-    // symbolsKey stands for the symbols' content.
-    [symbolsKey, katex],
+    [symbols, katex],
   );
 
   const renderWithCitations = useCallback((text: string): React.ReactNode => {
@@ -312,7 +356,7 @@ function MessageContent({
       if (index > lastIndex) parts.push(text.slice(lastIndex, index));
       lastIndex = index + match[0].length;
       if (match[3] !== undefined) {
-        const mark = textMarks[Number(match[3])];
+        const mark = textMarksRef.current[Number(match[3])];
         if (mark) parts.push(<MarkText key={`mark-${index}`} shown={mark.shown} question={mark.question} context={stripForContext(text)} />);
         continue;
       }
@@ -378,7 +422,7 @@ function MessageContent({
     }
     if (lastIndex < text.length) parts.push(text.slice(lastIndex));
     return parts.length > 0 ? <>{parts}</> : text;
-  }, [hitsByNumber, activeCitation, onOpenCitation, onCiteInstead, claims, flagUnknownCitations, print, textMarks]);
+  }, [hitsByNumber, activeCitation, onOpenCitation, onCiteInstead, claims, flagUnknownCitations, print]);
 
   const processChildren = useCallback((children: React.ReactNode): React.ReactNode =>
     React.Children.map(children, child => {
@@ -585,9 +629,13 @@ function MessageContent({
       {preprocessed.trim().length > 0 && (
         <div ref={proseRef} className={cn('relative text-shodh-text-secondary break-words', compact ? 'text-body leading-[1.6]' : 'text-reading leading-[1.75]')}>
           <AnswerBlocksContext.Provider value={answerBlocks}>
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={rehypePlugins as never} components={markdownComponents}>
-              {preprocessed}
-            </ReactMarkdown>
+            {answerRef.current.pieces.map((piece, i) => (
+              // The line break is what the whole answer has between two blocks.
+              <React.Fragment key={i}>
+                {i > 0 && '\n'}
+                <MarkdownPiece text={piece} components={markdownComponents} rehypePlugins={rehypePlugins} inline={renderWithCitations} marks={marksIn(piece)} />
+              </React.Fragment>
+            ))}
           </AnswerBlocksContext.Provider>
           <SymbolLayer containerRef={proseRef} symbols={symbols} watch={preprocessed} />
         </div>

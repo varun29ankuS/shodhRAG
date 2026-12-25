@@ -315,6 +315,7 @@ mod tests {
             allowed_tools: names.iter().map(|n| n.to_string()).collect(),
             mode,
             max_tool_calls: 3,
+            small_context: false,
         }
     }
 

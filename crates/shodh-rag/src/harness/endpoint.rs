@@ -42,8 +42,13 @@ pub const SARVAM_BASE_URL: &str = "https://api.sarvam.ai/v2";
 pub const SARVAM_OMP_PROVIDER: &str = "shodh-sarvam";
 /// The runtime's provider id of the person's own server.
 pub const CUSTOM_OMP_PROVIDER: &str = "shodh-custom";
-/// Both endpoint providers' runtime ids: every other session disables them.
-pub const OMP_PROVIDERS: [&str; 2] = [SARVAM_OMP_PROVIDER, CUSTOM_OMP_PROVIDER];
+/// The runtime ids of every provider Shodh writes into `models.yml`, the built-in
+/// models included: every other session disables them.
+pub const OMP_PROVIDERS: [&str; 3] = [
+    SARVAM_OMP_PROVIDER,
+    CUSTOM_OMP_PROVIDER,
+    crate::local_models::OMP_PROVIDER,
+];
 /// The environment variable Sarvam's key reaches the runtime in.
 pub const SARVAM_KEY_VAR: &str = "SHODH_SARVAM_API_KEY";
 /// The environment variable the own server's key reaches the runtime in.
@@ -339,11 +344,16 @@ impl Endpoint {
     /// A digest of [`Self::provider_config`]: a session started with another
     /// address or model list is not reused.
     pub fn config_digest(&self) -> u64 {
-        let digest = Sha256::digest(self.provider_config().to_string().as_bytes());
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(&digest[..8]);
-        u64::from_le_bytes(bytes)
+        config_digest(&self.provider_config())
     }
+}
+
+/// A digest of a provider's block of `models.yml`.
+pub(super) fn config_digest(config: &Value) -> u64 {
+    let digest = Sha256::digest(config.to_string().as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_le_bytes(bytes)
 }
 
 fn clean_name(name: &str) -> Option<String> {
@@ -389,17 +399,20 @@ pub fn check_endpoint_url(provider: ProviderId, input: &str) -> Result<String, B
     }
 }
 
-/// The runtime's `models.yml` for the connected endpoints (JSON, which is YAML),
-/// or `None` when there are none. Its content depends on the settings only, so
-/// concurrent sessions never write different content.
-pub fn models_config(endpoints: &[Endpoint]) -> Option<Value> {
-    if endpoints.is_empty() {
-        return None;
-    }
+/// The runtime's `models.yml` for the connected endpoints and the running built-in
+/// model's server (`built_in`, its [`crate::local_models::LocalModels::provider_config`]):
+/// JSON, which is YAML, or `None` when there are none. Its content depends only on
+/// the settings and the one server that runs, so concurrent sessions never write
+/// different content.
+pub fn models_config(endpoints: &[Endpoint], built_in: Option<Value>) -> Option<Value> {
     let providers: serde_json::Map<String, Value> = endpoints
         .iter()
         .map(|e| (e.omp_provider().to_string(), e.provider_config()))
+        .chain(built_in.map(|config| (crate::local_models::OMP_PROVIDER.to_string(), config)))
         .collect();
+    if providers.is_empty() {
+        return None;
+    }
     Some(json!({ "providers": providers }))
 }
 
@@ -1087,7 +1100,7 @@ mod tests {
             false,
         );
         own.add_by_id("Qwen/Qwen3-8B").unwrap();
-        let config = models_config(&[sarvam(), own.clone()]).unwrap();
+        let config = models_config(&[sarvam(), own.clone()], None).unwrap();
         assert_eq!(
             config,
             json!({"providers": {
@@ -1117,7 +1130,16 @@ mod tests {
                 }
             }})
         );
-        assert_eq!(models_config(&[]), None);
+        assert_eq!(models_config(&[], None), None);
+        // The running built-in model's server is one more provider.
+        let built_in = json!({ "baseUrl": "http://127.0.0.1:52113/v1" });
+        let config = models_config(&[sarvam()], Some(built_in.clone())).unwrap();
+        assert_eq!(
+            config["providers"][crate::local_models::OMP_PROVIDER],
+            built_in
+        );
+        assert!(config["providers"][SARVAM_OMP_PROVIDER].is_object());
+        assert!(models_config(&[], Some(built_in)).is_some());
         // Same settings, same content (and digest); another model, another digest.
         assert_eq!(sarvam().config_digest(), sarvam().config_digest());
         let mut more = sarvam();

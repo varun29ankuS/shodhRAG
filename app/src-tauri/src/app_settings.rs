@@ -565,7 +565,8 @@ pub const DEFAULT_SCREEN_SHORTCUT: &str = if cfg!(target_os = "macos") {
 
 /// Screen context (Settings → General → Screen): a shortcut that reads the
 /// window in front so the user can ask about it. User-only: the agent's
-/// settings tools refuse it ([`AGENT_DENIED`]) and no tool can read the screen.
+/// settings tools refuse it ([`AGENT_DENIED`]), and no tool reads the screen
+/// under it (desktop control is its own permission: [`DesktopControlPrefs`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ScreenPrefs {
@@ -590,6 +591,38 @@ impl Default for ScreenPrefs {
             tip_shown: false,
         }
     }
+}
+
+/// What desktop control asks about in an app it is allowed in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlMode {
+    /// Once per app per task; and before sending, buying, deleting and submitting.
+    #[default]
+    Ask,
+    /// Only before a final payment.
+    Auto,
+}
+
+/// An app the user chose "Always allow" for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowedApp {
+    /// The program itself (`desktop_control::ControlWindow::key`): what is compared.
+    pub key: String,
+    /// Its name when it was allowed: what Settings shows.
+    pub name: String,
+}
+
+/// Desktop control (Settings → General → Desktop control). Off until the user
+/// turns it on, and widened only by an answer a person gives on a prompt of the
+/// system's own (`desktop_control`). User-only ([`AGENT_DENIED`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DesktopControlPrefs {
+    pub enabled: bool,
+    pub mode: ControlMode,
+    pub allowed_apps: Vec<AllowedApp>,
 }
 
 /// Why a Code mode answer was refused while Code mode is off.
@@ -626,9 +659,15 @@ pub struct AppSettings {
     pub indexing: IndexingPrefs,
     /// Automations: the model their runs use (see [`AutomationPrefs`]). User-only.
     pub automations: AutomationPrefs,
+    /// The workspaces other AI apps on this computer may search, and whether they may
+    /// ([`crate::library_share`]). User-only.
+    pub library_sharing: crate::library_share::LibrarySharingPrefs,
     /// Screen context: on or off, its shortcut, apps never read (see
     /// [`ScreenPrefs`]). User-only.
     pub screen: ScreenPrefs,
+    /// Desktop control: on or off, its mode, the apps always allowed (see
+    /// [`DesktopControlPrefs`]). User-only.
+    pub desktop_control: DesktopControlPrefs,
     /// The UI has copied its earlier local-storage preferences here.
     pub seeded: bool,
     /// Learning from conversations was moved, once, from Ask (the earlier default) to
@@ -809,7 +848,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 33] = [
+pub const AGENT_DENIED: [(&str, &str); 35] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -842,7 +881,9 @@ pub const AGENT_DENIED: [(&str, &str); 33] = [
     ("connectors", "Connectors decide which documents people outside this computer (in Slack or Telegram) can get answers from, whose Telegram account is the user's, how many model calls they may spend, and which GitHub repositories Shodh may read, push to or merge in; only the user may change that."),
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
+    ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
     ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
+    ("desktop_control", "Desktop control lets Shodh work in the user's other apps; only the user turns it on, chooses its mode or allows an app."),
 ];
 
 /// Why `key` is withheld from the agent, if it is.
@@ -858,11 +899,16 @@ pub fn denied_reason(key: &str) -> Option<&'static str> {
 /// damaged. The latest change may be missing, and it may have been turning
 /// Local-only mode on, so Local-only mode is on until the user sees it in
 /// Settings (failing closed, like every reader of an unreadable policy).
+/// Library sharing is off for the same reason, until the user turns it on again.
+/// Desktop control is off with no app allowed and its mode back to Ask, as the
+/// missing change may have narrowed it.
 /// Keys found in the environment are not copied into the credential store
 /// again: a key the user removed stays removed.
 fn recovered(mut settings: AppSettings) -> AppSettings {
     settings.policy.local_only = true;
+    settings.library_sharing.enabled = false;
     settings.models.env_keys_migrated = true;
+    settings.desktop_control = DesktopControlPrefs::default();
     settings
 }
 
@@ -1047,6 +1093,7 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::connectors::telegram::settings_changed(app, settings);
     crate::connectors::github::settings_changed(app, settings);
     crate::phone_link::settings_changed(app, settings);
+    crate::library_share::settings_changed(app);
     // Local-only mode switched on closes connections to MCP servers on other
     // computers and a preview that may reach the internet.
     crate::mcp_commands::settings_changed(app, settings);
@@ -2008,6 +2055,47 @@ mod tests {
     }
 
     #[test]
+    fn desktop_control_is_off_asks_and_allows_no_app_until_a_person_says_so() {
+        let prefs = DesktopControlPrefs::default();
+        assert!(!prefs.enabled && prefs.allowed_apps.is_empty());
+        assert_eq!(prefs.mode, ControlMode::Ask);
+        // A file written before desktop control existed reads as the default.
+        let old: AppSettings = serde_json::from_str(r#"{"seeded": true}"#).unwrap();
+        assert_eq!(old.desktop_control, prefs);
+        let text = serde_json::to_string(&AppSettings::default()).unwrap();
+        assert!(
+            text.contains(r#""desktopControl":{"enabled":false,"mode":"ask","allowedApps":[]}"#),
+            "{text}"
+        );
+        // Read from a backup, what may since have been narrowed is not trusted.
+        let wide = AppSettings {
+            desktop_control: DesktopControlPrefs {
+                enabled: true,
+                mode: ControlMode::Auto,
+                allowed_apps: vec![AllowedApp {
+                    key: "c:\\apps\\mail.exe".into(),
+                    name: "Mail".into(),
+                }],
+            },
+            ..AppSettings::default()
+        };
+        assert_eq!(recovered(wide).desktop_control, prefs);
+    }
+
+    #[test]
+    fn agent_cannot_write_desktop_control_settings() {
+        for key in [
+            "desktop_control",
+            "desktop_control.enabled",
+            "desktop_control.mode",
+            "Desktop_Control.allowedApps",
+        ] {
+            assert!(denied_reason(key).is_some(), "{key} must be user-only");
+            assert!(SettingKey::parse(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
     fn agent_cannot_write_screen_settings() {
         for key in [
             "screen",
@@ -2038,6 +2126,22 @@ mod tests {
                     .is_some_and(|n| n.to_string_lossy().contains(".damaged-"))
             })
             .collect()
+    }
+
+    /// The change a backup is missing may have been turning library sharing off.
+    #[test]
+    fn library_sharing_does_not_come_back_on_from_a_backup() {
+        let mut saved = AppSettings::default();
+        saved.library_sharing.enabled = true;
+        saved.library_sharing.workspaces = vec!["ws-1".to_string()];
+        let back = recovered(saved);
+        assert!(!back.library_sharing.enabled);
+        assert_eq!(
+            back.library_sharing.workspaces,
+            ["ws-1"],
+            "the choice is kept"
+        );
+        assert!(back.policy.local_only);
     }
 
     /// The one Local-only reading of downloads, the MCP pool, previews and sessions:
@@ -2139,6 +2243,7 @@ mod tests {
             loaded.policy.local_only,
             "fails closed until the user checks"
         );
+        assert!(!loaded.library_sharing.enabled);
         assert!(
             loaded.models.env_keys_migrated,
             "a removed key is not copied back"

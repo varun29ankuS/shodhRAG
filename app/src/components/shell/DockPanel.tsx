@@ -192,6 +192,7 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
       sendKey={snapshot.sendKey}
       approvalDock={waiting?.approval ? (
         <ApprovalPrompt
+          key={waiting.id}
           approval={waiting.approval}
           onDecide={(approved, forConversation, reviewToken) => decide(waiting.id, approved, forConversation, reviewToken)}
           compact

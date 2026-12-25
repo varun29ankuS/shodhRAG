@@ -679,7 +679,7 @@ export function SystemStatusStrip({
       >
         <SearchIcon className="w-4 h-4 shrink-0 text-shodh-text-muted" aria-hidden="true" />
         {!collapsed && (
-          <span className="flex-1 min-w-0 whitespace-normal break-words text-caption font-medium text-shodh-text-secondary">{tr('shell.systemStatusStrip.search')}{search.short}</span>
+          <span className="flex-1 min-w-0 truncate text-caption font-medium text-shodh-text-secondary">{tr('shell.systemStatusStrip.search')}{search.short}</span>
         )}
         {!collapsed && <Kbd shortcut="openSystemStatus" className="ms-auto" />}
         <ToneDot tone={search.tone} className={collapsed ? 'absolute top-1.5 end-1.5' : undefined} />

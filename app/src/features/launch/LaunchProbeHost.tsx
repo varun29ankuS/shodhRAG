@@ -49,10 +49,12 @@ import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
+import { CONTROL_SETTINGS } from '../../components/DesktopControlSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
 import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
 import { OPEN_INBOX_EVENT } from '../inbox/InboxButton';
+import { CONNECT_BUTTON, LIBRARY_SHARING_CARD } from '../libraryShare/shareModel';
 import { announceModelChange } from '../modelPicker/modelApi';
 import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
@@ -62,12 +64,15 @@ import { PROPERTY_POPOVER } from '../issues/PropertyPopover';
 import { listProjects } from '../tasks/historyApi';
 import { useWorkspaces } from '../workspaces/WorkspaceContext';
 import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
+import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
+import { showSampleStatus } from '../builtinModel/builtinApi';
+import type { BuiltInStatus } from '../builtinModel/builtinCard';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
@@ -117,8 +122,17 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
   ['own-api-refused', 'custom'],
 ]);
 
+/**
+ * Settings → Model's built-in model scenes (`launch_probe::BUILT_IN_SCENES`): the card at each
+ * step, from the sample status the probe sends.
+ */
+const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed']);
+
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
+
+/** Settings' Library sharing scenes (`launch_probe::LIBRARY_SHARING_SCENES`): the card, then how to connect an app. */
+const LIBRARY_SHARING_SCENES = new Set(['library-sharing', 'library-sharing-connect']);
 
 /** The scene of the Inbox notice for the removed sign-ins (`launch_probe::TOUR_SCENES`). */
 const INBOX_SCENE = 'inbox-sign-in-removed';
@@ -332,6 +346,15 @@ export function LaunchProbeHost(): null {
     }
     await whenShown(`[data-testid="${SIGN_IN_WARNING}"]`, block => block.scrollIntoView({ block: 'center' }));
   };
+  /** A built-in model scene: Settings at its Model section, the card in view. */
+  const showBuiltInScene = async () => {
+    requestSettingsSection('models');
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+    await whenShown(`[data-testid="${BUILT_IN_CARD}"]`, card => card.scrollIntoView({ block: 'center' }));
+  };
+  const showBuiltInSceneRef = useRef(showBuiltInScene);
+  showBuiltInSceneRef.current = showBuiltInScene;
+
   const showSignInSceneRef = useRef(showSignInScene);
   showSignInSceneRef.current = showSignInScene;
 
@@ -345,6 +368,8 @@ export function LaunchProbeHost(): null {
       if (payload.kind === 'show' && payload.view !== INBOX_SCENE) {
         document.querySelector<HTMLButtonElement>(OPEN_INBOX_BELL)?.click();
       }
+      // The built-in model card shows its sample in its own scenes only.
+      if (payload.kind === 'show') showSampleStatus(isRecord(payload.builtIn) ? (payload.builtIn as unknown as BuiltInStatus) : null);
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -433,6 +458,26 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && LIBRARY_SHARING_SCENES.has(payload.view)) {
+        // Settings → Tools & connections at Library sharing, with Claude Code's Connect clicked or not.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('tools');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        const wanted = payload.view === 'library-sharing-connect' ? 'false' : 'true';
+        void whenShownRef.current(`[data-testid="${LIBRARY_SHARING_CARD}"] [${CONNECT_BUTTON}="claude-code"]`, button => {
+          // Opened for its own scene, closed again for the card's.
+          if (button.getAttribute('aria-expanded') === wanted) button.click();
+          button.closest(`[data-testid="${LIBRARY_SHARING_CARD}"]`)?.scrollIntoView({ block: 'start' });
+        });
       } else if (payload.kind === 'show' && payload.view === 'settings-screen') {
         // Settings at its Screen part (the screen shortcut), as the section's menu opens it.
         reviewRef.current?.close();
@@ -448,6 +493,23 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-control') {
+        // Settings at its Desktop control part, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        // Where the system has no desktop control, the part above it is what there is to see.
+        void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+        void whenShownRef.current(`[data-testid="${CONTROL_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
         reviewRef.current?.close();
@@ -461,8 +523,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
-        // Settings → Model's sign-ins, or the Inbox on the removed sign-ins' notice.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, or the Inbox on the removed sign-ins' notice.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -475,6 +537,8 @@ export function LaunchProbeHost(): null {
         }
         if (payload.view === INBOX_SCENE) {
           if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (BUILT_IN_SCENES.has(payload.view)) {
+          void showBuiltInSceneRef.current();
         } else {
           void showSignInSceneRef.current(payload.view);
         }

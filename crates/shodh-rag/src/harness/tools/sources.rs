@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
-use super::{HostTool, ToolContext, ToolError, ToolOutput};
+use super::{HostTool, ShortTool, ToolContext, ToolError, ToolOutput};
 use crate::harness::events::RiskTier;
 use crate::storage::DocumentSourceRow;
 use crate::workspaces::path_within;
@@ -631,6 +631,12 @@ impl HostTool for ListSourcesTool {
          search_documents to restrict a search. With source_id (an id this tool listed), list the \
          indexed files of that source instead, and how many files of its folder are not indexed \
          and why; leave it out to list every source."
+    }
+    fn short(&self) -> Option<ShortTool> {
+        Some(ShortTool {
+            description: "List what is indexed: folders, notes and calendar, with counts. With source_id, list that source's files.",
+            arguments: &["source_id"],
+        })
     }
     fn schema(&self) -> Value {
         json!({

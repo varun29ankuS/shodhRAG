@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DrawPace, drawAtPace } from './drawPace';
 import { useConversations } from '../../hooks/useConversations';
 import { ConversationsUnavailable } from './ConversationsUnavailable';
 import type { ConversationMessage } from '../../hooks/useConversations';
@@ -7,6 +8,7 @@ import { normalizeViewTab, VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import type { AgentEventEnvelope, NavigationTarget } from '../agent/events';
 import { navigationFromEvent, publishTarget } from '../agent/navigation';
+import { approvalGuard } from '../agent/approvalGuard';
 import { recordAnswerVisuals } from '../visuals/recording';
 import {
   answerText,
@@ -16,10 +18,11 @@ import {
   reduceAll,
 } from '../agent/reducer';
 import type { TranscriptAction, TranscriptState } from '../agent/reducer';
-import { toAgentError } from '../agent/agentApi';
+import { BUILT_IN_EVENT, isBuiltInWait, toAgentError, useTauriEvent } from '../agent/agentApi';
+import { stopTarget } from '../agent/stopRun';
 import { useAgentSession } from '../agent/useAgentSession';
 import { useRuntimeSetup } from '../setup/runtimeSetupHost';
-import type { ContinueFrom, HistoryTurn } from '../agent/agentApi';
+import type { BuiltInWait, ContinueFrom, HistoryTurn } from '../agent/agentApi';
 import type { FocusThread } from '../focus/focusTypes';
 import { metadataWithThreads, threadsFromMetadata } from '../focus/threadStore';
 import { summaryPrompt } from '../focus/summary';
@@ -312,8 +315,27 @@ export interface SideRunInfo {
   label: string;
 }
 
-const ChatSessionContext = createContext<ChatSessionValue | null>(null);
+/**
+ * The chat session without what a running answer changes on every frame. What
+ * does not show the answer itself reads this, so the window, its sidebar and
+ * the view beside the chat are not drawn again for each piece of text.
+ */
+export type ChatShellValue = Omit<ChatSessionValue, 'messages' | 'liveRun'>;
 
+const NO_MESSAGES: ChatMessage[] = [];
+
+const ChatSessionContext = createContext<ChatSessionValue | null>(null);
+const ChatShellContext = createContext<ChatShellValue | null>(null);
+
+export function useChatShell(): ChatShellValue {
+  const value = useContext(ChatShellContext);
+  if (!value) {
+    throw new Error('useChatShell must be used inside <ChatSessionProvider>');
+  }
+  return value;
+}
+
+/** The whole session, with the running answer: read it only to show that answer. */
 export function useChatSession(): ChatSessionValue {
   const value = useContext(ChatSessionContext);
   if (!value) {
@@ -527,16 +549,14 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     }
   }, [publish, settleRun]);
 
+  const paceRef = useRef(new DrawPace());
   const enqueue = useCallback((live: LiveRun, action: TranscriptAction, immediate = false) => {
     if (live.settled) return;
     live.queue.push(action);
     if (immediate) {
       flush(live);
     } else if (live.frame === null) {
-      live.frame = requestAnimationFrame(() => {
-        live.frame = null;
-        flush(live);
-      });
+      drawAtPace(live, paceRef.current, () => flush(live));
     }
   }, [flush]);
 
@@ -700,10 +720,17 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     }
     // Lifecycle changes and the start of the answer's check are applied at
     // once; streamed content waits for the frame.
+    if (event.type === 'approval_requested') approvalGuard.asked(event.stepId);
     enqueue(live, event, appliesAtOnce(event.type));
   }, [enqueue, offer]);
 
   const api = useAgentSession(onEnvelope);
+  // The answer waits for a built-in model: it shows how far that is.
+  const onBuiltIn = useCallback(({ conversationId, model }: BuiltInWait) => {
+    const live = liveRef.current;
+    if (live && !live.settled && live.conversationId === conversationId) enqueue(live, { type: 'local_model', model }, true);
+  }, [enqueue]);
+  useTauriEvent(BUILT_IN_EVENT, isBuiltInWait, onBuiltIn);
 
   // Release the frame callback on unmount.
   useEffect(() => () => {
@@ -1050,11 +1077,17 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   const cancel = useCallback(() => {
     const live = liveRef.current;
     if (!live || live.settled) return;
-    const { sessionId, runId } = live;
+    const { runId } = live;
+    const target = stopTarget({ sessionId: live.sessionId, startKey: live.conversationId, sent: live.sent });
     live.stopped = true;
     enqueue(live, { type: 'local_interrupted', atMs: Date.now() }, true);
-    // Not sent yet: there is no run to stop, and `runAgent` sends nothing now.
-    if (sessionId === null || !live.sent) return;
+    // Not sent yet: there is no run to stop, and `runAgent` sends nothing now. A built-in
+    // model that starts for it is not needed any more.
+    if (target.kind === 'start') {
+      api.stopStart(target.key).catch(error => console.error('Stopping the start failed:', toAgentError(error).message));
+    }
+    if (target.kind !== 'run') return;
+    const { sessionId } = target;
     stoppingRef.current?.end();
     let timer: number | null = null;
     let end = () => {};
@@ -1078,6 +1111,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
   const approve = useCallback((stepId: string, approved: boolean, forConversation = false, reviewToken?: string) => {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
+    if (!approvalGuard.answer(stepId, approved)) return;
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
       .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));
@@ -1145,7 +1179,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
 
   const streamingConversationId = liveRun?.conversationId ?? null;
 
-  const value = useMemo<ChatSessionValue>(() => ({
+  const shell = useMemo<ChatShellValue>(() => ({
     conversations: conv.conversations,
     conversationsLoaded: conv.loaded,
     activeConversationId: conv.activeConversationId,
@@ -1158,10 +1192,8 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     pinConversation: conv.pinConversation,
     updateConversationMeta: conv.updateConversationMeta,
     detachWorkspace: conv.detachWorkspace,
-    messages: view.conversationId === conv.activeConversationId ? view.messages : [],
     isStreaming: streamingConversationId !== null && streamingConversationId === conv.activeConversationId,
     streamingConversationId,
-    liveRun,
     navigation,
     heldNavigation,
     goToHeldNavigation,
@@ -1184,14 +1216,19 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     releaseSideRun,
     updateThreads,
     updateFocusThreads: conv.updateFocusThreads,
-  }), [conv, view, streamingConversationId, liveRun, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
+  }), [conv, streamingConversationId, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
+
+  const messages = view.conversationId === conv.activeConversationId ? view.messages : NO_MESSAGES;
+  const value = useMemo<ChatSessionValue>(() => ({ ...shell, messages, liveRun }), [shell, messages, liveRun]);
 
   return (
-    <ChatSessionContext.Provider value={value}>
-      {children}
-      {conv.loadFailure && !conv.loadFailureSeen && (
-        <ConversationsUnavailable notice={conv.loadFailure} onContinue={conv.acknowledgeLoadFailure} />
-      )}
-    </ChatSessionContext.Provider>
+    <ChatShellContext.Provider value={shell}>
+      <ChatSessionContext.Provider value={value}>
+        {children}
+        {conv.loadFailure && !conv.loadFailureSeen && (
+          <ConversationsUnavailable notice={conv.loadFailure} onContinue={conv.acknowledgeLoadFailure} />
+        )}
+      </ChatSessionContext.Provider>
+    </ChatShellContext.Provider>
   );
 }

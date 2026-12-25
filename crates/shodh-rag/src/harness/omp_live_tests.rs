@@ -30,7 +30,7 @@ const LOCAL_SERVER_PORTS: [u16; 5] = [11434, 8080, 1234, 4317, 4318];
 /// discovery reads model metadata from.
 const UNAVOIDABLE: [&str; 2] = ["api.anthropic.com:443", "catalog.stencil.so:443"];
 
-type Log = Arc<Mutex<Vec<String>>>;
+pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
 fn record(log: &Log, entry: String) {
     log.lock().unwrap_or_else(|e| e.into_inner()).push(entry);
@@ -193,7 +193,7 @@ async fn refusing_network(log: &Log) -> u16 {
 }
 
 /// The refusing proxy alone (its port), without the canaries' fixed ports.
-async fn refusing_proxy(log: &Log) -> u16 {
+pub(crate) async fn refusing_proxy(log: &Log) -> u16 {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = proxy.local_addr().unwrap().port();
     refuse_all(proxy, log.clone(), "proxy".into());
@@ -205,7 +205,7 @@ fn spec(data: &std::path::Path, provider: u16, proxy: u16, code: Option<CodeFold
     spec_with(binary, data, provider, proxy, code)
 }
 
-fn spec_with(
+pub(crate) fn spec_with(
     binary: std::path::PathBuf,
     data: &std::path::Path,
     provider: u16,
@@ -307,7 +307,7 @@ fn reply(frames: &[Value]) -> String {
         .collect()
 }
 
-fn assert_only_the_provider_was_contacted(network: &Log) {
+pub(crate) fn assert_only_the_provider_was_contacted(network: &Log) {
     let contacted = entries(network);
     let unexpected: Vec<&String> = contacted
         .iter()
@@ -388,7 +388,18 @@ async fn sessions_contact_only_the_configured_provider_and_ignore_the_folders_mo
 
 /// A scripted Anthropic provider whose first answer calls `tool` and whose
 /// next answers are text. Logs the tools each request offered.
-async fn calling_provider(log: Log, tool: &'static str) -> u16 {
+async fn calling_provider(log: Log, tool: &'static str, arguments: &'static str) -> u16 {
+    calling_provider_while(log, tool, arguments, |number, _| number == 1).await
+}
+
+/// The same, but it calls `tool` whenever `calls` holds for the request's number (from 1)
+/// and the request.
+async fn calling_provider_while(
+    log: Log,
+    tool: &'static str,
+    arguments: &'static str,
+    calls: fn(usize, &Value) -> bool,
+) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let answered = Arc::new(Mutex::new(0usize));
@@ -412,13 +423,14 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
                     .filter_map(|t| t["name"].as_str())
                     .collect();
                 record(&log, format!("tools {}", offered.join(",")));
-                let first = {
+                let number = {
                     let mut answered = answered.lock().unwrap_or_else(|e| e.into_inner());
                     *answered += 1;
-                    *answered == 1
+                    *answered
                 };
                 let model = request["model"].as_str().unwrap_or_default().to_string();
-                let body = if first {
+                let body = if calls(number, &request) {
+                    let call_id = format!("toolu_{number}");
                     let events = [
                         (
                             "message_start",
@@ -426,11 +438,11 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
                         ),
                         (
                             "content_block_start",
-                            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": tool, "input": {}}}),
+                            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": call_id, "name": tool, "input": {}}}),
                         ),
                         (
                             "content_block_delta",
-                            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"q\":\"x\"}"}}),
+                            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": arguments}}),
                         ),
                         (
                             "content_block_stop",
@@ -457,9 +469,15 @@ async fn calling_provider(log: Log, tool: &'static str) -> u16 {
 }
 
 /// A host tool that records its calls, loaded as `load_mode`.
-struct Ping {
-    calls: Arc<Mutex<Vec<Value>>>,
-    load_mode: crate::harness::protocol::ToolLoadMode,
+pub(crate) struct Ping {
+    pub(crate) calls: Arc<Mutex<Vec<Value>>>,
+    pub(crate) load_mode: crate::harness::protocol::ToolLoadMode,
+    pub(crate) schema: Value,
+}
+
+/// One text, which may be left out.
+pub(crate) fn ping_schema() -> Value {
+    json!({"type": "object", "properties": {"q": {"type": "string"}}})
 }
 
 #[async_trait::async_trait]
@@ -477,7 +495,7 @@ impl crate::harness::tools::HostTool for Ping {
         "Ping the probe."
     }
     fn schema(&self) -> Value {
-        json!({"type": "object", "properties": {"q": {"type": "string"}}})
+        self.schema.clone()
     }
     fn tier(&self) -> crate::harness::RiskTier {
         crate::harness::RiskTier::Read
@@ -518,7 +536,7 @@ async fn ping_in_code_session(
     use crate::harness::{AgentEvent, AgentHarness};
 
     let log: Log = Arc::default();
-    let port = calling_provider(log.clone(), "probe__ping").await;
+    let port = calling_provider(log.clone(), "probe__ping", r#"{"q":"x"}"#).await;
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("main.rs"), "fn main() {}").unwrap();
     let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
@@ -527,6 +545,7 @@ async fn ping_in_code_session(
         .register(Arc::new(Ping {
             calls: calls.clone(),
             load_mode,
+            schema: ping_schema(),
         }))
         .unwrap();
     let profile = AgentProfile {
@@ -628,17 +647,172 @@ async fn code_sessions_offer_discoverable_host_tools_by_name() {
     assert_eq!(calls, [json!({"q": "x"})]);
 }
 
+/// Models leave an optional argument out as `null` (`"sources": null`). A small context's
+/// short schema has to let such a call through, as the full one does
+/// ([`super::tools::nullable_optionals`]).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_null_argument_reaches_the_tool_of_a_small_context() {
+    use crate::harness::profile::AgentProfile;
+    use crate::harness::session::{OmpSession, SessionConfig};
+    use crate::harness::tools::ToolRegistry;
+    use crate::harness::{AgentEvent, AgentHarness};
+
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+    let call = r#"{"q":"x","sources":null,"limit":null}"#;
+    let port = calling_provider(Arc::default(), "probe__ping", call).await;
+    let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(Arc::new(Ping {
+            calls: calls.clone(),
+            load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "q": {"type": "string"},
+                    "sources": {"type": "array", "items": {"type": "string"}},
+                    "limit": {"type": "integer", "minimum": 1}
+                },
+                "required": ["q"]
+            }),
+        }))
+        .unwrap();
+    let profile = AgentProfile {
+        allowed_tools: vec!["probe__ping".into()],
+        ..AgentProfile::assistant().for_small_context()
+    };
+    let (session, mut events) = OmpSession::start(SessionConfig {
+        launch: spec_with(binary, data.path(), port, 9, None),
+        profile,
+        registry: Arc::new(registry),
+        audit: None,
+        grounding: None,
+        code: None,
+    })
+    .await
+    .unwrap();
+    session.prompt("Ping the probe.", None).await.unwrap();
+    let mut seen = Vec::new();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(event) = events.recv().await {
+            let finished = matches!(event, AgentEvent::RunFinished { .. });
+            seen.push(event);
+            if finished {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    session.shutdown().await;
+    let calls = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(calls, [json!({"q": "x"})], "{seen:?}");
+}
+
+/// Past its calls a small model is told to answer in the user's turn, and reads that before
+/// it goes on; one that still calls loses its tools for that answer. The next question has
+/// them again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_small_context_past_its_budget_answers_without_tools() {
+    use crate::harness::profile::AgentProfile;
+    use crate::harness::session::{OmpSession, SessionConfig, ANSWER_NOW};
+    use crate::harness::tools::ToolRegistry;
+    use crate::harness::{AgentEvent, AgentHarness, RunStatus};
+
+    /// The last message says it, after the refused call's result.
+    fn told(request: &Value) -> bool {
+        let last = request["messages"].as_array().and_then(|m| m.last());
+        last.is_some_and(|m| m["role"] == "user" && m.to_string().contains(ANSWER_NOW))
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let binary = live_binary(data.path()).await;
+    // Two calls run and one is refused; then the answer, or one more call that costs the
+    // tools and the answer without them.
+    let answers_when_told: fn(usize, &Value) -> bool = |_, request| !told(request);
+    let answers_without_tools: fn(usize, &Value) -> bool =
+        |_, request| request["tools"].as_array().is_some_and(|t| !t.is_empty());
+    let with = "tools probe__ping";
+    for (name, calls_on, want) in [
+        ("told", answers_when_told, vec![with; 4]),
+        (
+            "withdrawn",
+            answers_without_tools,
+            vec![with, with, with, with, "tools "],
+        ),
+    ] {
+        let log: Log = Arc::default();
+        let port =
+            calling_provider_while(log.clone(), "probe__ping", r#"{"q":"x"}"#, calls_on).await;
+        let calls: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(Arc::new(Ping {
+                calls: calls.clone(),
+                load_mode: crate::harness::protocol::ToolLoadMode::Essential,
+                schema: ping_schema(),
+            }))
+            .unwrap();
+        let profile = AgentProfile {
+            allowed_tools: vec!["probe__ping".into()],
+            max_tool_calls: 2,
+            ..AgentProfile::assistant().for_small_context()
+        };
+        let data = data.path().join(name);
+        std::fs::create_dir_all(&data).unwrap();
+        let (session, mut events) = OmpSession::start(SessionConfig {
+            launch: spec_with(binary.clone(), &data, port, 9, None),
+            profile,
+            registry: Arc::new(registry),
+            audit: None,
+            grounding: None,
+            code: None,
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            session.prompt("Ping the probe.", None).await.unwrap();
+            let finished = tokio::time::timeout(Duration::from_secs(120), async {
+                while let Some(event) = events.recv().await {
+                    if let AgentEvent::RunFinished { status, error, .. } = event {
+                        return Some((status, error));
+                    }
+                }
+                None
+            })
+            .await
+            .unwrap();
+            assert_eq!(finished, Some((RunStatus::Completed, None)), "{name}");
+        }
+        session.shutdown().await;
+        let want: Vec<&str> = want.iter().chain(&want).copied().collect();
+        let offered: Vec<String> = entries(&log)
+            .into_iter()
+            .filter(|e| e.starts_with("tools "))
+            .collect();
+        assert_eq!(offered, want, "{name}");
+        assert_eq!(
+            calls.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            4,
+            "{name}"
+        );
+    }
+}
+
 /// The omp binary of the long-prompt check: `SHODH_OMP_PATH`, else the
 /// pinned release downloaded into `data` as setup does ([`fetch_omp`],
 /// checked against the pinned SHA-256), so CI needs no copy of the version
 /// or the hash.
 ///
 /// [`fetch_omp`]: super::sidecar::fetch_omp
-async fn live_binary(data: &std::path::Path) -> std::path::PathBuf {
+pub(crate) async fn live_binary(data: &std::path::Path) -> std::path::PathBuf {
     match std::env::var_os("SHODH_OMP_PATH") {
         Some(path) => std::path::PathBuf::from(path),
         None => {
-            super::sidecar::fetch_omp(data, &|_, _| {})
+            super::sidecar::fetch_omp(data, &|_| {})
                 .await
                 .expect("downloading the pinned omp release")
                 .path
@@ -817,6 +991,74 @@ async fn chat_completions_server(calls: Arc<Mutex<Vec<ChatCall>>>) -> u16 {
     port
 }
 
+/// Against the real agent runtime, in a folder where it has saved no model list yet (a
+/// fresh install): a model of LM Studio and one of Ollama, written to `models.yml` as the
+/// app writes them, answer. omp looks a session's model up before it asks a local server
+/// for its models, and ended with "Model … not found".
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the omp binary at SHODH_OMP_PATH, or the network to download it"]
+async fn a_local_servers_model_answers_on_a_fresh_install() {
+    use super::local_server::{api_root, LocalServers};
+    use crate::llm::ApiProvider;
+    let network: Log = Arc::default();
+    let proxy = refusing_proxy(&network).await;
+    for (provider, api, var, path) in [
+        (
+            ProviderId::LmStudio,
+            ApiProvider::LmStudio,
+            super::model::LM_STUDIO_URL_VAR,
+            "/v1",
+        ),
+        (ProviderId::Ollama, ApiProvider::Ollama, "OLLAMA_HOST", ""),
+    ] {
+        let calls: Arc<Mutex<Vec<ChatCall>>> = Arc::default();
+        let port = chat_completions_server(calls.clone()).await;
+        let data = tempfile::tempdir().unwrap();
+        let binary = live_binary(data.path()).await;
+        let model = "local-model:4b";
+        let address = format!("http://127.0.0.1:{port}{path}");
+        let mut servers = LocalServers::new();
+        let base = api_root(provider, &address).unwrap();
+        servers.add(provider, base, false, model, None);
+        let layout = OmpLayout::new(data.path());
+        layout
+            .write_models_config(servers.add_to(None).as_ref())
+            .unwrap();
+
+        let selected = super::model::select_model(
+            &crate::llm::LLMMode::External {
+                provider: api,
+                api_key: String::new(),
+                model: model.into(),
+            },
+            |_| None,
+        )
+        .unwrap();
+        let mut launch = spec_with(binary, data.path(), port, proxy, None);
+        launch
+            .model
+            .env
+            .retain(|(name, _)| !name.starts_with("ANTHROPIC_"));
+        launch
+            .model
+            .env
+            .push((var.to_string(), EnvValue::Plain(address)));
+        launch.model.model_arg = selected.model_arg;
+        launch.model.provider_label = selected.provider_label;
+
+        let frames = run_prompt(&launch, "agent_end").await;
+        assert_eq!(reply(&frames), "hi there", "{provider:?}");
+        let seen = calls.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert!(
+            seen.iter()
+                .any(|c| c.body["model"] == model
+                    && c.line.starts_with("POST /v1/chat/completions ")),
+            "{provider:?}: {seen:#?}"
+        );
+    }
+    assert_only_the_provider_was_contacted(&network);
+}
+
 /// Against the real agent runtime: an OpenAI-compatible endpoint written to omp's
 /// `models.yml` the way the app writes it is called through chat completions (not
 /// the Responses API) at its address, with the key from the session's environment
@@ -848,7 +1090,7 @@ async fn an_openai_compatible_endpoint_answers_through_chat_completions() {
     }];
     endpoint.add_by_id("by-id-model").unwrap();
     let layout = super::sidecar::OmpLayout::new(data.path());
-    let config = models_config(std::slice::from_ref(&endpoint));
+    let config = models_config(std::slice::from_ref(&endpoint), None);
     layout.write_models_config(config.as_ref()).unwrap();
     let written = std::fs::read_to_string(layout.models_config()).unwrap();
     assert!(!written.contains("sk-live-own"), "the key is never written");

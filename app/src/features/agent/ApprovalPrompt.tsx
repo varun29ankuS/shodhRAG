@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { StepApproval } from './reducer';
@@ -123,6 +123,7 @@ interface ApprovalPromptProps {
  * a destructive step focuses Deny, so approving it is always deliberate.
  */
 export function ApprovalPrompt({ approval, onDecide, compact = false }: ApprovalPromptProps) {
+  const promptRef = useRef<HTMLDivElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
   const pending = approval.decision === 'pending';
@@ -142,6 +143,13 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
   // The whole list is rendered below, so this prompt may send the token.
   const reviewToken = reviewTokenFor(approval.preview, true);
 
+  // The dock may still be scrolled to the end of the prompt before: what is asked is
+  // shown before the buttons that answer it.
+  useLayoutEffect(() => {
+    const dock = promptRef.current?.parentElement;
+    if (dock) dock.scrollTop = 0;
+  }, []);
+
   useEffect(() => {
     if (!pending) return;
     if (isTextEntry(document.activeElement)) return;
@@ -158,8 +166,13 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
 
   return (
     <div
+      ref={promptRef}
       role="group"
       aria-label={`Approval needed: ${approval.label}`}
+      // A key held down answers one prompt, not the ones that follow it.
+      onKeyDown={e => {
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLButtonElement) e.preventDefault();
+      }}
       className={cn(
         'ask-rise rounded-xl border bg-shodh-surface flex flex-col gap-2.5',
         destructive ? 'border-shodh-error/60' : 'border-shodh-warning/60',
@@ -253,7 +266,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
           type="button"
           onClick={() => onDecide(true, false, reviewToken)}
           className={cn(
-            'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
+            'approval-settle inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
             destructive
               ? 'bg-shodh-error text-white hover:opacity-90'
               : 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover',
@@ -270,7 +283,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
             title="Shodh will not ask again for this in this conversation. Closing the conversation ends it."
             aria-describedby={allowanceNote ? allowanceNoteId : undefined}
             className={cn(
-              'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text bg-shodh-raised-2 hover:bg-shodh-pressed transition-colors duration-micro',
+              'approval-settle inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text bg-shodh-raised-2 hover:bg-shodh-pressed transition-colors duration-micro',
               FOCUS_RING,
             )}
           >

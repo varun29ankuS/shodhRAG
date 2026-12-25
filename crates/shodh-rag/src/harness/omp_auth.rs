@@ -427,7 +427,7 @@ pub fn command(
         .env_clear()
         .current_dir(&layout.temp)
         .kill_on_drop(true);
-    for (name, value) in accounts_env(layout, |n| std::env::var(n).ok()) {
+    for (name, value) in accounts_env(layout, crate::appimage::system_var) {
         command.env(name, value.as_str());
     }
     #[cfg(windows)]

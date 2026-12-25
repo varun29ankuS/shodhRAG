@@ -76,6 +76,8 @@ const ENTRIES: readonly DescribedEvent[] = [
   },
   { eventType: 'settings_change', payload: { action: 'tables_preferences_change', old: { dailyCallCap: 30, diagnostics: false }, new: { dailyCallCap: 60, diagnostics: false }, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'code_mode_change', old: false, new: true, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'library_sharing_change', old: false, new: true, workspaces: ['Thesis'], via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'library_sharing_change', old: true, new: true, workspaces: ['Thesis', 'Papers'], via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'default_mode_change', old: 'ask', new: 'acceptEdits', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'close_to_tray', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'agent_idle_minutes', old: 10, new: 0, via: 'ui' } },
@@ -83,6 +85,10 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'screen_enabled', old: false, new: true, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'screen_shortcut', old: 'Ctrl+Alt+Space', new: 'Ctrl+Alt+K', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'screen_blocked_apps', old: [], new: ['Slack', 'Microsoft Teams'], via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'desktop_control_enabled', old: false, new: true, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'desktop_control_mode', old: 'ask', new: 'auto', via: 'prompt' } },
+  { eventType: 'settings_change', payload: { action: 'desktop_control_app', old: null, new: 'Notepad', via: 'prompt' } },
+  { eventType: 'settings_change', payload: { action: 'desktop_control_app', old: 'Notepad', new: null, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'check_for_updates', old: true, new: false, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'app_update_install', old: '0.0.10', new: '0.0.11', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'memory_learning_stop', old: 'auto', new: 'off', discarded: 3, via: 'ui' } },
@@ -191,11 +197,58 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'clear_all_documents', outcome: 'refused', reason: 'Your phone cannot do this. Use Shodh on your computer.' } },
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'read_source_page', outcome: 'failed' } },
   { eventType: 'phone_link', payload: { device: 'Pixel 8', command: 'remove', outcome: 'done' } },
+  // The library shared with other AI apps
+  { eventType: 'library_request', payload: { client: 'claude-code', tool: 'connect', outcome: 'done', documents: 0 } },
+  { eventType: 'library_request', payload: { client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 3 } },
+  { eventType: 'library_request', payload: { client: 'cursor', tool: 'read_document', outcome: 'refused', reason: 'No shared document has this id.' } },
+  { eventType: 'library_request', payload: { client: 'cursor', tool: 'list_documents', outcome: 'failed' } },
+  { eventType: 'library_request', payload: { client: 'Unknown app', tool: 'unknown', outcome: 'stopped' } },
   // The screen shortcut: a read, and screen text sent to a model
   { eventType: 'screen_read', payload: { action: 'read', app: 'Google Chrome', method: 'accessibility', words: 214 } },
   { eventType: 'screen_read', payload: { action: 'read', app: 'Preview', method: 'ocr', words: 88 } },
   { eventType: 'screen_read', payload: { action: 'sent', app: 'Google Chrome', words: 214, model: 'nemotron-3-super-120b-a12b:free', provider: 'openrouter' } },
+  // Desktop control: an app opened, a person's answers, actions and how they ended
+  { eventType: 'screen_control', payload: { action: 'open', app: 'Notepad', result: 'done' } },
+  { eventType: 'screen_control', payload: { action: 'open', app: 'KeePass', result: 'refused' } },
+  ...['allow', 'always', 'auto', 'deny'].map(answer => ({ eventType: 'screen_control', payload: { action: 'permission', app: 'Notepad', answer } })),
+  { eventType: 'screen_control', payload: { action: 'ask', app: 'Mail', element: 'Send', kind: 'press', answer: 'allow' } },
+  ...['press', 'set_text', 'choose', 'scroll', 'key'].map(kind => ({
+    eventType: 'screen_control',
+    payload: { action: 'act', app: 'Notepad', element: 'Text editor', role: 'edit', kind, result: 'done' },
+  })),
+  ...['no_change', 'not_confirmed', 'stopped', 'declined', 'refused', 'stale', 'limit', 'failed'].map(result => ({
+    eventType: 'screen_control',
+    payload: { action: 'act', app: 'Notepad', element: null, role: 'button', kind: 'press', result },
+  })),
 ];
+
+test('a library sharing change says what is shared, and the switch only when it moved', () => {
+  const said = (old: boolean, now: boolean, workspaces: string[]) =>
+    sentenceText(describeEvent({ eventType: 'settings_change', payload: { action: 'library_sharing_change', old, new: now, workspaces, via: 'ui' } }));
+  assert.equal(said(false, true, []), 'Settings changed · Library sharing: Off → On · No workspace shared');
+  assert.equal(said(true, true, ['Thesis', 'Papers']), 'Settings changed · Library sharing · Shared: Thesis, Papers');
+  assert.equal(said(true, false, ['Thesis']), 'Settings changed · Library sharing: On → Off');
+});
+
+test('a library request names the other app as its own claim, and what it did in words', () => {
+  const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'library_request', payload }));
+  assert.equal(said({ client: 'claude-code', tool: 'connect', outcome: 'done', documents: 0 }), 'Another app (claude-code) · Connected');
+  assert.equal(said({ client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 1 }), 'Another app (claude-code) · Searched the library · Passages from 1 document');
+  assert.equal(said({ client: 'claude-code', tool: 'search_library', outcome: 'done', documents: 0 }), 'Another app (claude-code) · Searched the library · Nothing found');
+  assert.equal(said({ client: 'cursor', tool: 'constructor', outcome: 'refused' }), 'Another app (cursor) · Asked for something Shodh does not share · Refused');
+  // Every tool the server offers has words.
+  const rust = readFileSync(join(crateSrc, 'library_mcp', 'library.rs'), 'utf8');
+  const tools = [...rust.matchAll(/pub const (?:SEARCH_LIBRARY|READ_DOCUMENT|LIST_DOCUMENTS|CONNECT): &str = "([a-z_]+)";/g)].map(m => m[1]);
+  assert.equal(tools.length, 4);
+  for (const tool of tools) assert.doesNotMatch(said({ client: 'a', tool, outcome: 'done' }), /does not share/, tool);
+});
+
+test('desktop control names the app, the element, what was done and how it ended', () => {
+  const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'screen_control', payload }));
+  assert.equal(said({ action: 'act', app: 'Mail', element: 'Subject', kind: 'set_text', result: 'done' }), 'Typed in · “Subject” · Mail');
+  assert.equal(said({ action: 'act', app: 'Mail', element: 'Send', kind: 'press', result: 'declined' }), 'Pressed · “Send” · Mail · you said no');
+  assert.equal(said({ action: 'permission', app: 'Mail', answer: 'always' }), 'You allowed control · Mail · always');
+});
 
 test('a screen read names the app, the words and how it was read, never the window', () => {
   const said = (payload: Record<string, unknown>) => sentenceText(describeEvent({ eventType: 'screen_read', payload }));
@@ -273,10 +326,12 @@ test('every action the Rust code records has an example entry with a sentence', 
     // Connector and memory helpers: `audit_change(&audit, "slack_connect", …)`.
     /audit_change\(\s*&?[\w.:<>()]+,\s*"([a-z_]+)"/g,
     /control_payload\(\s*"([a-z_]+)"/g,
+    /settings_changed\(\s*&?[\w.]+,\s*"([a-z_]+)"/g,
     /source_change(?:_record)?\(\s*"([a-z_]+)"/g,
   ];
   // Telegram's "typing…" indicator is a Bot API call, not an audit entry.
-  const notAudit = new Set(['typing']);
+  // The others are what the tests of `desktop_act` ask it to do.
+  const notAudit = new Set(['typing', 'press', 'set_text', 'scroll', 'wait', 'key', 'dance']);
   const actions = new Set<string>();
   for (const file of [...rustFiles(tauriSrc), ...rustFiles(crateSrc)]) {
     const source = readFileSync(file, 'utf8');

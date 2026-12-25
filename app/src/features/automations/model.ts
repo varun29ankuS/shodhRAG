@@ -463,7 +463,7 @@ export function poolOf(model: ModelRef): string {
   return model.provider;
 }
 
-const LOCAL_PROVIDERS: readonly ProviderId[] = ['lmstudio', 'ollama'];
+const LOCAL_PROVIDERS: readonly ProviderId[] = ['builtin', 'lmstudio', 'ollama'];
 
 /** The tag next to the automations' model: whose limit it counts against, in a word or two. */
 export function limitTag(model: ModelRef | null, chat: ModelRef | null): { label: string; tooltip: string } {

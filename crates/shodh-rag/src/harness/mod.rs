@@ -19,6 +19,7 @@ pub mod error;
 pub mod events;
 pub mod grounding;
 pub mod lmstudio;
+pub mod local_server;
 pub mod mcp;
 pub mod model;
 pub mod model_catalog;
@@ -29,7 +30,7 @@ pub mod modes;
 pub mod omp;
 pub mod omp_auth;
 #[cfg(test)]
-mod omp_live_tests;
+pub(crate) mod omp_live_tests;
 pub mod profile;
 pub mod protocol;
 pub mod provider_error;
@@ -49,8 +50,8 @@ pub use profile::AgentProfile;
 pub use provider_error::{ProviderError, ProviderErrorKind};
 pub use session::{CodeSession, OmpSession, SessionConfig};
 pub use sidecar::{
-    fetch_omp, pinned_size, resolve_binary_path, verify_binary, FetchProgress, InstalledRuntime,
-    LaunchSpec, OmpLayout, Thinking, OMP_VERSION, RUNTIME_SOURCE,
+    fetch_omp, pinned_size, resolve_binary_path, verify_binary, FetchProgress, Fetching,
+    InstalledRuntime, LaunchSpec, OmpLayout, Thinking, OMP_VERSION, RUNTIME_SOURCE,
 };
 
 /// One agent session as the app sees it. `OmpSession` is the production

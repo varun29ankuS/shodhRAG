@@ -9,6 +9,8 @@
 //! they take the index lock, and the pause is kept across restarts. Agent
 //! answers and reminders are not paused.
 
+mod tray_host;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -63,8 +65,9 @@ const RESUME_LABEL: &str = "Resume indexing";
 pub struct BackgroundState {
     /// Quit was chosen: let the main window close.
     quitting: AtomicBool,
-    /// The tray icon exists. Without it a hidden window could not be
-    /// brought back, so closing then quits as usual.
+    /// The tray icon exists. Without it, or on a Linux desktop that shows no
+    /// tray icons ([`tray_host::present`]), a hidden window could not be
+    /// brought back from there, so closing then quits as usual.
     tray_ready: AtomicBool,
     /// Whether indexing is paused: the switch the engine's indexing state
     /// shares ([`shodh_rag::indexing::PauseSwitch`]).
@@ -106,6 +109,11 @@ impl BackgroundState {
                 tracing::warn!(error = %e, "could not relabel the tray pause item");
             }
         }
+    }
+
+    /// Whether the user can see the tray icon now.
+    fn tray_available(&self) -> bool {
+        self.tray_ready.load(Ordering::SeqCst) && tray_host::present()
     }
 
     /// Wait while indexing is paused. Call before taking the index lock for
@@ -222,7 +230,7 @@ pub fn started_in_background() -> bool {
 /// Where closing the main window takes it: the tray (with the settings
 /// store and settings, to explain it the first time), or closed.
 fn close_to_tray(app: &AppHandle, state: &BackgroundState) -> Option<(SettingsStore, AppSettings)> {
-    if !state.tray_ready.load(Ordering::SeqCst) {
+    if !state.tray_available() {
         return None;
     }
     let store = match crate::profile::app_data_dir(app) {
@@ -304,6 +312,8 @@ pub struct BackgroundStatus {
     /// Task Manager), not from the settings file.
     pub start_with_windows: bool,
     pub paused: bool,
+    /// Whether this desktop shows the tray icon; without it, closing quits.
+    pub tray_available: bool,
     /// See [`crate::app_settings::BackgroundPrefs::agent_idle_minutes`].
     pub agent_idle_minutes: u32,
 }
@@ -323,6 +333,7 @@ fn status(app: &AppHandle, settings: &AppSettings) -> BackgroundStatus {
         close_to_tray: settings.background.close_to_tray,
         start_with_windows,
         paused: app.state::<BackgroundState>().is_paused(),
+        tray_available: app.state::<BackgroundState>().tray_available(),
         agent_idle_minutes: settings.background.agent_idle_minutes,
     }
 }
@@ -391,6 +402,66 @@ pub async fn set_agent_idle_minutes(
     Ok(status(&app, &settings))
 }
 
+/// The `Exec` line of a desktop entry that starts `program` in the background,
+/// quoted as the Desktop Entry Specification asks: the program in double
+/// quotes with `"`, `` ` ``, `$` and `\` escaped, once more for the file's own
+/// escapes, and `%` doubled. `None` for a path the line cannot hold.
+#[cfg(any(target_os = "linux", test))]
+fn startup_exec(program: &str) -> Option<String> {
+    if program.contains(char::is_control) {
+        return None;
+    }
+    let mut quoted = String::with_capacity(program.len());
+    for c in program.chars() {
+        match c {
+            '\\' => quoted.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                quoted.push_str(r"\\");
+                quoted.push(c);
+            }
+            '%' => quoted.push_str("%%"),
+            c => quoted.push(c),
+        }
+    }
+    Some(format!("Exec=\"{quoted}\" {BACKGROUND_FLAG}"))
+}
+
+/// The autostart plugin writes the program's path into the entry as it is, so
+/// one with a space (an AppImage in a folder of the user's) starts nothing:
+/// write its `Exec` line again, quoted. The path is the plugin's: the
+/// AppImage's file, else this program.
+#[cfg(target_os = "linux")]
+fn quote_startup_entry(app: &AppHandle) -> Result<(), String> {
+    let program = match app.env().appimage {
+        Some(image) => std::path::PathBuf::from(image),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let exec = program
+        .to_str()
+        .and_then(startup_exec)
+        .ok_or_else(|| format!("{} cannot be put in it", program.display()))?;
+    let entry = app
+        .path()
+        .home_dir()
+        .map_err(|e| e.to_string())?
+        .join(".config")
+        .join("autostart")
+        .join(format!("{AUTOSTART_ENTRY}.desktop"));
+    let failed = |e: std::io::Error| format!("{} ({e})", entry.display());
+    let text = std::fs::read_to_string(&entry).map_err(failed)?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("Exec=") {
+                exec.as_str()
+            } else {
+                line
+            }
+        })
+        .collect();
+    std::fs::write(&entry, lines.join("\n") + "\n").map_err(failed)
+}
+
 /// Add or remove the "start with Windows" entry. User-only.
 #[tauri::command]
 pub async fn set_start_with_windows(
@@ -413,6 +484,16 @@ pub async fn set_start_with_windows(
         launcher.disable()
     };
     result.map_err(|e| format!("Could not change the startup entry: {e}"))?;
+    #[cfg(target_os = "linux")]
+    if enabled {
+        if let Err(e) = quote_startup_entry(&app) {
+            // An entry that may start nothing is not left behind.
+            if let Err(e) = launcher.disable() {
+                tracing::warn!(error = %e, "the startup entry could not be removed");
+            }
+            return Err(format!("Could not change the startup entry: {e}"));
+        }
+    }
     if before != enabled {
         audit.record(AuditRecord::new(
             AuditEventType::SettingsChange,
@@ -428,6 +509,25 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn the_startup_entry_quotes_the_programs_path() {
+        assert_eq!(
+            startup_exec("/usr/bin/Shodh").unwrap(),
+            r#"Exec="/usr/bin/Shodh" --background"#
+        );
+        assert_eq!(
+            startup_exec("/home/me/My Apps/Shodh_amd64.AppImage").unwrap(),
+            r#"Exec="/home/me/My Apps/Shodh_amd64.AppImage" --background"#
+        );
+        // As the file holds it: `\\` is read as one backslash, which then
+        // escapes the character after it inside the quotes.
+        assert_eq!(
+            startup_exec(r#"/a$b`c"d\e/100%"#).unwrap(),
+            r#"Exec="/a\\$b\\`c\\"d\\\\e/100%%" --background"#
+        );
+        assert!(startup_exec("/a\nb").is_none());
+    }
 
     #[tokio::test]
     async fn paused_work_waits_until_resumed() {

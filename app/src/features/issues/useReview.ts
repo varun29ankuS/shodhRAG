@@ -8,8 +8,8 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { tr } from '../../i18n/tr';
 import { notify } from '../../lib/notify';
-import { VIEW_CACHE_KEYS, dropViewCacheOn, readViewCache, refreshViewCache } from '../../lib/viewCache';
-import { NO_STRIP, REVIEW_UNDO_MS, stripReducer } from './review';
+import { VIEW_CACHE_KEYS, dropViewCache, readViewCache, viewCacheTicket, writeViewCacheIfCurrent } from '../../lib/viewCache';
+import { REVIEW_UNDO_MS, REVIEW_WAIT_MS, firstStrip, stripReducer } from './review';
 import type { ReviewFinding, ReviewToday, StripState } from './review';
 import { REVIEW_CHANGED_EVENT, reviewApply, reviewDismiss, reviewRunNow, reviewToday, reviewUnapply, reviewUndismiss } from './reviewApi';
 
@@ -32,20 +32,58 @@ function hideRun(runId: string): void {
   }
 }
 
-/** The last answer is kept while nothing changes, so reopening Tasks draws the strip at once. */
-function watchReview(): void {
-  dropViewCacheOn(VIEW_CACHE_KEYS.tasksReview, onChange =>
-    Promise.all([listen(REVIEW_CHANGED_EVENT, onChange), listen('calendar-changed', onChange)]));
-}
-
-function firstState(): StripState {
-  const today = readViewCache<ReviewToday>(VIEW_CACHE_KEYS.tasksReview);
-  if (!today) return NO_STRIP;
-  // The read on mount is still the one that opens it.
-  return { ...stripReducer(NO_STRIP, { type: 'read', today, hiddenRun: hiddenRun(), asked: false }), opened: false };
-}
-
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const knownReview = () => readViewCache<ReviewToday>(VIEW_CACHE_KEYS.tasksReview);
+
+/** Only the latest of overlapping reads is kept. */
+let reads = 0;
+
+/**
+ * Reads the review and keeps the answer for the next opening of Tasks. The one kept before
+ * stays until then, so the strip is there at first paint. A running review's answer is not
+ * kept: the finished one before it is what there is to show.
+ */
+async function readReview(): Promise<ReviewToday> {
+  const read = ++reads;
+  const ticket = viewCacheTicket(VIEW_CACHE_KEYS.tasksReview);
+  try {
+    const today = await reviewToday();
+    if (read === reads && today.state !== 'running') writeViewCacheIfCurrent(ticket, today);
+    return today;
+  } catch (error) {
+    if (read === reads) dropViewCache(VIEW_CACHE_KEYS.tasksReview);
+    throw error;
+  }
+}
+
+/** Changes close together are read once, after the last. */
+const SETTLE_MS = 300;
+/** The open Tasks, which reads for itself; with none, the kept answer is read again. */
+let openTasks: (() => void) | null = null;
+let settling = 0;
+
+function onChanged(): void {
+  window.clearTimeout(settling);
+  settling = window.setTimeout(() => {
+    if (openTasks) openTasks();
+    else readReview().catch(error => console.error('The daily review could not be read:', error));
+  }, SETTLE_MS);
+}
+
+/** Followed from the first opening of Tasks for the app's life; one that failed is tried again on the next. */
+const followed = new Set<string>();
+
+function followReview(): void {
+  for (const event of [REVIEW_CHANGED_EVENT, 'calendar-changed']) {
+    if (followed.has(event)) continue;
+    followed.add(event);
+    listen(event, onChanged).catch(error => {
+      followed.delete(event);
+      console.error(`The daily review: ${event} is not followed:`, error);
+    });
+  }
+}
 
 export interface Review {
   state: StripState;
@@ -66,7 +104,7 @@ export interface Review {
 }
 
 export function useReview(): Review {
-  const [state, dispatch] = useReducer(stripReducer, null, firstState);
+  const [state, dispatch] = useReducer(stripReducer, null, () => firstStrip(knownReview(), hiddenRun()));
   const stateRef = useRef(state);
   stateRef.current = state;
   const mounted = useRef(true);
@@ -78,37 +116,36 @@ export function useReview(): Review {
 
   const load = useCallback(async () => {
     const seq = ++readSeq.current;
-    const result = await refreshViewCache(VIEW_CACHE_KEYS.tasksReview, reviewToday);
-    if (seq !== readSeq.current || !mounted.current) return;
-    const asked = wanted.current;
-    wanted.current = false;
-    if (result.ok) {
-      dispatch({ type: 'read', today: result.value, hiddenRun: hiddenRun(), asked });
-      return;
+    const current = () => seq === readSeq.current && mounted.current;
+    const wasAsked = () => {
+      const asked = wanted.current;
+      wanted.current = false;
+      return asked;
+    };
+    try {
+      const today = await readReview();
+      if (current()) dispatch({ type: 'read', today, hiddenRun: hiddenRun(), asked: wasAsked() });
+    } catch (error) {
+      if (!current()) return;
+      console.error('The daily review could not be read:', error);
+      dispatch({ type: 'missed' });
+      if (wasAsked()) notify.error(tr('tasks.review.couldNotOpen'), { description: messageOf(error) });
     }
-    console.error('The daily review could not be read:', result.error);
-    dispatch({ type: 'missed' });
-    if (asked) notify.error(tr('tasks.review.couldNotOpen'), { description: messageOf(result.error) });
   }, []);
 
   useEffect(() => {
     mounted.current = true;
-    watchReview();
-    void load();
-    const offs: Array<() => void> = [];
-    // With no strip on screen there is nothing to keep up to date: the next visit reads it.
-    const changed = () => {
-      if (stateRef.current.onScreen || !stateRef.current.opened || wanted.current) void load();
-    };
-    for (const event of [REVIEW_CHANGED_EVENT, 'calendar-changed']) {
-      listen(event, changed)
-        .then(off => { if (mounted.current) offs.push(off); else off(); })
-        .catch(error => console.error(`The daily review: ${event} is not followed:`, error));
-    }
+    followReview();
+    const read = () => void load();
+    openTasks = read;
+    read();
+    // The issues wait no longer than this for a first answer.
+    const wait = stateRef.current.opened ? 0 : window.setTimeout(() => dispatch({ type: 'missed' }), REVIEW_WAIT_MS);
     const pending = timers.current;
     return () => {
       mounted.current = false;
-      for (const off of offs) off();
+      if (openTasks === read) openTasks = null;
+      window.clearTimeout(wait);
       for (const timer of pending) window.clearTimeout(timer);
       pending.clear();
     };

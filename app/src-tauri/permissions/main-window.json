@@ -370,6 +370,7 @@
           "telegram_set_group",
           "telegram_status",
           "telegram_unlink_owner",
+          "today_brief",
           "toggle_subtask",
           "tools_for_chat",
           "tools_overview",

@@ -546,6 +546,12 @@ pub struct RemoteFacts {
 }
 
 impl AgentSessions {
+    /// Whether the answer of run `run_id` is being written now: a stored answer that still
+    /// reads as running was stopped by the close unless it is.
+    pub fn is_answering(&self, run_id: &str) -> bool {
+        self.turns.records(run_id)
+    }
+
     /// Stop the running download of the agent runtime, if there is one.
     pub fn stop_runtime_install(&self) {
         let stop = self.install_stop.lock().unwrap_or_else(|e| e.into_inner());

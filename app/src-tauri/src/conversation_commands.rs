@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shodh_rag::harness::modes::AgentMode;
 use std::path::{Path, PathBuf};
@@ -171,6 +171,76 @@ struct ConversationsFile {
     conversations: Vec<ConversationRecord>,
 }
 
+/// A recent conversation as the start screen reads it ([`crate::today_brief`]): when it
+/// changed and its answers' transcripts, without its text.
+#[derive(Debug, Clone)]
+pub struct ConversationOutline {
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<MessageOutline>,
+    pub updated_at: DateTime<Utc>,
+    /// It is an automation run's conversation.
+    pub automation: bool,
+}
+
+/// A message of a [`ConversationOutline`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessageOutline {
+    pub id: String,
+    pub role: String,
+    pub transcript: Option<serde_json::Value>,
+}
+
+/// The conversations file with each conversation's messages left as they are written.
+#[derive(Deserialize)]
+struct OutlinesFile<'a> {
+    #[serde(borrow)]
+    conversations: Vec<OutlineHead<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlineHead<'a> {
+    id: String,
+    title: String,
+    updated_at: String,
+    source: Option<serde::de::IgnoredAny>,
+    automation: Option<serde::de::IgnoredAny>,
+    #[serde(borrow)]
+    messages: &'a serde_json::value::RawValue,
+}
+
+/// The user's own conversations in the file's `text` updated since `since`; only their
+/// messages are parsed. A connector's conversation is left out.
+fn outlines_in(text: &str, since: DateTime<Utc>) -> Result<Vec<ConversationOutline>, String> {
+    let file: OutlinesFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for head in file.conversations {
+        let Ok(updated_at) = DateTime::parse_from_rfc3339(&head.updated_at) else {
+            continue;
+        };
+        let updated_at = updated_at.with_timezone(&Utc);
+        if head.source.is_some() || updated_at < since {
+            continue;
+        }
+        out.push(ConversationOutline {
+            id: head.id,
+            title: head.title,
+            messages: serde_json::from_str(head.messages.get()).map_err(|e| e.to_string())?,
+            updated_at,
+            automation: head.automation.is_some(),
+        });
+    }
+    Ok(out)
+}
+
+/// When the conversations file was last written, and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
 pub const CONVERSATIONS_FILE: &str = "conversations.json";
 
 /// Serialises every read-modify-write of the conversations file (UI saves
@@ -238,6 +308,26 @@ impl ConversationStore {
     pub fn load(&self) -> Result<Vec<ConversationRecord>, String> {
         let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.read_unlocked().map(|loaded| loaded.value)
+    }
+
+    /// What the start screen reads of the user's own conversations updated since `since`
+    /// ([`ConversationOutline`]); the messages of the others are not parsed. A damaged file
+    /// is read from its backup as [`Self::load`] does, which is what reports it.
+    pub fn outlines(&self, since: DateTime<Utc>) -> Result<Vec<ConversationOutline>, String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        durable_file::read_with_backup(&self.path, |text| outlines_in(text, since), Vec::new)
+            .map(|loaded| loaded.value)
+            .map_err(|e| format!("The saved conversations could not be read: {e}"))
+    }
+
+    /// The conversations file as it is now: a different stamp means it was written since.
+    /// `None` when it was never saved, or its time cannot be read.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        Some(FileStamp {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
     }
 
     /// Apply `change` and save. Nothing is written when it fails, or when

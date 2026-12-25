@@ -14,7 +14,7 @@ const host = readFileSync(new URL('../src/features/launch/LaunchProbeHost.tsx', 
 
 /** A `&[&str]` constant's strings, as written in the Rust source. */
 function list(name: string): string[] {
-  const body = new RegExp(String.raw`pub const ${name}: &\[&str\] = &\[([^\]]*)\];`).exec(probe);
+  const body = new RegExp(String.raw`(?:pub )?const ${name}: &\[&str\] = &\[([^\]]*)\];`).exec(probe);
   assert.ok(body, `launch_probe.rs has ${name}`);
   return [...body[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
 }
@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-empty', 'inbox-review', 'issue-history-review']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-empty', 'inbox-review', 'issue-history-review', 'today-block', 'today-empty']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -86,7 +86,7 @@ test('desktop control has its scenes, its sample settings and state only while t
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*"inbox-review",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*"inbox-review",\s*"today-block",\s*"today-empty",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -202,6 +202,20 @@ test('the daily review has its scenes: the strip, nothing to fix, its Inbox item
   assert.match(host, /case 'issue-history-review': return \{[^}]*filters: \{\}, taskId: REVIEWED_ISSUE \};/);
   assert.match(host, /whenShown\(TASK_HISTORY, history => history\.scrollIntoView/);
   assert.ok(probe.includes(`"${id[1]}"`), `launch_probe.rs seeds ${id[1]}`);
+});
+
+test('the start screen has its scenes: Today with rows, and the offer of a new install', () => {
+  assert.deepEqual(list('TODAY_SCENES'), ['today-block', 'today-empty']);
+  assert.match(host, /const TODAY_SCENES = new Set\(\['today-block', 'today-empty'\]\);/);
+  // A new chat, made as New chat makes it, unless an empty one is already shown.
+  assert.match(host, /TODAY_SCENES\.has\(payload\.view\)/);
+  assert.match(host, /sessionRef\.current\.createConversation\(\);/);
+  // Every scene and view sets it, so only `today-empty` is drawn as a new install.
+  assert.match(host, /if \(payload\.kind === 'show'\) showTodayAsNew\(payload\.view === 'today-empty'\);/);
+  // The chat to go on with is written once; the new files are there for the one scene only.
+  const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// Shows (`on`)'));
+  assert.match(tour, /write_sample_stopped\(app, data_dir\)\?;/);
+  assert.match(tour, /let new_files = \*view == "today-block";\s*if new_files \{\s*set_sample_files\(app, data_dir, true\)\.await\?;[\s\S]*captured\.exists\(\)[\s\S]*if new_files \{\s*set_sample_files\(app, data_dir, false\)\.await\?;/);
 });
 
 test('the built-in model scenes show the card from the sample the probe sends, and only there', () => {

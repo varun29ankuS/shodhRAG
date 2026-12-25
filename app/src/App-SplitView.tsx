@@ -1899,6 +1899,7 @@ function AppSplitView() {
               searched={searched}
               llmStatus={llmStatus}
               onNavigate={setActiveTab}
+              onAddFolder={() => void handleAddSource()}
               onPickImage={handlePickImage}
               onPasteImage={image => void handlePasteImage(image)}
               draftRequest={askDraft}

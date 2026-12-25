@@ -70,12 +70,19 @@ import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
 import { showSampleStatus } from '../builtinModel/builtinApi';
 import type { BuiltInStatus } from '../builtinModel/builtinCard';
+import { showTodayAsNew } from '../ask/todayApi';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
 const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+
+/** The start screen's scenes (`launch_probe::TODAY_SCENES`): a new chat, the sidebar shown. */
+const TODAY_SCENES = new Set(['today-block', 'today-empty']);
+
+/** The start screen's Today block (`features/ask/TodayBlock.tsx`). */
+const TODAY_BLOCK = '[data-testid="today-block"]';
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
@@ -392,6 +399,8 @@ export function LaunchProbeHost(): null {
       }
       // The built-in model card shows its sample in its own scenes only.
       if (payload.kind === 'show') showSampleStatus(isRecord(payload.builtIn) ? (payload.builtIn as unknown as BuiltInStatus) : null);
+      // The start screen is drawn as a new install's in its own scene only.
+      if (payload.kind === 'show') showTodayAsNew(payload.view === 'today-empty');
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -439,6 +448,22 @@ export function LaunchProbeHost(): null {
             edit.closest<HTMLElement>(PROPOSAL_CARDS)?.scrollIntoView({ block: 'center' });
           });
         }
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && TODAY_SCENES.has(payload.view)) {
+        // The start screen: a new chat, as New chat opens one.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        // The view after it gets back the chat shown before.
+        const before = beforeSceneRef.current ?? {
+          conversationId: sessionRef.current.activeConversationId,
+          collapsed: sidebarRef.current.collapsed,
+        };
+        beforeSceneRef.current = before;
+        sidebarRef.current.setSidebarCollapsed(before.collapsed);
+        if (sessionRef.current.activeConversation?.messages.length !== 0) sessionRef.current.createConversation();
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'ask' }));
+        void whenShownRef.current(`${TODAY_BLOCK}[data-state="${payload.view === 'today-empty' ? 'offer' : 'rows'}"]`, block => block.scrollIntoView({ block: 'center' }));
       } else if (payload.kind === 'show' && payload.view === 'task-sheet') {
         // The sample task's sheet, as a click on its card opens it.
         reviewRef.current?.close();

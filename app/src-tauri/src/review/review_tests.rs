@@ -404,8 +404,9 @@ async fn a_repeating_tasks_copies_are_never_duplicates() {
         .set(&first, every_monday, CreatedBy::User)
         .await
         .unwrap();
-    // The first is still open when the next one is made.
-    e.clock.set(local(2026, 12, 14, 17, 1));
+    // The first stands for Monday the 14th; it is still open a week later, when the series
+    // asks and the next one is made.
+    e.clock.set(local(2026, 12, 21, 17, 1));
     series.tick().await.unwrap();
     let job = e
         .engine
@@ -414,7 +415,7 @@ async fn a_repeating_tasks_copies_are_never_duplicates() {
         .unwrap()
         .remove(0);
     series.decide(&job.id, Choice::Make).await.unwrap();
-    let copy = copy_id(&job.id, "202612211700");
+    let copy = copy_id(&job.id, "202612281700");
     let tasks = e.calendar().load().unwrap();
     let (old, new) = (tasks.task(&first).unwrap(), tasks.task(&copy).unwrap());
     assert_eq!(old.status, "pending");
@@ -424,7 +425,7 @@ async fn a_repeating_tasks_copies_are_never_duplicates() {
     add_to(&e, "Submit the timesheet", Some("Alpha"));
     let older = add_to(&e, "Run baselines", Some("Alpha"));
     let newer = add_to(&e, "Run the baselines", Some("Alpha"));
-    e.nine_on(15).await;
+    e.nine_on(22).await;
     assert_eq!(duplicates(&e), [(newer, older)], "none of the series");
 }
 

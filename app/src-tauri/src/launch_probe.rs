@@ -465,7 +465,10 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// last answer's cards: a task saved, a decision, and a fact from a document;
 /// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
-/// and names the passage it cited ([`write_sample_suggestions`]).
+/// and names the passage it cited ([`write_sample_suggestions`]). The [`TODAY_SCENES`] are a
+/// new chat with its Today block: rows from the sample issues, suggestions, a stopped answer
+/// ([`write_sample_stopped`]) and new files ([`set_sample_files`]); then the offer of a new
+/// install, to watch a folder.
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -505,7 +508,14 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "today-block",
+    "today-empty",
 ];
+/// The start screen's scenes: a new chat, with the sidebar shown.
+pub const TODAY_SCENES: &[&str] = &["today-block", "today-empty"];
+/// The chat whose answer Shodh closed during, which `today-block` offers to continue.
+const STOPPED_CONVERSATION_ID: &str = "launch-probe-stopped";
+const STOPPED_TITLE: &str = "Vector DB comparison";
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
 pub const BUILD_CONVERSATION_ID: &str = "launch-probe-build";
@@ -558,6 +568,8 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "library-sharing",
     "library-sharing-connect",
     "task-sheet",
+    "today-block",
+    "today-empty",
 ];
 /// Settings → Tools & connections at its Library sharing card: on, with the sample project
 /// shared and an app that connected; then with how to connect Claude Code. Sharing is on
@@ -1172,6 +1184,96 @@ fn write_sample_conversations(
     Ok(())
 }
 
+/// The chat of [`STOPPED_CONVERSATION_ID`]: a question, and an answer stored as the app
+/// stores one it closed during.
+fn stopped_messages() -> Vec<ConversationMessage> {
+    let message = |id: &str, role: &str, content: &str, transcript: Option<serde_json::Value>| {
+        ConversationMessage {
+            id: format!("{STOPPED_CONVERSATION_ID}-{id}"),
+            role: role.to_string(),
+            content: content.to_string(),
+            timestamp: "2026-11-26T11:00:00.000Z".to_string(),
+            artifacts: None,
+            search_results: None,
+            metadata: None,
+            run: None,
+            transcript,
+        }
+    };
+    let answer = "The three stores differ most in how they keep the index";
+    let transcript = serde_json::json!({
+        "runId": "run-probe-stopped",
+        "sessionId": null,
+        "model": null,
+        "warning": null,
+        "status": "aborted",
+        "stoppedByClose": true,
+        "startedAtMs": 1_764_154_800_000_u64,
+        "durationMs": 4000,
+        "error": null,
+        "errorCode": null,
+        "blocks": [{ "kind": "text", "id": "b1", "text": answer }],
+        "steps": {},
+        "plan": null,
+        "usage": null,
+        "passages": [],
+        "groundings": [],
+        "interimIds": [],
+        "agentMode": "ask",
+    });
+    vec![
+        message(
+            "q",
+            "user",
+            "Compare the vector databases in my papers.",
+            None,
+        ),
+        message("a", "assistant", answer, Some(transcript)),
+    ]
+}
+
+/// Writes the chat `today-block` offers to continue, with its title.
+fn write_sample_stopped(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    let store = ConversationStore::in_dir(data_dir);
+    let writes = stopped_messages().into_iter().map(TurnWrite::Whole);
+    store
+        .write_turns(STOPPED_CONVERSATION_ID, writes.collect(), &[], true)?
+        .ok_or("the sample stopped chat was not saved")?;
+    store.update(|conversations| {
+        let chat = conversations
+            .iter_mut()
+            .find(|c| c.id == STOPPED_CONVERSATION_ID)
+            .ok_or("the sample stopped chat was not found")?;
+        chat.title = STOPPED_TITLE.to_string();
+        Ok(())
+    })?;
+    crate::conversation_commands::emit_changed(app, STOPPED_CONVERSATION_ID);
+    Ok(())
+}
+
+/// Puts four new files of a sample folder in What's new (`on`), as a sync that found them
+/// does, or takes the folder away again, with its files.
+async fn set_sample_files(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    const SOURCE_ID: &str = "launch-probe-papers";
+    let whats_new = crate::engine_commands::whats_new_for_command(app).await?;
+    let folder = data_dir.join("launch-probe-files").join("Papers");
+    if !on {
+        whats_new.source_removed(SOURCE_ID).await?;
+        return std::fs::remove_dir_all(&folder).map_err(|e| format!("the sample files: {e}"));
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("the sample files: {e}"))?;
+    let mut added = Vec::new();
+    for name in ["hnsw.txt", "ivf-pq.txt", "diskann.txt", "scann.txt"] {
+        let path = folder.join(name);
+        std::fs::write(&path, "A sample file.\n").map_err(|e| format!("the sample files: {e}"))?;
+        added.push(path.to_string_lossy().into_owned());
+    }
+    whats_new
+        .files_added(SOURCE_ID, &folder.to_string_lossy(), &added, 0)
+        .await?;
+    Ok(())
+}
+
 /// The views tour: each view of the app in each theme, opened by the main
 /// window's own frontend as a click in the sidebar opens it, one after the
 /// other, then each scene, each waiting for the launch job's screenshot. It
@@ -1182,6 +1284,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     };
     let run = sample_run()?;
     write_sample_conversations(app, data_dir, &run)?;
+    write_sample_stopped(app, data_dir)?;
     // The sample project stays for the whole tour: a user's sidebar almost always has a
     // workspace, so every view's chat check runs with a workspace group in it.
     write_code_scene(app, data_dir).await?;
@@ -1205,6 +1308,10 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                     crate::library_share::is_listening(app)
                 })
                 .await?;
+            }
+            let new_files = *view == "today-block";
+            if new_files {
+                set_sample_files(app, data_dir, true).await?;
             }
             set_sample_control(app, data_dir, view, true)?;
             let conversation = if scene {
@@ -1274,6 +1381,9 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
                     !crate::library_share::is_listening(app)
                 })
                 .await?;
+            }
+            if new_files {
+                set_sample_files(app, data_dir, false).await?;
             }
             set_sample_control(app, data_dir, view, false)?;
         }
@@ -1966,7 +2076,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 94, "9 views and 38 scenes, in 2 themes");
+        assert_eq!(count, 98, "9 views and 40 scenes, in 2 themes");
         // Each built-in model scene has its sample, shows no conversation, and is toured.
         for scene in BUILT_IN_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
@@ -2149,6 +2259,20 @@ mod tests {
         for scene in ISSUE_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
         }
+    }
+
+    #[test]
+    fn the_today_scenes_show_a_new_chat_and_a_chat_to_continue() {
+        for scene in TODAY_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+        }
+        // The stopped chat's answer is one the app itself takes for closed during.
+        let messages = stopped_messages();
+        assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+        let answer = messages.last().and_then(|m| m.transcript.as_ref());
+        assert!(answer.is_some_and(crate::agent_transcript::stopped_by_close));
+        let samples = sample_conversations().unwrap();
+        assert!(samples.iter().all(|c| c.id != STOPPED_CONVERSATION_ID));
     }
 
     #[test]

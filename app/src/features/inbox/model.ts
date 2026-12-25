@@ -20,7 +20,9 @@ export type InboxKind =
   /** Scheduled work that needs the user, e.g. a repeating task that stopped after failing. */
   | 'automation'
   /** What's new: files new in a watched folder, one item per folder and day. */
-  | 'whats_new';
+  | 'whats_new'
+  /** The daily review: one item, updated by each run. */
+  | 'review';
 
 export interface InboxLink {
   /** A view id (`ask`, `library`, `tasks`, `settings`, ...). */
@@ -42,7 +44,7 @@ export interface InboxItem {
 }
 
 const STATUSES: readonly InboxStatus[] = ['working', 'needs_you', 'done', 'failed'];
-const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new'];
+const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new', 'review'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -111,6 +113,11 @@ export const CHOICE_LABEL: Record<InboxChoice, string> = {
   resume: 'Resume',
 };
 
+/** The daily review with suggestions left: its one action is Review, which opens them in Tasks. */
+export function isReviewWaiting(item: Pick<InboxItem, 'kind' | 'status'>): boolean {
+  return item.kind === 'review' && item.status === 'needs_you';
+}
+
 /** What an item offers. Work still running has nothing to decide or dismiss. */
 export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: Record<string, unknown> }): ItemActions {
   if (item.kind === 'approval') return { primary: 'approve', secondary: 'deny' };
@@ -127,6 +134,8 @@ export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: R
     return { primary: null, secondary: null };
   }
   if (item.kind === 'memory') return { primary: 'accept', secondary: 'dismiss' };
+  // The review's suggestions are decided in Tasks (Review): its item goes when they are.
+  if (isReviewWaiting(item)) return { primary: null, secondary: null };
   if (item.kind === 'install' && item.status === 'needs_you' && item.data?.action === INSTALL_SCAN_READER) {
     return { primary: 'install', secondary: 'dismiss' };
   }
@@ -194,6 +203,8 @@ const FAILED_STOPS: Record<InboxKind, (data: Record<string, unknown>) => boolean
   automation: () => false,
   // An update: it never stops anything.
   whats_new: () => false,
+  // A review that couldn't run: tomorrow's runs again, and nothing the user owns stops.
+  review: () => false,
 };
 
 /** The tab of an item. */

@@ -3,7 +3,8 @@
  * Projects, then each workspace with its projects), the toolbar (grouping, ordering,
  * sub-issues, filters), the list or the board, and an issue's page beside them. Every
  * action has its key (`keys.ts`) and its palette entry; keys act only while the focus is
- * here and not in a field.
+ * here and not in a field. The daily review's strip sits atop the issues (`ReviewStrip.tsx`),
+ * not on the projects list, a project's page or an issue page that has the whole width.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, CheckCircle2, CircleUser, FolderKanban, Layers, ListTodo, Plus } from 'lucide-react';
@@ -38,6 +39,8 @@ import { applyWithUndo, createFor, optionsFor, patchFor, propertyTitle, selected
 import type { PropertyContext, PropertyField } from './properties';
 import { ProjectsList } from './ProjectsList';
 import { ProjectPage } from './ProjectPage';
+import { ReviewStrip } from './ReviewStrip';
+import { useReview } from './useReview';
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
@@ -45,6 +48,8 @@ const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visibl
 const RAIL_WIDTH = 208;
 const LIST_BESIDE_PAGE = 420;
 const PAGE_BESIDE_LIST = 520;
+/** Below this the review's rows take two lines each. */
+const REVIEW_ONE_LINE = 860;
 
 export type IssuesLayout = 'list' | 'board';
 
@@ -124,6 +129,8 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   const { tasks, loading, error, refresh, detailTask, openTask, closeDetail, updateTask, createTask, focusRequest } = store;
   const { workspaces, byId: workspaceById } = useWorkspaces();
   const data = useIssuesData();
+  const review = useReview();
+  const openReview = review.open;
   const [place, setPlace] = useState<IssuesPlace>(FIRST_PLACE);
   const stored = placeKey(place);
   const [display, setDisplay] = useState<DisplayOptions>(() => parseDisplay(readStored(displayStorageKey(stored.view, stored.workspaceId)), defaultDisplayFor(stored.view)));
@@ -334,6 +341,12 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
       if (request.layout) onLayout(request.layout);
       if (request.grouping) setDisplay(d => ({ ...d, grouping: request.grouping ?? d.grouping }));
       if (request.filters) setFilters({ ...NO_FILTERS, ...request.filters });
+      if (request.review) {
+        openReview();
+        // The review is over the issues: from a project or the projects list, over My issues.
+        if (!request.taskId) closeDetail();
+        if (!request.place && placeRef.current.kind !== 'view') switchPlace(FIRST_PLACE);
+      }
       const taskId = request.taskId;
       if (taskId) {
         openTask(taskId);
@@ -353,7 +366,7 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     };
     apply();
     return subscribeIssuesRequest(apply);
-  }, [switchPlace, onLayout, openTask, closeDetail]);
+  }, [switchPlace, onLayout, openTask, closeDetail, openReview]);
 
   // The assistant pointed at an issue: shown (All issues, unfiltered, when the current
   // view leaves it out) and drawn before its highlight looks for it.
@@ -592,22 +605,36 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
     );
   } else {
     main = (
-      <div className="flex-1 min-w-0 h-full flex">
-        {!pageAlone && issuesPane}
-        {detailTask && (
-          <div className="flex-1 min-w-0 h-full">
-            <IssuePage
-              issue={detailTask}
-              index={index}
-              links={data.links}
-              ctx={ctx}
-              workspaceName={openedWorkspace}
-              fieldRequest={pageField}
-              onBack={backToList}
-              onOpen={openTask}
-            />
-          </div>
+      <div className="flex-1 min-w-0 h-full flex flex-col">
+        {place.kind === 'view' && !pageAlone && (
+          <ReviewStrip
+            review={review}
+            stacked={width - (railHidden ? 0 : RAIL_WIDTH) < REVIEW_ONE_LINE}
+            onOpen={openTask}
+            onAtRisk={() => {
+              closeDetail();
+              switchPlace({ kind: 'view', view: 'all', workspaceId: null });
+              setFilters({ ...NO_FILTERS, atRisk: true });
+            }}
+          />
         )}
+        <div className="flex-1 min-h-0 min-w-0 flex">
+          {!pageAlone && issuesPane}
+          {detailTask && (
+            <div className="flex-1 min-w-0 h-full">
+              <IssuePage
+                issue={detailTask}
+                index={index}
+                links={data.links}
+                ctx={ctx}
+                workspaceName={openedWorkspace}
+                fieldRequest={pageField}
+                onBack={backToList}
+                onOpen={openTask}
+              />
+            </div>
+          )}
+        </div>
       </div>
     );
   }

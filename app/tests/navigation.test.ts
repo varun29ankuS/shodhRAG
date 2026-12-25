@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentEvent, NavigatedEvent } from '../src/features/agent/events.ts';
 import {
+  ISSUE_VIEWS,
+  NAV_ISSUE_VIEWS,
   navigationFromEvent,
   parseTarget,
   peekTarget,
@@ -229,6 +231,14 @@ test("an issues target opens a view, a project or an issue, and the issue views 
   assert.ok(workspace && workspace.kind === 'issues');
   if (!workspace || workspace.kind !== 'issues') return;
   assert.deepEqual(issuesRequestOf(workspace).place, { kind: 'view', view: 'all', workspaceId: 'ws-1' });
+  // Today's review: Tasks with the strip opened, over the issues already shown. It is a target's
+  // view only: show_tasks's own views stay as they are.
+  assert.deepEqual([...NAV_ISSUE_VIEWS], [...ISSUE_VIEWS, 'review']);
+  assert.ok(!(ISSUE_VIEWS as readonly string[]).includes('review'));
+  const review = parseTarget({ kind: 'issues', view: 'review' });
+  assert.deepEqual(review, { kind: 'issues', view: 'review', workspaceId: null, projectId: null, taskId: null });
+  if (!review || review.kind !== 'issues') return;
+  assert.deepEqual(issuesRequestOf(review), { review: true, highlight: { kind: 'issues-view', id: 'review' } });
   // An unknown view is dropped; a target that names nothing is no target.
   assert.equal(
     (parseTarget({ kind: 'issues', view: 'at_risk', workspaceId: null, projectId: null, taskId: 't1' }) as { view: unknown }).view,

@@ -17,7 +17,9 @@
  *   reported with `launch_probe_text_fit`.
  * - the issue scenes (`ISSUE_SCENES`): Tasks' issue views on the sample issues, moved there by
  *   the views' own requests (`features/issues/location.ts`), the status popover opened by its
- *   key on a focused row, and the palette by its shortcut.
+ *   key on a focused row, and the palette by its shortcut. The daily review's (`review-strip`,
+ *   `review-empty`) open its strip as the Inbox's Review does; `issue-history-review` is an
+ *   issue whose History has a change made in it.
  * - the "Your own API" scenes (`OWN_API_SCENES`): Settings → Model with one endpoint card's
  *   setup opened by a click on the card; in `own-api-refused` an address is typed and sent
  *   as a person sends it.
@@ -25,7 +27,8 @@
  *   Google Antigravity's row, and its warning, shown by a click on its "Sign in" (never
  *   continued: no sign-in opens).
  * - `inbox-sign-in-removed`: the Inbox, opened as the palette opens it, on the notice the
- *   launch posted after moving the profile's model off a removed sign-in.
+ *   launch posted after moving the profile's model off a removed sign-in; `inbox-review`: the
+ *   Inbox on the daily review's item.
  *
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
@@ -78,10 +81,17 @@ const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped
 const SAMPLE_TASK = 'launch-probe-task';
 
 /** The issue scenes (`launch_probe::ISSUE_SCENES`): Tasks' issue views, the sidebar shown. */
-const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance']);
+const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance', 'review-strip', 'review-empty', 'issue-history-review']);
 
 /** The `issue-provenance` scene's task: the suggestion the tour saved (`launch_probe::SAMPLE_SUGGESTED_TASK_ID`). */
 const SUGGESTED_TASK = 'prop-28b6958f37239847';
+
+/** The `issue-history-review` scene's issue, changed by the daily review's Apply (`launch_probe.rs` seeds it). */
+const REVIEWED_ISSUE = 'launch-probe-issue-reviewed';
+
+/** The daily review's strip (`features/issues/ReviewStrip.tsx`) and an issue's History (`features/tasks/TaskHistory.tsx`). */
+const REVIEW_STRIP = '[data-testid="review-strip"]';
+const TASK_HISTORY = '[data-testid="issue-page"] [data-testid="task-history"]';
 
 /** The cards of Shodh's suggestions under an answer (`features/ask/ProposalCards.tsx`). */
 const PROPOSAL_CARDS = '[data-testid="proposal-cards"]';
@@ -103,6 +113,9 @@ function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
     case 'issues-board': return { place: workspace, layout: 'board', grouping: 'status', filters: {} };
     case 'issue-page': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SAMPLE_ISSUE };
     case 'issue-provenance': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SUGGESTED_TASK };
+    case 'review-strip':
+    case 'review-empty': return { place: mine, layout: 'list', grouping: 'status', filters: {}, review: true };
+    case 'issue-history-review': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: REVIEWED_ISSUE };
     case 'projects-list': return { place: { kind: 'projects', workspaceId: null }, layout: 'list' };
     case 'issue-status-popover':
     case 'issues-palette': return { place: mine, layout: 'list', grouping: 'status', filters: {} };
@@ -136,6 +149,9 @@ const LIBRARY_SHARING_SCENES = new Set(['library-sharing', 'library-sharing-conn
 
 /** The scene of the Inbox notice for the removed sign-ins (`launch_probe::TOUR_SCENES`). */
 const INBOX_SCENE = 'inbox-sign-in-removed';
+
+/** The scene of the Inbox's daily review item (`launch_probe::TOUR_SCENES`). */
+const INBOX_REVIEW_SCENE = 'inbox-review';
 
 /** The Inbox's bell while its panel is open (`features/inbox/InboxButton.tsx`). */
 const OPEN_INBOX_BELL = 'button[title="Inbox"][aria-expanded="true"]';
@@ -291,6 +307,12 @@ export function LaunchProbeHost(): null {
           input.dispatchEvent(new Event('input', { bubbles: true }));
         });
       });
+    } else if (view === 'review-strip') {
+      void whenShown(`${REVIEW_STRIP}[data-review-expanded="true"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
+    } else if (view === 'review-empty') {
+      void whenShown(`${REVIEW_STRIP}[data-review-state="nothing"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
+    } else if (view === 'issue-history-review') {
+      void whenShown(TASK_HISTORY, history => history.scrollIntoView({ block: 'end' }));
     }
   };
   const showIssueSceneRef = useRef(showIssueScene);
@@ -523,8 +545,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
-        // Settings → Model's sign-ins or built-in model, or the Inbox on the removed sign-ins' notice.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, or the Inbox on the removed sign-ins' notice or the daily review.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -537,6 +559,9 @@ export function LaunchProbeHost(): null {
         }
         if (payload.view === INBOX_SCENE) {
           if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (payload.view === INBOX_REVIEW_SCENE) {
+          // A panel left open was closed above, so it opens on Attention.
+          window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
         } else if (BUILT_IN_SCENES.has(payload.view)) {
           void showBuiltInSceneRef.current();
         } else {

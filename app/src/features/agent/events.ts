@@ -336,12 +336,12 @@ export interface AutomationTarget {
 }
 
 /**
- * Tasks' issue views (`show_tasks`): a view (`my`, `shodh`, `all`, `projects`), a
- * workspace's issues, a project's page or an issue's page, highlighted.
+ * Tasks' issue views (`show_tasks`): a view (`my`, `shodh`, `all`, `projects`,
+ * or `review`: today's review opened atop the issues), a workspace's issues, a project's page or an issue's page, highlighted.
  */
 export interface IssuesTarget {
   kind: "issues";
-  view: "my" | "shodh" | "all" | "projects" | null;
+  view: "my" | "shodh" | "all" | "projects" | "review" | null;
   workspaceId: string | null;
   projectId: string | null;
   taskId: string | null;

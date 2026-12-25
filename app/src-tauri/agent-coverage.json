@@ -455,7 +455,7 @@
       "library": ["show_paper", "show_snippet", "create_snippet", "recall_open", "whats_new", "set_folder_watch", "create_paper_alert", "update_paper_alert", "delete_paper_alert"],
       "status": ["system_status", "pause_indexing", "resume_indexing", "cancel_indexing"],
       "automation": ["show_automation", "create_automation", "update_automation", "pause_automation", "resume_automation", "run_automation"],
-      "issues": ["show_tasks"]
+      "issues": ["show_tasks", "task_review"]
     },
     "librarySections": {
       "snippets": ["show_snippet", "create_snippet"],

@@ -167,6 +167,10 @@ pub trait HostEffects: Send + Sync {
     async fn task_repeats(&self) -> Option<Arc<crate::task_repeat::Repeats>> {
         None
     }
+    /// The daily review, when the app database can be opened.
+    async fn daily_review(&self) -> Option<Arc<crate::review::Review>> {
+        None
+    }
     /// What's new (the scheduler engine and its feed), when the app database can be opened.
     async fn whats_new(&self) -> Option<Arc<crate::whats_new::WhatsNew>> {
         None
@@ -415,6 +419,8 @@ pub(crate) mod testing {
         /// Repeating tasks over this host's data folder, on a clock the test moves.
         pub repeats: Arc<crate::task_repeat::Repeats>,
         pub repeat_clock: Arc<crate::task_repeat::testing::TestClock>,
+        /// The daily review over this host's `shodh.db`, on the same clock.
+        pub review: Arc<crate::review::Review>,
         /// What's new over this host's `shodh.db`, on the same clock.
         pub whats_new: Arc<crate::whats_new::WhatsNew>,
         /// Paper alerts over this host's `shodh.db`, with no network.
@@ -476,6 +482,9 @@ pub(crate) mod testing {
         }
         async fn task_repeats(&self) -> Option<Arc<crate::task_repeat::Repeats>> {
             Some(self.repeats.clone())
+        }
+        async fn daily_review(&self) -> Option<Arc<crate::review::Review>> {
+            Some(self.review.clone())
         }
         async fn whats_new(&self) -> Option<Arc<crate::whats_new::WhatsNew>> {
             Some(self.whats_new.clone())
@@ -629,6 +638,10 @@ pub(crate) mod testing {
             reviews: Mutex::default(),
             review_target: Mutex::default(),
             design_checks: Mutex::default(),
+            review: Arc::new(crate::review::testing::review(
+                dir.path(),
+                repeat_clock.clone(),
+            )),
             whats_new: Arc::new(crate::whats_new::testing::whats_new(
                 dir.path(),
                 repeat_clock.clone(),

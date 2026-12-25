@@ -28,7 +28,7 @@ use super::{invalid, limit_arg, str_arg, AgentHost, CalendarChange};
 use crate::calendar_store::{CalendarData, Owner, OwnerKind, TodoItem};
 use crate::task_db::{
     apply_project_patch, ProjectFieldChange, ProjectPatch, ProjectSummary, TaskChange, TaskDb,
-    PROJECT_STATUSES,
+    PROJECT_STATUSES, REVIEW_REF,
 };
 use crate::task_risk::{issue_ref, project_risk, Blockers, ProjectRisk};
 
@@ -54,6 +54,7 @@ pub(super) fn register(
     registry.register(Arc::new(UnlinkTasksTool { host: h() }))?;
     registry.register(Arc::new(TaskHistoryTool { host: h() }))?;
     registry.register(Arc::new(ShowTasksTool { host: h() }))?;
+    registry.register(Arc::new(TaskReviewTool { host: h() }))?;
     Ok(())
 }
 
@@ -1106,8 +1107,13 @@ impl HostTool for UnlinkTasksTool {
 // ── task_history ───────────────────────────────────────────────────────────
 
 /// Who made a recorded change, in the user's words.
-fn actor_words(actor: &str) -> &'static str {
-    match actor {
+fn actor_words(change: &TaskChange) -> &'static str {
+    let from_review = change
+        .actor_ref
+        .as_deref()
+        .is_some_and(|reference| reference.starts_with(REVIEW_REF));
+    match change.actor.as_str() {
+        "user" if from_review => "you, from the daily review",
         "user" => "you",
         "agent" => "Shodh",
         "automation" => "an automation",
@@ -1126,7 +1132,7 @@ fn change_line(change: &TaskChange, issue: Option<String>) -> Value {
     };
     json!({
         "at": change.at,
-        "by": actor_words(&change.actor),
+        "by": actor_words(change),
         "issue": issue,
         "field": change.field,
         "before": show(&change.before),
@@ -1349,6 +1355,70 @@ impl HostTool for ShowTasksTool {
                 "projectId": project.as_ref().map(|p| p.id.clone()),
                 "taskId": task.as_ref().map(|t| t.id.clone()),
             })),
+        })
+    }
+}
+
+// ── task_review ────────────────────────────────────────────────────────────
+
+pub struct TaskReviewTool {
+    host: Arc<AgentHost>,
+}
+
+#[async_trait]
+impl HostTool for TaskReviewTool {
+    fn name(&self) -> &'static str {
+        app_tools::TASK_REVIEW
+    }
+    fn label(&self) -> &'static str {
+        "Daily review"
+    }
+    fn label_template(&self) -> &'static str {
+        "Reading today's review"
+    }
+    fn description(&self) -> &'static str {
+        "The daily review of the user's open issues, and opens it in Tasks: what is overdue, \
+         due before what blocks it or after its project's target, unblocked, due soon and not \
+         started, a duplicate, or waiting for the user's answer, each with the change it \
+         suggests. The user applies or dismisses them there; when asked to act on one, use \
+         update_task or link_tasks."
+    }
+    fn schema(&self) -> Value {
+        json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+    fn tier(&self) -> RiskTier {
+        RiskTier::Read
+    }
+    async fn execute(&self, _args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let review = self.host.effects.daily_review().await.ok_or_else(|| {
+            ToolError::Failed(
+                "The daily review needs the app database, which could not be opened.".to_string(),
+            )
+        })?;
+        let today = review.today().await.map_err(ToolError::Failed)?;
+        let target = NavigationTarget::Issues {
+            view: Some("review".to_string()),
+            workspace_id: None,
+            project_id: None,
+            task_id: None,
+        };
+        emit_shown(ctx, "tasks", None, Some(target), Some("today's review"));
+        let open = plural(today.findings.len(), "open suggestion", "open suggestions");
+        let mut lines = vec![format!("{} {open}. {SHOWN_TO_USER}", today.words())];
+        lines.extend(today.findings.iter().map(|f| f.line()));
+        if today.more > 0 {
+            lines.push(format!(
+                "{} more: list_tasks with view at_risk lists the issues at risk.",
+                today.more
+            ));
+        }
+        Ok(ToolOutput {
+            text_for_model: lines.join("\n"),
+            summary_for_ui: format!("Today's review: {open}"),
+            detail: Some(
+                serde_json::to_value(&today)
+                    .map_err(|e| ToolError::Failed(format!("Could not encode the review: {e}")))?,
+            ),
         })
     }
 }

@@ -545,8 +545,8 @@ fn add_findings(
     }
 }
 
-/// The value shown for a fix in words, for the assistant: "due Fri 12 Dec".
-pub(super) fn fix_words(fix: &Fix) -> String {
+/// What a fix does, for the assistant: "due Fri 12 Dec".
+fn fix_words(fix: &Fix) -> String {
     match fix.field {
         FixField::Due => {
             let day = stored_day(Some(&fix.value));
@@ -556,14 +556,62 @@ pub(super) fn fix_words(fix: &Fix) -> String {
             )
         }
         FixField::Status => match fix.value.as_str() {
-            "pending" => "Todo".to_string(),
-            "in_progress" => "In progress".to_string(),
-            other => other.to_string(),
+            "pending" => "status Todo".to_string(),
+            "in_progress" => "status In progress".to_string(),
+            other => format!("status {other}"),
         },
         FixField::Duplicate => format!(
             "canceling it as a duplicate of {}",
-            fix.other_key.as_deref().unwrap_or(&fix.value)
+            fix.other_key.as_deref().unwrap_or("the older issue")
         ),
+    }
+}
+
+/// A sentence as it reads after a colon: its first word in lower case, unless it is a key.
+fn after_colon(sentence: &str) -> String {
+    let mut letters = sentence.chars();
+    match (letters.next(), letters.next()) {
+        (Some(first), Some(second)) if second.is_lowercase() => {
+            let rest = &sentence[first.len_utf8()..];
+            first.to_lowercase().chain(rest.chars()).collect()
+        }
+        _ => sentence.to_string(),
+    }
+}
+
+impl ReviewFinding {
+    /// "THE-12 Data cleaning: overdue since Tue 9 Dec; suggests due Fri 12 Dec".
+    pub(crate) fn line(&self) -> String {
+        let name = match &self.key {
+            Some(key) => format!("{key} {}", self.title),
+            None => self.title.clone(),
+        };
+        let reason = after_colon(&self.reason);
+        match &self.fix {
+            Some(fix) => format!("{name}: {reason}; suggests {}", fix_words(fix)),
+            None => format!("{name}: {reason}; asks for the user's answer on its page"),
+        }
+    }
+}
+
+impl ReviewToday {
+    /// How the latest review went, in a sentence.
+    pub(crate) fn words(&self) -> String {
+        match self.state {
+            ReviewState::Never => "The daily review has not run yet.".to_string(),
+            ReviewState::Running => "The daily review is running now.".to_string(),
+            ReviewState::Failed => format!(
+                "The last daily review could not run: {}",
+                self.error.as_deref().unwrap_or("unknown error")
+            ),
+            ReviewState::Done | ReviewState::Skipped => format!(
+                "The latest daily review: {}.",
+                self.summary
+                    .as_deref()
+                    .unwrap_or("nothing to say")
+                    .trim_end_matches('.')
+            ),
+        }
     }
 }
 

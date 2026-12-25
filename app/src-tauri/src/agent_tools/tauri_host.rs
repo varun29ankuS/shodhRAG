@@ -284,6 +284,16 @@ impl HostEffects for TauriEffects {
         crate::engine_commands::repeats(&self.app).await
     }
 
+    async fn daily_review(&self) -> Option<std::sync::Arc<crate::review::Review>> {
+        match crate::engine_commands::review(&self.app).await {
+            Ok(review) => Some(review),
+            Err(e) => {
+                tracing::debug!(error = %e, "the daily review is unavailable");
+                None
+            }
+        }
+    }
+
     async fn whats_new(&self) -> Option<std::sync::Arc<crate::whats_new::WhatsNew>> {
         crate::engine_commands::whats_new(&self.app).await
     }

@@ -28,6 +28,8 @@ pub mod app_tools {
     pub const UNLINK_TASKS: &str = "unlink_tasks";
     pub const TASK_HISTORY: &str = "task_history";
     pub const SHOW_TASKS: &str = "show_tasks";
+    /// The daily review's open suggestions.
+    pub const TASK_REVIEW: &str = "task_review";
     /// Shodh's suggestions under an answer (tasks, decisions, facts): shown as cards the
     /// user saves or dismisses; the tool itself writes nothing.
     pub const PROPOSE_ITEMS: &str = "propose_items";
@@ -109,7 +111,7 @@ pub mod app_tools {
     pub const REVIEW_CODE: &str = "review_code";
 
     /// Every app-layer tool, in registration order.
-    pub const ALL: [&str; 83] = [
+    pub const ALL: [&str; 84] = [
         CREATE_TASK,
         CREATE_EVENT,
         LIST_TASKS,
@@ -128,6 +130,7 @@ pub mod app_tools {
         UNLINK_TASKS,
         TASK_HISTORY,
         SHOW_TASKS,
+        TASK_REVIEW,
         PROPOSE_ITEMS,
         ADD_FOLDER,
         REINDEX_SOURCE,

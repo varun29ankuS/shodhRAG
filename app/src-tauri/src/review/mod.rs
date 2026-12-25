@@ -652,6 +652,31 @@ pub fn on_calendar_change(app: &AppHandle, change: &CalendarChange) {
     }
 }
 
+/// The review for other modules' tests: over a temporary data folder, on a clock the test
+/// moves, telling nobody.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    struct QuietSink;
+
+    #[async_trait]
+    impl ReviewSink for QuietSink {
+        async fn post(&self, _item: NewInboxItem) {}
+        async fn resolve(&self, _id: &str) {}
+        fn changed(&self) {}
+    }
+
+    /// The review of the tasks in `dir`, its lane open; [`Review::ensure_job`] makes its job.
+    pub fn review(dir: &Path, clock: Arc<crate::task_repeat::testing::TestClock>) -> Review {
+        let store = Arc::new(EngineStore::open(&dir.join("shodh.db"), None).unwrap());
+        let engine = Arc::new(Engine::with_clock(store, clock, "agent-review-test"));
+        let review = Review::new(engine, dir, Arc::new(QuietSink));
+        review.open();
+        review
+    }
+}
+
 #[cfg(test)]
 #[path = "review_tests.rs"]
 mod tests;

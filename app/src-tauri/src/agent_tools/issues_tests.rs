@@ -628,3 +628,63 @@ async fn show_tasks_opens_a_view_a_project_or_an_issue() {
     ));
     assert!(rx.try_recv().is_err(), "a refused call shows nothing");
 }
+
+#[tokio::test]
+async fn task_review_lists_findings_and_opens_the_strip() {
+    let t = host().await;
+    let thesis = workspace(&t, "Thesis").await;
+    let (ctx, mut rx) = testing::ctx();
+    let tool = app_tool(&t, "task_review");
+    assert_eq!(tool.tier(), RiskTier::Read);
+    let never = tool.execute(json!({}), &ctx).await.unwrap();
+    assert!(
+        never
+            .text_for_model
+            .starts_with("The daily review has not run yet. 0 open suggestions."),
+        "{}",
+        never.text_for_model
+    );
+    testing::expect_navigation(&mut rx, "task_review");
+
+    // The host's clock stands at Tuesday 1 January 2030.
+    let late = task_with(
+        &t,
+        "Data cleaning",
+        &thesis.id,
+        json!({"due": "2029-12-28"}),
+    )
+    .await;
+    t.effects.review.ensure_job().await.unwrap();
+    t.effects.review.tick().await.unwrap();
+    let out = tool.execute(json!({}), &ctx).await.unwrap();
+    assert_eq!(out.summary_for_ui, "Today's review: 1 open suggestion");
+    let lines: Vec<&str> = out.text_for_model.lines().collect();
+    assert_eq!(
+        lines[1..],
+        ["THE-1 Data cleaning: overdue since Fri 28 Dec; suggests due Wed 2 Jan"]
+    );
+    let detail = out.detail.unwrap();
+    assert_eq!(detail["findings"][0]["subjectId"], json!(late.id));
+    let shown = testing::expect_navigation(&mut rx, "task_review");
+    assert_eq!(shown.view, "tasks");
+    assert_eq!(
+        shown.target,
+        Some(NavigationTarget::Issues {
+            view: Some("review".to_string()),
+            workspace_id: None,
+            project_id: None,
+            task_id: None,
+        })
+    );
+
+    // Applied, History says it was the user, from the review.
+    let id = detail["findings"][0]["id"].as_str().unwrap().to_string();
+    t.effects.review.apply(id).await.unwrap();
+    let history = app_tool(&t, "task_history")
+        .execute(json!({"task": "THE-1"}), &ctx)
+        .await
+        .unwrap();
+    let change = &history.detail.unwrap()["changes"][0];
+    assert_eq!(change["by"], "you, from the daily review");
+    assert_eq!(change["reason"], "Overdue since Fri 28 Dec");
+}

@@ -62,10 +62,12 @@ export interface IssueFilters {
   due: DueWindow | null;
   hasSubIssues: boolean;
   blocked: boolean;
+  /** Overdue, due soon and not started, or waiting on a late issue (`riskOf`). */
+  atRisk: boolean;
 }
 
 export const NO_FILTERS: IssueFilters = {
-  status: [], priority: [], assignee: [], label: [], project: [], due: null, hasSubIssues: false, blocked: false,
+  status: [], priority: [], assignee: [], label: [], project: [], due: null, hasSubIssues: false, blocked: false, atRisk: false,
 };
 
 /** The group and filter key of issues with no project, and of issues with no label. */
@@ -308,7 +310,8 @@ export function inDueWindow(dueDate: string | null | undefined, window: DueWindo
 
 export function filterCount(filters: IssueFilters): number {
   return filters.status.length + filters.priority.length + filters.assignee.length + filters.label.length
-    + filters.project.length + (filters.due ? 1 : 0) + (filters.hasSubIssues ? 1 : 0) + (filters.blocked ? 1 : 0);
+    + filters.project.length + (filters.due ? 1 : 0) + (filters.hasSubIssues ? 1 : 0) + (filters.blocked ? 1 : 0)
+    + (filters.atRisk ? 1 : 0);
 }
 
 /** The issues every chip lets through: within a chip any value, across chips all of them. */
@@ -322,7 +325,8 @@ export function filterIssues(tasks: readonly TodoItem[], filters: IssueFilters, 
     && (filters.project.length === 0 || filters.project.includes(t.projectId ?? NO_PROJECT))
     && (filters.due === null || inDueWindow(t.dueDate, filters.due, now))
     && (!filters.hasSubIssues || (index.children.get(t.id)?.length ?? 0) > 0)
-    && (!filters.blocked || isBlocked(t, index)));
+    && (!filters.blocked || isBlocked(t, index))
+    && (!filters.atRisk || riskOf(t, index, now) !== null));
 }
 
 /** `filters` with `value` added to or removed from the chip `field`. */
@@ -549,5 +553,6 @@ export function parseFilters(raw: string | null | undefined): IssueFilters {
     due: DUE_WINDOWS.includes(v.due as DueWindow) ? (v.due as DueWindow) : null,
     hasSubIssues: v.hasSubIssues === true,
     blocked: v.blocked === true,
+    atRisk: v.atRisk === true,
   };
 }

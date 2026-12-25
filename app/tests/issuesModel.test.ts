@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_DISPLAY, GROUPINGS, NO_FILTERS, NO_LABEL, NO_PROJECT,
-  assigneeKey, extendSelection, filterIssues, groupIssues, inDueWindow, indexIssues, isBlocked,
+  assigneeKey, extendSelection, filterCount, filterIssues, groupIssues, inDueWindow, indexIssues, isBlocked,
   issueByKey, issueRows, moveFocus, orderIssues, parseDisplay, parseFilters, projectProgress,
   projectRisk, riskOf, sortProjects, subIssueProgress, toggleFilter, viewIssues, visibleRange, waitsOnYou,
 } from '../src/features/issues/model.ts';
@@ -81,6 +81,12 @@ test('filters: any value within a chip, every chip at once', () => {
   assert.deepEqual(ids({ ...NO_FILTERS, due: 'none' }), ['c', 'kid']);
   assert.deepEqual(ids({ ...NO_FILTERS, hasSubIssues: true }), ['c']);
   assert.deepEqual(ids({ ...NO_FILTERS, blocked: true }), ['a']);
+  // Overdue, or not started and due within two days; the rows' own rule.
+  assert.deepEqual(ids({ ...NO_FILTERS, atRisk: true }), tasks.filter(t => riskOf(t, index, NOW) !== null).map(t => t.id));
+  assert.deepEqual(ids({ ...NO_FILTERS, atRisk: true }), ['a']);
+  assert.equal(filterCount({ ...NO_FILTERS, atRisk: true }), 1);
+  assert.equal(parseFilters(JSON.stringify({ atRisk: true })).atRisk, true);
+  assert.equal(parseFilters(JSON.stringify({ blocked: true })).atRisk, false);
   assert.deepEqual(toggleFilter(toggleFilter(NO_FILTERS, 'status', 'pending'), 'status', 'pending').status, []);
   assert.ok(isBlocked(tasks[0], index));
   // A done blocker no longer blocks.

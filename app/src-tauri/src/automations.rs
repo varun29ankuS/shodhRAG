@@ -433,6 +433,68 @@ pub trait AutomationEnv: Send + Sync {
     fn changed(&self);
 }
 
+/// The chat rules and the provider's reset, before `run` spends `planned_calls` calls of
+/// `model`: when it waits, how. Every kind of background work that calls the automations'
+/// model asks this first.
+pub(crate) async fn chat_first_gate(
+    env: &dyn AutomationEnv,
+    run: &Run,
+    model: &RunModel,
+    planned_calls: u32,
+    now: DateTime<Utc>,
+) -> Option<Handled> {
+    if let Some(until) = env.cooldown(&model.pool).filter(|u| *u > now) {
+        post_yield(env, until).await;
+        return Some(Handled::Defer {
+            at: until,
+            reason: WaitReason::Quota,
+        });
+    }
+    // The user asked for this run now: it does not wait for their chat.
+    if run.trigger == Trigger::Manual || !model.shares_chat {
+        return None;
+    }
+    if env.user_answering() {
+        return Some(Handled::Defer {
+            at: now + TimeDelta::seconds(YIELD_RECHECK_SECS),
+            reason: WaitReason::Yield,
+        });
+    }
+    if model.pool == FREE_POOL {
+        if let Some(today) = env.pool_today(&model.pool).await {
+            let left = FREE_DAILY_LIMIT.saturating_sub(today.used);
+            let reserve = today.busiest_chat.max(1);
+            if left < planned_calls.saturating_add(reserve) {
+                let until = next_utc_midnight(now);
+                post_yield(env, until).await;
+                return Some(Handled::Defer {
+                    at: until,
+                    reason: WaitReason::Quota,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The one Info item that says automations wait so chat keeps working (updated, never
+/// repeated).
+async fn post_yield(env: &dyn AutomationEnv, until: DateTime<Utc>) {
+    env.post(NewInboxItem {
+        id: YIELD_ITEM.to_string(),
+        kind: InboxKind::Automation,
+        status: InboxStatus::Working,
+        title: "Automations paused so your chat keeps working".to_string(),
+        detail: Some(format!(
+            "They go on after {}.",
+            until.with_timezone(&Local).format("%H:%M")
+        )),
+        link: Some(InboxLink::new("automations", None)),
+        data: json!({ "paused": "chat", "resumesAt": until.to_rfc3339() }),
+    })
+    .await;
+}
+
 /// The first line of an answer, short: a run's summary.
 fn summary_of(answer: &str) -> String {
     let line = answer
@@ -676,62 +738,6 @@ impl PlaybookHandler {
         }
     }
 
-    /// The chat rules and the provider's reset, before an agent step.
-    async fn wait_before(&self, run: &Run, model: &RunModel) -> Option<Handled> {
-        let now = self.engine.now();
-        if let Some(until) = self.env.cooldown(&model.pool).filter(|u| *u > now) {
-            self.post_yield(until).await;
-            return Some(Handled::Defer {
-                at: until,
-                reason: WaitReason::Quota,
-            });
-        }
-        // The user asked for this run now: it does not wait for their chat.
-        if run.trigger == Trigger::Manual || !model.shares_chat {
-            return None;
-        }
-        if self.env.user_answering() {
-            return Some(Handled::Defer {
-                at: now + TimeDelta::seconds(YIELD_RECHECK_SECS),
-                reason: WaitReason::Yield,
-            });
-        }
-        if model.pool == FREE_POOL {
-            if let Some(today) = self.env.pool_today(&model.pool).await {
-                let left = FREE_DAILY_LIMIT.saturating_sub(today.used);
-                let reserve = today.busiest_chat.max(1);
-                if left < AGENT_STEP_CALLS.saturating_add(reserve) {
-                    let until = next_utc_midnight(now);
-                    self.post_yield(until).await;
-                    return Some(Handled::Defer {
-                        at: until,
-                        reason: WaitReason::Quota,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// The one Info item that says automations wait so chat keeps working (updated,
-    /// never repeated).
-    async fn post_yield(&self, until: DateTime<Utc>) {
-        self.env
-            .post(NewInboxItem {
-                id: YIELD_ITEM.to_string(),
-                kind: InboxKind::Automation,
-                status: InboxStatus::Working,
-                title: "Automations paused so your chat keeps working".to_string(),
-                detail: Some(format!(
-                    "They go on after {}.",
-                    until.with_timezone(&Local).format("%H:%M")
-                )),
-                link: Some(InboxLink::new("automations", None)),
-                data: json!({ "paused": "chat", "resumesAt": until.to_rfc3339() }),
-            })
-            .await;
-    }
-
     async fn after_approval(&self, job: &Job, playbook: &Playbook, approval: Approval) -> Handled {
         let now = self.engine.now();
         match approval.decision {
@@ -972,7 +978,10 @@ impl PlaybookHandler {
                 }
             }
         };
-        if let Some(wait) = self.wait_before(run, &model).await {
+        let now = self.engine.now();
+        if let Some(wait) =
+            chat_first_gate(self.env.as_ref(), run, &model, AGENT_STEP_CALLS, now).await
+        {
             return wait;
         }
         let store = self.engine.store().clone();

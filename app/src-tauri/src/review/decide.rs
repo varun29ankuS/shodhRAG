@@ -5,16 +5,16 @@
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
 use shodh_rag::engine::lease::timestamp;
-use shodh_rag::engine::store::{HoldReason, JobPatch, Run, RunState};
+use shodh_rag::engine::store::{EngineStore, HoldReason, JobPatch, Run, RunState};
 use shodh_rag::inbox::NewInboxItem;
 
 use super::rules::Rules;
 use super::store::{
-    Cause, DuplicatesSkipped, Finding, FindingState, Fix, FixField, ReviewStore, Rule,
+    Cause, DuplicatesSkipped, Finding, FindingMove, FindingState, Fix, FixField, ReviewStore, Rule,
 };
 use super::{blocking, load, look, told, Loaded, Look, Review, REVIEW_JOB};
 use crate::calendar_store::{CalendarError, CalendarStore, TaskPatch, TodoItem};
-use crate::task_db::{Actor, LinkEdit, TaskDb};
+use crate::task_db::{Actor, SaveEdit, TaskDb};
 use crate::task_risk::{issue_ref, stored_day};
 
 const GONE: &str = "That suggestion is gone: a later review took its place.";
@@ -210,6 +210,7 @@ impl Review {
             self.engine.clone(),
             self.engine.now(),
         );
+        let _telling = self.telling.lock().await;
         let (today, told) = blocking(move || {
             let runs = engine.store();
             let active = runs.active_run(REVIEW_JOB).map_err(|e| e.to_string())?;
@@ -253,58 +254,7 @@ impl Review {
         );
         self.decide(move || {
             let (store, finding) = find(&calendar, &id)?;
-            let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
-            let fix = match (finding.state, &finding.found.fix) {
-                (FindingState::Open, Some(fix)) => fix.clone(),
-                (FindingState::Open, None) => {
-                    return Err("This one waits for your answer on the issue.".to_string())
-                }
-                (FindingState::Dismissed, _) => {
-                    return Err("You set this suggestion aside; bring it back first.".to_string())
-                }
-                (state, _) => {
-                    return outcome(&store, &finding, state, &tasks_of(&calendar)?, None);
-                }
-            };
-            let rest = load(db, &engine, Vec::new())?;
-            let actor =
-                Actor::user_from_review(&finding.run_id).because(finding.found.reason.as_str());
-            let written = calendar
-                .update_with_links(&actor, |data| {
-                    let holds = {
-                        let rules = Rules::new(rest.facts_over(&data.tasks, now));
-                        still_holds(&finding, &rules, now)
-                    };
-                    if !holds {
-                        return Ok((None, Vec::new()));
-                    }
-                    let (before, after, _) =
-                        data.patch_task(&finding.found.task_id, &patch_of(&fix))?;
-                    let links = duplicate_link(&after.id, &fix)
-                        .map(|(task_id, kind, target)| LinkEdit::Add {
-                            task_id,
-                            kind,
-                            target,
-                        })
-                        .into_iter()
-                        .collect();
-                    Ok((
-                        Some((held(&fix, &before).map(str::to_string), after)),
-                        links,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
-            let (state, task) = match written {
-                Some((before, task)) => {
-                    store.mark_applied(&finding.id, before.as_deref(), now)?;
-                    (FindingState::Applied, Some(task))
-                }
-                None => {
-                    store.mark_stale(&finding.id, now)?;
-                    (FindingState::Stale, None)
-                }
-            };
-            outcome(&store, &finding, state, &tasks_of(&calendar)?, task)
+            write_fix(&calendar, &engine, &store, &finding, now)
         })
         .await
     }
@@ -328,49 +278,7 @@ impl Review {
                 }
                 _ => return Err("This suggestion is not applied.".to_string()),
             };
-            let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
-            let written = match fix.field {
-                FixField::Due | FixField::Status => fix.value.clone(),
-                FixField::Duplicate => "canceled".to_string(),
-            };
-            let task = calendar
-                .update_with_links(&Actor::user(), |data| {
-                    let task = data.task(&finding.found.task_id)?;
-                    let linked = match duplicate_link(&task.id, &fix) {
-                        Some((id, kind, target)) => db
-                            .links(Some(&id))
-                            .map_err(CalendarError::Store)?
-                            .iter()
-                            .any(|l| l.from == id && l.kind == kind && l.to == target),
-                        None => true,
-                    };
-                    if !linked || held(&fix, task) != Some(written.as_str()) {
-                        return Err(CalendarError::Invalid(format!(
-                            "{} changed since, so nothing was undone.",
-                            issue_ref(task)
-                        )));
-                    }
-                    let (_, after, _) =
-                        data.patch_task(&finding.found.task_id, &patch_back(&fix, before))?;
-                    let links = duplicate_link(&after.id, &fix)
-                        .map(|(task_id, kind, target)| LinkEdit::Remove {
-                            task_id,
-                            kind,
-                            target,
-                        })
-                        .into_iter()
-                        .collect();
-                    Ok((after, links))
-                })
-                .map_err(|e| e.to_string())?;
-            store.reopen_applied(&finding.id)?;
-            outcome(
-                &store,
-                &finding,
-                FindingState::Open,
-                &tasks_of(&calendar)?,
-                Some(task),
-            )
+            take_back(&calendar, &store, &finding, &fix, before)
         })
         .await
     }
@@ -458,6 +366,7 @@ impl Review {
         &self,
         work: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
     ) -> Result<Decided, String> {
+        let _telling = self.telling.lock().await;
         let outcome = blocking(work).await?;
         if let Some(told) = outcome.told {
             self.tell(told).await;
@@ -465,6 +374,127 @@ impl Review {
         self.sink.changed();
         Ok(outcome.decided)
     }
+}
+
+/// The state `finding` is in by now.
+fn state_now(store: &ReviewStore, finding: &Finding) -> Result<FindingState, String> {
+    Ok(store.finding(&finding.id)?.ok_or(GONE)?.state)
+}
+
+/// Writes the fix of `finding`, as it was read, when its facts still hold and nothing
+/// decided it meanwhile. The task and the finding change together. Blocking.
+fn write_fix(
+    calendar: &CalendarStore,
+    engine: &EngineStore,
+    store: &ReviewStore,
+    finding: &Finding,
+    now: DateTime<Utc>,
+) -> Result<Outcome, String> {
+    let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
+    let fix = match (finding.state, &finding.found.fix) {
+        (FindingState::Open, Some(fix)) => fix.clone(),
+        (FindingState::Open, None) => {
+            return Err("This one waits for your answer on the issue.".to_string())
+        }
+        (FindingState::Dismissed, _) => {
+            return Err("You set this suggestion aside; bring it back first.".to_string())
+        }
+        (state, _) => {
+            return outcome(store, finding, state, &tasks_of(calendar)?, None);
+        }
+    };
+    let rest = load(db, engine, Vec::new())?;
+    let actor = Actor::user_from_review(&finding.run_id).because(finding.found.reason.as_str());
+    let written = calendar.update_with_edits(&actor, |data| {
+        let holds = {
+            let rules = Rules::new(rest.facts_over(&data.tasks, now));
+            still_holds(finding, &rules, now)
+        };
+        if !holds {
+            return Ok((None, Vec::new()));
+        }
+        let (before, after, _) = data.patch_task(&finding.found.task_id, &patch_of(&fix))?;
+        let applied = FindingMove::applied(&finding.id, held(&fix, &before), now)
+            .map_err(CalendarError::Store)?;
+        let mut edits = vec![SaveEdit::Finding(applied)];
+        edits.extend(
+            duplicate_link(&after.id, &fix).map(|(task_id, kind, target)| SaveEdit::Link {
+                task_id,
+                kind,
+                target,
+            }),
+        );
+        Ok((Some(after), edits))
+    });
+    let (state, task) = match written {
+        Ok(Some(task)) => (FindingState::Applied, Some(task)),
+        Ok(None) => {
+            store.mark_stale(&finding.id, now)?;
+            (state_now(store, finding)?, None)
+        }
+        // Decided by something else since it was read: that stands.
+        Err(e) => match state_now(store, finding)? {
+            FindingState::Open | FindingState::Dismissed => return Err(e.to_string()),
+            state => (state, None),
+        },
+    };
+    outcome(store, finding, state, &tasks_of(calendar)?, task)
+}
+
+/// Undoes the `fix` of the applied `finding`; `before` is what its field held. The task and
+/// the finding change together. Blocking.
+fn take_back(
+    calendar: &CalendarStore,
+    store: &ReviewStore,
+    finding: &Finding,
+    fix: &Fix,
+    before: Option<String>,
+) -> Result<Outcome, String> {
+    let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
+    let written = match fix.field {
+        FixField::Due | FixField::Status => fix.value.clone(),
+        FixField::Duplicate => "canceled".to_string(),
+    };
+    let undone = calendar.update_with_edits(&Actor::user(), |data| {
+        let task = data.task(&finding.found.task_id)?;
+        let linked = match duplicate_link(&task.id, fix) {
+            Some((id, kind, target)) => db
+                .links(Some(&id))
+                .map_err(CalendarError::Store)?
+                .iter()
+                .any(|l| l.from == id && l.kind == kind && l.to == target),
+            None => true,
+        };
+        if !linked || held(fix, task) != Some(written.as_str()) {
+            return Err(CalendarError::Invalid(format!(
+                "{} changed since, so nothing was undone.",
+                issue_ref(task)
+            )));
+        }
+        let (_, after, _) = data.patch_task(&finding.found.task_id, &patch_back(fix, before))?;
+        let mut edits = vec![SaveEdit::Finding(FindingMove::reopened(&finding.id))];
+        edits.extend(
+            duplicate_link(&after.id, fix).map(|(task_id, kind, target)| SaveEdit::Unlink {
+                task_id,
+                kind,
+                target,
+            }),
+        );
+        Ok((after, edits))
+    });
+    let task = match undone {
+        Ok(task) => Some(task),
+        // Taken back by something else since it was read.
+        Err(_) if state_now(store, finding)? == FindingState::Open => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    outcome(
+        store,
+        finding,
+        FindingState::Open,
+        &tasks_of(calendar)?,
+        task,
+    )
 }
 
 /// What a decision leaves.

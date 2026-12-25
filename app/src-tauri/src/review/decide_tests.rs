@@ -1,9 +1,15 @@
 use super::super::store::DISMISSED_DAYS;
+use super::super::testing::NoTitles;
 use super::super::tests::{due, env_at, friday, status, Env};
+use super::super::ReviewSink;
 use super::*;
+use async_trait::async_trait;
 use chrono::TimeDelta;
 use serde_json::json;
 use shodh_rag::inbox::InboxStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 use crate::calendar_store::NewTask;
 use crate::task_db::TaskChange;
@@ -292,6 +298,147 @@ async fn the_item_moves_to_info_when_all_are_decided() {
         e.sink.told().posted.last().unwrap().status,
         InboxStatus::NeedsYou
     );
+}
+
+/// An Inbox whose first item takes until it is let go to be posted.
+#[derive(Default)]
+struct SlowInbox {
+    posting: AtomicBool,
+    started: Notify,
+    go: Notify,
+    posted: Mutex<Vec<InboxStatus>>,
+}
+
+#[async_trait]
+impl ReviewSink for SlowInbox {
+    async fn post(&self, item: NewInboxItem) {
+        if !self.posting.swap(true, Ordering::SeqCst) {
+            self.started.notify_one();
+            self.go.notified().await;
+        }
+        self.posted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(item.status);
+    }
+    async fn resolve(&self, _id: &str) {}
+    fn changed(&self) {}
+}
+
+#[tokio::test]
+async fn two_quick_decisions_leave_the_item_of_the_later_one() {
+    let e = env_at(friday()).await;
+    e.add("Write intro", Some("2026-12-08"));
+    e.add("Run baselines", Some("2026-12-09"));
+    e.tick_at(friday()).await;
+    let findings = e.review.today().await.unwrap().findings;
+    let inbox = Arc::new(SlowInbox::default());
+    let review = Arc::new(Review::new(
+        e.engine.clone(),
+        e.dir.path(),
+        inbox.clone(),
+        Arc::new(NoTitles),
+    ));
+    let apply = |id: &str| {
+        let (review, id) = (review.clone(), id.to_string());
+        tokio::spawn(async move { review.apply(id).await })
+    };
+    let first = apply(&findings[0].id);
+    inbox.started.notified().await;
+    let mut second = apply(&findings[1].id);
+    // Without an order the second is through long before this ends.
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut second).await;
+    assert!(early.is_err(), "the second waits for the first's item");
+    inbox.go.notify_one();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(
+        *inbox.posted.lock().unwrap_or_else(|e| e.into_inner()),
+        [InboxStatus::NeedsYou, InboxStatus::Done]
+    );
+}
+
+#[tokio::test]
+async fn a_suggestion_decided_since_it_was_read_changes_no_task() {
+    for superseded in [false, true] {
+        let (e, before, finding) = overdue().await;
+        let read = e.store().finding(&finding.id).unwrap().unwrap();
+        let state = if superseded {
+            e.nine_on(12).await;
+            FindingState::Superseded
+        } else {
+            assert!(e.store().mark_stale(&finding.id, friday()).unwrap());
+            FindingState::Stale
+        };
+        let written = history(&e, &before.id).len();
+        let left = write_fix(
+            &e.calendar(),
+            e.engine.store(),
+            &e.store(),
+            &read,
+            e.engine.now(),
+        )
+        .unwrap()
+        .decided;
+        assert_eq!(left.finding.state, FindingState::Stale);
+        assert!(left.task.is_none());
+        assert_eq!(task(&e, &before.id).due_date.as_deref(), Some("2026-12-08"));
+        assert_eq!(history(&e, &before.id).len(), written);
+        assert_eq!(
+            e.store().finding(&finding.id).unwrap().unwrap().state,
+            state
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_suggestion_taken_back_since_it_was_read_is_not_taken_back_again() {
+    let (e, before, finding) = overdue().await;
+    e.review.apply(finding.id.clone()).await.unwrap();
+    let read = e.store().finding(&finding.id).unwrap().unwrap();
+    let value = e.store().value_before(&finding.id).unwrap().unwrap();
+    e.review.unapply(finding.id.clone()).await.unwrap();
+    // The user then sets the very day the fix had written.
+    e.patch(&before.id, &due("2026-12-14"));
+    let fix = read.found.fix.clone().unwrap();
+    let left = take_back(&e.calendar(), &e.store(), &read, &fix, value)
+        .unwrap()
+        .decided;
+    assert_eq!(left.finding.state, FindingState::Open);
+    assert!(left.task.is_none());
+    assert_eq!(task(&e, &before.id).due_date.as_deref(), Some("2026-12-14"));
+}
+
+#[tokio::test]
+async fn a_decision_that_cannot_be_recorded_leaves_the_task_as_it_was() {
+    let (e, before, finding) = overdue().await;
+    let raw = rusqlite::Connection::open(e.dir.path().join("shodh.db")).unwrap();
+    let fail = || {
+        raw.execute_batch(
+            "CREATE TRIGGER disk_full BEFORE UPDATE ON review_finding
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    };
+    let mend = || raw.execute_batch("DROP TRIGGER disk_full;").unwrap();
+    let stands = |day: &str, state: FindingState| {
+        assert_eq!(task(&e, &before.id).due_date.as_deref(), Some(day));
+        assert_eq!(
+            e.store().finding(&finding.id).unwrap().unwrap().state,
+            state
+        );
+    };
+    fail();
+    assert!(e.review.apply(finding.id.clone()).await.is_err());
+    stands("2026-12-08", FindingState::Open);
+    mend();
+    e.review.apply(finding.id.clone()).await.unwrap();
+    fail();
+    assert!(e.review.unapply(finding.id.clone()).await.is_err());
+    stands("2026-12-14", FindingState::Applied);
+    mend();
+    e.review.unapply(finding.id.clone()).await.unwrap();
+    stands("2026-12-08", FindingState::Open);
 }
 
 #[tokio::test]

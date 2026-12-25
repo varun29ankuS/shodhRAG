@@ -269,6 +269,62 @@ async fn an_empty_review_runs_again_when_the_first_task_appears() {
 }
 
 #[tokio::test]
+async fn a_first_task_added_while_the_last_review_is_read_is_not_missed() {
+    let e = env_at(friday()).await;
+    e.tick_at(friday()).await;
+    assert_eq!(e.latest().state, RunState::Skipped);
+    let restarted = Arc::new(Review::new(
+        e.engine.clone(),
+        e.dir.path(),
+        e.sink.clone(),
+        Arc::new(NoTitles),
+    ));
+    restarted.open();
+    // The tasks cannot be read while they are held here; the review must be listening for
+    // a first one by then.
+    let (calendar, review) = (e.calendar(), restarted.clone());
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let listening = tokio::task::spawn_blocking(move || {
+        calendar.update(move |_| {
+            let _ = held.send(());
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !review.lane().awaiting_first_task && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+            let listening = review.lane().awaiting_first_task;
+            Ok(listening)
+        })
+    });
+    holding.await.unwrap();
+    restarted.tick().await.unwrap();
+    assert!(listening.await.unwrap().unwrap());
+    let first = e.add("Write intro", None);
+    assert!(restarted.task_saved(&first));
+}
+
+#[tokio::test]
+async fn a_review_asked_for_that_could_not_start_is_still_asked_for() {
+    let e = env_at(friday()).await;
+    e.add("Write intro", Some("2026-12-08"));
+    e.tick_at(friday()).await;
+    assert_eq!(e.runs().len(), 1);
+    let raw = rusqlite::Connection::open(e.dir.path().join("shodh.db")).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER disk_full BEFORE INSERT ON engine_run
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .unwrap();
+    e.review.ask(Cause::User);
+    assert!(e.review.tick().await.is_err());
+    assert_eq!(e.review.lane().asked, Some(Cause::User));
+    raw.execute_batch("DROP TRIGGER disk_full;").unwrap();
+    e.review.tick().await.unwrap();
+    assert_eq!(e.runs().len(), 2);
+    assert_eq!(e.store().latest_run().unwrap().unwrap().cause, Cause::User);
+    assert_eq!(e.review.lane().asked, None);
+}
+
+#[tokio::test]
 async fn no_task_database_skips_with_a_reason() {
     let e = env_without_tasks(friday(), Arc::new(NoTitles)).await;
     e.tick_at(friday()).await;

@@ -226,6 +226,62 @@ fn run_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewRun> {
     })
 }
 
+/// A finding's move from one state to another, written in the transaction of the task it
+/// changes ([`crate::task_db::SaveEdit::Finding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingMove {
+    id: String,
+    from: FindingState,
+    to: FindingState,
+    decided_at: Option<String>,
+    /// The value an applied fix replaced, as JSON.
+    before: Option<String>,
+}
+
+impl FindingMove {
+    /// An open finding's fix is written; `before` is the value it replaces.
+    pub(crate) fn applied(
+        id: &str,
+        before: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            id: id.to_string(),
+            from: FindingState::Open,
+            to: FindingState::Applied,
+            decided_at: Some(timestamp(now)),
+            before: Some(serde_json::to_string(&before).map_err(db_error)?),
+        })
+    }
+
+    /// An applied fix is taken back.
+    pub(crate) fn reopened(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            from: FindingState::Applied,
+            to: FindingState::Open,
+            decided_at: None,
+            before: None,
+        }
+    }
+
+    /// False when the finding is not in the state the move starts from.
+    pub(crate) fn write(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
+        tx.execute(
+            "UPDATE review_finding SET state = ?3, decided_at = ?4, before_json = ?5
+              WHERE id = ?1 AND state = ?2",
+            params![
+                self.id,
+                self.from.as_str(),
+                self.to.as_str(),
+                self.decided_at,
+                self.before
+            ],
+        )
+        .map(|n| n > 0)
+    }
+}
+
 /// The review's tables.
 #[derive(Debug, Clone)]
 pub(crate) struct ReviewStore {
@@ -354,54 +410,23 @@ impl ReviewStore {
         .map_err(db_error)
     }
 
-    /// Moves a finding from one state to another; false when it was not in `from`.
-    fn move_state(
-        &self,
-        id: &str,
-        from: FindingState,
-        to: FindingState,
-        decided_at: Option<DateTime<Utc>>,
-        before: Option<&str>,
-    ) -> Result<bool, String> {
+    /// Moves a finding; false when it was not in the state the move starts from.
+    fn move_state(&self, change: &FindingMove) -> Result<bool, String> {
         self.db
             .connection()
-            .write(|tx| {
-                tx.execute(
-                    "UPDATE review_finding SET state = ?3, decided_at = ?4, before_json = ?5
-                      WHERE id = ?1 AND state = ?2",
-                    params![
-                        id,
-                        from.as_str(),
-                        to.as_str(),
-                        decided_at.map(timestamp),
-                        before
-                    ],
-                )
-            })
-            .map(|n| n > 0)
+            .write(|tx| change.write(tx))
             .map_err(db_error)
     }
 
     /// The facts of an open finding changed.
     pub(crate) fn mark_stale(&self, id: &str, now: DateTime<Utc>) -> Result<bool, String> {
-        self.move_state(id, FindingState::Open, FindingState::Stale, Some(now), None)
-    }
-
-    /// An open finding's fix was written; `before` is the value it replaced.
-    pub(crate) fn mark_applied(
-        &self,
-        id: &str,
-        before: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Result<bool, String> {
-        let before = serde_json::to_string(&before).map_err(db_error)?;
-        self.move_state(
-            id,
-            FindingState::Open,
-            FindingState::Applied,
-            Some(now),
-            Some(&before),
-        )
+        self.move_state(&FindingMove {
+            id: id.to_string(),
+            from: FindingState::Open,
+            to: FindingState::Stale,
+            decided_at: Some(timestamp(now)),
+            before: None,
+        })
     }
 
     /// The value an applied fix replaced (`None` inside: the field was empty); `None` when
@@ -420,11 +445,6 @@ impl ReviewStore {
             .flatten()
             .map(|text| serde_json::from_str(&text).map_err(db_error))
             .transpose()
-    }
-
-    /// An applied fix was taken back.
-    pub(crate) fn reopen_applied(&self, id: &str) -> Result<bool, String> {
-        self.move_state(id, FindingState::Applied, FindingState::Open, None, None)
     }
 
     /// Sets an open finding aside: its rule stays quiet about these facts for
@@ -683,7 +703,7 @@ mod tests {
         let first = store.findings("r1").unwrap();
         assert!(store.dismiss(&first[1], now()).unwrap());
         assert!(store
-            .mark_applied(&first[2].id, Some("2026-12-08"), now())
+            .move_state(&FindingMove::applied(&first[2].id, Some("2026-12-08"), now()).unwrap())
             .unwrap());
         store
             .record(&run("r2"), &[], now() + TimeDelta::days(1))
@@ -713,11 +733,15 @@ mod tests {
             .unwrap();
         let finding = store.findings("r1").unwrap().remove(0);
         assert_eq!(store.value_before(&finding.id).unwrap(), None);
-        assert!(store.mark_applied(&finding.id, None, now()).unwrap());
+        assert!(store
+            .move_state(&FindingMove::applied(&finding.id, None, now()).unwrap())
+            .unwrap());
         assert_eq!(store.value_before(&finding.id).unwrap(), Some(None));
         assert!(!store.dismiss(&finding, now()).unwrap());
         assert!(store.dismissed(now()).unwrap().is_empty());
-        assert!(store.reopen_applied(&finding.id).unwrap());
+        assert!(store
+            .move_state(&FindingMove::reopened(&finding.id))
+            .unwrap());
 
         assert!(store.dismiss(&finding, now()).unwrap());
         let key = finding.found.fact_key();

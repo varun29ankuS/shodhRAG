@@ -39,6 +39,7 @@ use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
 use duplicates::Duplicates;
 pub(crate) use duplicates::{AppTitles, TitleModel};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
+pub(crate) use store::FindingMove;
 use store::{Cause, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};
 
 /// The review's one job.
@@ -149,6 +150,9 @@ pub struct Review {
     sink: Arc<dyn ReviewSink>,
     titles: Arc<dyn TitleModel>,
     lane: Mutex<Lane>,
+    /// Held from reading what the Inbox item says until it is posted, so an older item
+    /// never replaces a newer one.
+    telling: tokio::sync::Mutex<()>,
 }
 
 /// The tasks and what hangs on them, as read for one look.
@@ -282,6 +286,7 @@ impl Review {
             sink,
             titles,
             lane: Mutex::new(Lane::default()),
+            telling: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -335,10 +340,17 @@ impl Review {
             if asked.is_some() {
                 lane.starting = asked;
             }
-            asked.is_some()
+            asked
         };
-        if asked {
-            ran |= self.engine.event(&handler, REVIEW_JOB).await?.is_some();
+        if let Some(cause) = asked {
+            match self.engine.event(&handler, REVIEW_JOB).await {
+                Ok(run) => ran |= run.is_some(),
+                Err(e) => {
+                    // Still asked for: the lane's next tick tries again.
+                    self.ask(cause);
+                    return Err(e);
+                }
+            }
         }
         if ran {
             self.after_run().await;
@@ -363,6 +375,8 @@ impl Review {
             return Ok(());
         }
         let (dir, now) = (self.data_dir.clone(), self.engine.now());
+        // Before the tasks are read: one added meanwhile is not missed.
+        self.lane().awaiting_first_task = true;
         let waiting = blocking(move || {
             let calendar = CalendarStore::in_dir(&dir);
             let Some(db) = calendar.task_db() else {
@@ -379,15 +393,25 @@ impl Review {
         })
         .await;
         match waiting {
-            Ok((waiting, has_task)) => {
-                self.lane().awaiting_first_task = waiting && !has_task;
-                if has_task {
-                    self.ask(Cause::FirstTask);
-                }
+            Ok((true, false)) => {}
+            Ok((true, true)) => {
+                self.lane().awaiting_first_task = false;
+                self.ask(Cause::FirstTask);
             }
-            Err(e) => tracing::warn!(error = %e, "the last review could not be read"),
+            Ok((false, _)) => self.await_no_first_task(),
+            Err(e) => {
+                self.await_no_first_task();
+                tracing::warn!(error = %e, "the last review could not be read");
+            }
         }
         Ok(())
+    }
+
+    /// A first task makes no review due, also one that came while that was looked up.
+    fn await_no_first_task(&self) {
+        let mut lane = self.lane();
+        lane.awaiting_first_task = false;
+        lane.asked = lane.asked.filter(|asked| *asked != Cause::FirstTask);
     }
 
     fn ask(&self, cause: Cause) {
@@ -411,6 +435,7 @@ impl Review {
     /// After a run ended: a failed one is told in the Inbox, and the page reads again.
     async fn after_run(&self) {
         let store = self.engine.store().clone();
+        let _telling = self.telling.lock().await;
         let latest = blocking(move || store.runs(REVIEW_JOB, 1).map_err(|e| e.to_string())).await;
         match latest {
             Ok(runs) => {
@@ -468,14 +493,11 @@ impl Review {
         if loaded.tasks.iter().all(|t| is_closed(&t.status)) {
             return self.nothing_to_look_at(store, run, cause, now).await;
         }
-        {
-            let mut lane = self.lane();
-            lane.awaiting_first_task = false;
-            // This review sees the task that asked for another.
-            lane.asked = lane.asked.filter(|asked| *asked != Cause::FirstTask);
-        }
+        // This review sees the task that asked for another.
+        self.await_no_first_task();
         let duplicates = duplicates::find(&store, self.titles.as_ref(), &loaded, now).await?;
         let run_id = run.id.clone();
+        let _telling = self.telling.lock().await;
         let (summary, told) =
             blocking(move || conclude(&store, &loaded, &duplicates, &run_id, cause, now)).await?;
         self.tell(told).await;
@@ -501,6 +523,7 @@ impl Review {
             more: 0,
             duplicates_skipped: None,
         };
+        let _telling = self.telling.lock().await;
         let had_its_turn = blocking(move || {
             store.record(&record, &[], now)?;
             store.prune(now)?;
@@ -508,9 +531,7 @@ impl Review {
         })
         .await?;
         if had_its_turn {
-            let mut lane = self.lane();
-            lane.awaiting_first_task = false;
-            lane.asked = lane.asked.filter(|asked| *asked != Cause::FirstTask);
+            self.await_no_first_task();
         }
         self.sink.resolve(ITEM).await;
         Ok(Handled::Skipped {

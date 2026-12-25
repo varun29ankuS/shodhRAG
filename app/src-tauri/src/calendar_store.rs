@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::durable_file::{self, Loaded, Origin};
 use crate::store_notices::{self, NoticeKind, StoreNotice};
-use crate::task_db::{Actor, LinkEdit, TaskDb};
+use crate::task_db::{Actor, SaveEdit, TaskDb};
 
 pub const CALENDAR_FILE: &str = "calendar_data.json";
 
@@ -561,15 +561,15 @@ impl CalendarStore {
         actor: &Actor,
         change: impl FnOnce(&mut CalendarData) -> CalendarResult<R>,
     ) -> CalendarResult<R> {
-        self.update_with_links(actor, |data| Ok((change(data)?, Vec::new())))
+        self.update_with_edits(actor, |data| Ok((change(data)?, Vec::new())))
     }
 
-    /// [`Self::update_as`] for a change that also links or unlinks tasks: the tasks and the
-    /// links are written together, or not at all.
-    pub fn update_with_links<R>(
+    /// [`Self::update_as`] for a change that also links or unlinks tasks, or decides a
+    /// suggestion of the daily review: all of it is written together, or nothing.
+    pub fn update_with_edits<R>(
         &self,
         actor: &Actor,
-        change: impl FnOnce(&mut CalendarData) -> CalendarResult<(R, Vec<LinkEdit>)>,
+        change: impl FnOnce(&mut CalendarData) -> CalendarResult<(R, Vec<SaveEdit>)>,
     ) -> CalendarResult<R> {
         let _guard = CALENDAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (
@@ -580,8 +580,8 @@ impl CalendarStore {
             db,
         ) = self.read_all()?;
         let Some(db) = db else {
-            let (result, links) = change(&mut data)?;
-            if !links.is_empty() {
+            let (result, edits) = change(&mut data)?;
+            if !edits.is_empty() {
                 return Err(CalendarError::Store(
                     "tasks are linked only once they are in the app database".to_string(),
                 ));
@@ -591,8 +591,8 @@ impl CalendarStore {
         };
         let tasks_before = data.tasks.clone();
         let events_before = data.events.clone();
-        let (result, links) = change(&mut data)?;
-        db.save(&tasks_before, &mut data.tasks, actor, &links)
+        let (result, edits) = change(&mut data)?;
+        db.save(&tasks_before, &mut data.tasks, actor, &edits)
             .map_err(CalendarError::Store)?;
         if data.events != events_before {
             let events_only = CalendarData {

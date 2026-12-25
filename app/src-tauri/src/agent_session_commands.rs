@@ -1710,7 +1710,9 @@ pub async fn agent_start(
 /// background; waits for nothing the start needs.
 fn warm_search(rag: &RagState) {
     let engine = rag.rag.clone();
+    let warming = crate::search_warmup::begin();
     tauri::async_runtime::spawn(async move {
+        let _warming = warming;
         let embedder = engine.read().await.embedder_handle();
         let warmed = tokio::task::spawn_blocking(move || RAGEngine::warm_up(&embedder)).await;
         if let Err(e) = warmed {

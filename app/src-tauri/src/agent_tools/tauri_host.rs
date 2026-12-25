@@ -322,6 +322,8 @@ impl HostEffects for TauriEffects {
         crate::reminders::wake(&self.app);
         // The latest copy of a repeating task may have been completed, edited or deleted.
         crate::task_repeat::on_calendar_change(&self.app, &change);
+        // The first open task may be what the daily review waits for.
+        crate::review::on_calendar_change(&self.app, &change);
         // A reminder that rang for a task now done or deleted waits on nothing.
         if let Some(id) = settled_reminder(&change) {
             let app = self.app.clone();

@@ -49,6 +49,7 @@ mod scan_reader;
 mod screen_context;
 mod search_model_switch;
 mod search_models_commands;
+mod search_warmup;
 mod shutdown;
 mod source_viewer_commands;
 mod space_manager;

@@ -176,13 +176,18 @@ pub fn probe_requested(env_value: Option<&OsStr>, profile: &Profile) -> bool {
     profile.is_separate() && env_value == Some(OsStr::new(EMBEDDED_PREVIEW))
 }
 
-/// Called when the main window reports ready.
-pub fn start(app: &AppHandle) {
-    if !probe_requested(
+/// Whether this app was started as the probe: work that starts by itself stays out of its
+/// scenes.
+pub fn requested() -> bool {
+    probe_requested(
         std::env::var_os(PROBE_ENV).as_deref(),
         crate::profile::active(),
-    ) || STARTED.swap(true, Ordering::SeqCst)
-    {
+    )
+}
+
+/// Called when the main window reports ready.
+pub fn start(app: &AppHandle) {
+    if !requested() || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let app = app.clone();

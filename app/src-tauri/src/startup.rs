@@ -53,6 +53,8 @@ pub fn startup_ready(app: tauri::AppHandle, timings: StartupTimings) {
     crate::launch_probe::start(&app);
     // Library sharing listens only from here on, and only when it is on.
     crate::library_share::window_ready(&app);
+    // The daily review waits for this and for the search model's warm-up.
+    crate::review::window_ready(&app);
     // The screen context shortcut, now that the window is on screen and only when
     // the user turned it on: nothing of it runs on the launch path. Off the main
     // thread (this command runs on it, and the shortcut plugin waits on it).

@@ -2,8 +2,11 @@
  * The daily review as the strip atop Tasks draws it (proactive PR 8b): what `review_today`
  * answered, the strip's state, and its words. The rule it keeps: nothing moves under the
  * user.
- * - Only the read made when Tasks opens, or a click that asks for the review, puts the strip
- *   on screen. A review that ends later inserts nothing.
+ * - Tasks opens on the last answer known, with or without the strip, and the read made then
+ *   only updates it in place. With none known (the session's first opening) the issues wait
+ *   for the answer, at most `REVIEW_WAIT_MS`; a later one shows on the next opening.
+ * - After that only a click that asks for the review puts the strip on screen. A review that
+ *   ends later inserts nothing.
  * - Collapsed, its count follows the newest answer in place, at the same height.
  * - Expanded, its rows are the ones the user opened. A newer review waits behind Show.
  * - A decided row keeps its place while Undo is offered, then leaves, and never while the
@@ -132,6 +135,9 @@ export function parseReview(value: unknown): ReviewToday | null {
 
 // ── The strip's state ─────────────────────────────────────────────
 
+/** The longest the issues wait for the session's first answer. */
+export const REVIEW_WAIT_MS = 200;
+
 /** How long a decided row offers Undo before it leaves. */
 export const REVIEW_UNDO_MS = 5000;
 
@@ -150,7 +156,7 @@ export interface StripRow {
 }
 
 export interface StripState {
-  /** The read made when Tasks opened has answered. */
+  /** Whether Tasks opened with the strip is settled; until then the issues are not drawn. */
   opened: boolean;
   onScreen: boolean;
   expanded: boolean;
@@ -174,7 +180,7 @@ export const NO_STRIP: StripState = {
 export type StripAction =
   /** `review_today` answered. `hiddenRun`: the finished review the user hid; `asked`: the user or the assistant opens it. */
   | { type: 'read'; today: ReviewToday; hiddenRun: string | null; asked: boolean }
-  /** The read made when Tasks opened failed: nothing later puts the strip on screen by itself. */
+  /** The answer failed or took too long: the issues are drawn, and nothing later puts the strip over them by itself. */
   | { type: 'missed' }
   | { type: 'toggle' }
   | { type: 'show' }
@@ -212,6 +218,11 @@ function settle(state: StripState): StripState {
   return state.held ? state : leave(state, row => row.over);
 }
 
+/** The strip as Tasks opens: from the last answer known, else not settled yet. */
+export function firstStrip(known: ReviewToday | null, hiddenRun: string | null): StripState {
+  return known ? stripReducer(NO_STRIP, { type: 'read', today: known, hiddenRun, asked: false }) : NO_STRIP;
+}
+
 function changeRow(state: StripState, id: string, change: (row: StripRow) => StripRow): StripState {
   return { ...state, rows: state.rows.map(row => (row.finding.id === id ? change(row) : row)) };
 }
@@ -232,7 +243,7 @@ function read(state: StripState, action: Extract<StripAction, { type: 'read' }>)
     if (today.state === 'never') return { ...next, onScreen: false };
     return adopt({ ...next, onScreen: true, expanded: true });
   }
-  if (!state.opened && !state.expanded) return adopt({ ...next, onScreen: earnsStrip(today, action.hiddenRun), expanded: false });
+  if (!state.opened) return adopt({ ...next, onScreen: earnsStrip(today, action.hiddenRun), expanded: false });
   if (!state.onScreen || (state.expanded && state.rows.length > 0)) return next;
   return adopt(next);
 }

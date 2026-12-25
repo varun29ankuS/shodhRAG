@@ -12,8 +12,10 @@ import { setFormatLocale } from '../src/i18n/format.ts';
 import {
   NO_STRIP,
   REVIEW_UNDO_MS,
+  REVIEW_WAIT_MS,
   applyTip,
   duplicatesNote,
+  firstStrip,
   fixWords,
   moreWords,
   outcomeWords,
@@ -185,6 +187,41 @@ test('a review that ends while Tasks is on screen puts no strip there', () => {
   // Nor after the opening read failed, or after the user hid it.
   assert.equal(stripView(run(NO_STRIP, { type: 'missed' }, read(review(FOUR))), NOW), null);
   assert.equal(stripView(run(opened(review([])), { type: 'hide' }, read(review(FOUR, { runId: 'run-2' }))), NOW), null);
+});
+
+test('Tasks opens on the last answer known; the read made then puts no strip there and takes none away', () => {
+  // Known: drawn at first paint, then only its words change.
+  const known = firstStrip(review(FOUR), null);
+  assert.deepEqual([known.opened, view(known).text], [true, 'Today’s review · 4 suggestions · 09:00']);
+  for (const today of [review(FOUR.slice(1)), review([], { total: 4, decided: 4 }), running, failed, review([], { state: 'skipped' }), never]) {
+    assert.ok(stripView(run(known, read(today)), NOW), today.state);
+  }
+  // Known to have none, or hidden: a newer review waits for the next opening.
+  const next = review(FOUR, { runId: 'run-2' });
+  for (const none of [firstStrip(never, null), firstStrip(review([]), 'run-1')]) {
+    assert.equal(none.opened, true);
+    assert.equal(stripView(run(none, read(next)), NOW), null);
+  }
+  assert.equal(view(firstStrip(next, 'run-1')).kind, 'suggestions');
+});
+
+test('with nothing known the issues wait for the answer, briefly; a late one inserts nothing', () => {
+  const first = firstStrip(null, null);
+  assert.equal(first.opened, false, 'the issues are not drawn yet');
+  assert.equal(view(run(first, read(review(FOUR)))).kind, 'suggestions');
+  const late = run(first, { type: 'missed' });
+  assert.equal(late.opened, true, 'the issues are drawn');
+  assert.equal(stripView(run(late, read(review(FOUR))), NOW), null);
+  // A click that asked for it still opens it.
+  assert.equal(view(run(late, read(review(FOUR), { asked: true }))).expanded, true);
+  assert.ok(REVIEW_WAIT_MS <= 200);
+  const views = withoutComments(source('features/issues/IssuesView.tsx'));
+  assert.match(views, /const stripSettled = place\.kind !== 'view' \|\| review\.state\.opened;/);
+  assert.match(views, /stripSettled \? issuesPane : /);
+  // A change reads the answer again; it never forgets the one kept.
+  const hook = withoutComments(source('features/issues/useReview.ts'));
+  assert.doesNotMatch(hook, /dropViewCacheOn/);
+  assert.match(hook, /if \(openTasks\) openTasks\(\);\s*else readReview\(\)/);
 });
 
 test('a collapsed strip updates its count in place', () => {

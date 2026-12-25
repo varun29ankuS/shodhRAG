@@ -393,6 +393,8 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
   // Back gives the list back with the issue focused in it.
   const pageAlone = openId !== null && width < LIST_BESIDE_PAGE + PAGE_BESIDE_LIST;
   const railHidden = openId !== null && width < RAIL_WIDTH + LIST_BESIDE_PAGE + PAGE_BESIDE_LIST;
+  // Drawn once it is known whether the review's strip is above them, so it never pushes them down.
+  const stripSettled = place.kind !== 'view' || review.state.opened;
   const backToList = () => {
     const id = openId;
     closeDetail();
@@ -619,8 +621,8 @@ export default function IssuesView({ layout, onLayout }: { layout: IssuesLayout;
           />
         )}
         <div className="flex-1 min-h-0 min-w-0 flex">
-          {!pageAlone && issuesPane}
-          {detailTask && (
+          {!pageAlone && (stripSettled ? issuesPane : <div className="flex-1" />)}
+          {detailTask && (pageAlone || stripSettled) && (
             <div className="flex-1 min-w-0 h-full">
               <IssuePage
                 issue={detailTask}

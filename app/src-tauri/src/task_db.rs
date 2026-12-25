@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use shodh_rag::audit::{open_shared_connection, AuditKey, SharedConnection};
 
 use crate::calendar_store::{Owner, OwnerKind, SubTask, TodoItem};
+use crate::review::FindingMove;
 
 /// The key of tasks with no workspace.
 pub const NO_WORKSPACE_KEY: &str = "TASK";
@@ -39,20 +40,23 @@ const LABEL_COLORS: [&str; 8] = [
 /// What the reference of a change made from the daily review starts with, before its run.
 pub const REVIEW_REF: &str = "review:";
 
-/// A link made or removed together with a change of tasks. A `blocks` link is made with
+/// What is written together with a change of tasks, or not at all: a link made or removed,
+/// or a suggestion of the daily review decided. A `blocks` link is made with
 /// [`TaskDb::link`] instead, which looks for a circle first.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LinkEdit {
-    Add {
+pub enum SaveEdit {
+    Link {
         task_id: String,
         kind: &'static str,
         target: String,
     },
-    Remove {
+    Unlink {
         task_id: String,
         kind: &'static str,
         target: String,
     },
+    /// Refuses the whole change when the suggestion was decided otherwise meanwhile.
+    Finding(FindingMove),
 }
 
 /// Who made a change of a task.
@@ -421,7 +425,7 @@ impl TaskDb {
         before: &[TodoItem],
         after: &mut [TodoItem],
         actor: &Actor,
-        links: &[LinkEdit],
+        edits: &[SaveEdit],
     ) -> Result<(), String> {
         let at = now();
         self.conn
@@ -451,18 +455,26 @@ impl TaskDb {
                     }
                     store_task(tx, task, position, previous.map(|(_, t)| t), actor, &at)?;
                 }
-                for link in links {
-                    match link {
-                        LinkEdit::Add {
+                for edit in edits {
+                    match edit {
+                        SaveEdit::Link {
                             task_id,
                             kind,
                             target,
                         } => add_link(tx, task_id, kind, target, actor, &at)?,
-                        LinkEdit::Remove {
+                        SaveEdit::Unlink {
                             task_id,
                             kind,
                             target,
                         } => remove_link(tx, task_id, kind, target, actor, &at)?,
+                        SaveEdit::Finding(finding) => {
+                            if !finding.write(tx)? {
+                                return Err(WriteError::Refused(
+                                    "That suggestion changed meanwhile, so nothing was written."
+                                        .to_string(),
+                                ));
+                            }
+                        }
                     }
                 }
                 Ok(())

@@ -337,6 +337,7 @@ impl Review {
             ending.run_id.clone(),
             ending.note.clone(),
         );
+        let _telling = self.telling.lock().await;
         let (summary, told) =
             blocking(move || wrap_up(&tables(&dir)?, &id, note.as_deref())).await?;
         self.tell(told).await;

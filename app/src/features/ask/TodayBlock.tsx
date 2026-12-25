@@ -12,6 +12,7 @@ import { listen } from '@tauri-apps/api/event';
 import { AlertTriangle, Bell, CircleCheck, FileText, FolderPlus, Lightbulb, Pause } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { watchLocalDay } from '../../lib/localDay';
 import { tr } from '../../i18n/tr';
 import { NO_ROWS_YET, arrived, blockState, released, rowAction, rowKey, rowText } from './today';
 import type { TodayRow } from './today';
@@ -53,7 +54,7 @@ function whenIdle(callback: () => void): () => void {
   return () => window.clearTimeout(handle);
 }
 
-/** The brief's rows, read again when something they count changes or the window is shown again. */
+/** The brief's rows, read again when something they count changes, the window is shown again or the local day is another one. */
 function useTodayRows(asNew: boolean) {
   const [held, setHeld] = useState(NO_ROWS_YET);
   const busy = useRef({ pointer: false, focus: false });
@@ -100,11 +101,14 @@ function useTodayRows(asNew: boolean) {
         .catch(error => console.error(`Today: ${event} is not followed:`, error));
     }
     document.addEventListener('visibilitychange', onVisible);
+    // What is due today is overdue tomorrow, with nothing written.
+    const endDay = watchLocalDay(soon);
     // The first read waits for the window's own first work, at start-up above all.
     const cancelFirst = whenIdle(() => void read());
     return () => {
       disposed = true;
       cancelFirst();
+      endDay();
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisible);
       for (const off of offs) off();

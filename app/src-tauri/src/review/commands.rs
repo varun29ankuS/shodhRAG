@@ -82,10 +82,9 @@ pub async fn review_settings_set(
 /// Makes the review due now.
 #[tauri::command]
 pub async fn review_run_now(app: AppHandle) -> Result<(), String> {
-    crate::engine_commands::review(&app)
-        .await?
-        .run_soon()
-        .await?;
+    let review = crate::engine_commands::review(&app).await?;
+    crate::engine_commands::review_lane_up(&app)?;
+    review.run_soon().await?;
     crate::engine_commands::wake(&app);
     Ok(())
 }

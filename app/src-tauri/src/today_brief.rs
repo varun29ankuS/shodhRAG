@@ -24,9 +24,10 @@ use tauri::{AppHandle, Manager};
 
 use crate::agent_session_commands::AgentSessions;
 use crate::agent_tools::proposals::{DETAIL_KIND, KINDS};
-use crate::calendar_store::{is_closed, parse_moment, CalendarData, CalendarStore};
+use crate::calendar_store::{is_closed, CalendarData, CalendarStore};
 use crate::conversation_commands::{ConversationOutline, ConversationStore, FileStamp};
 use crate::task_db::ProposalRow;
+use crate::task_risk::stored_day;
 
 /// Most rows the block shows.
 pub const MAX_ROWS: usize = 5;
@@ -221,10 +222,9 @@ pub fn tasks_due(data: &CalendarData, today: NaiveDate) -> TasksDue {
         if is_closed(&task.status) || !task.owner.is_me() {
             continue;
         }
-        let Some(due) = task.due_date.as_deref().and_then(parse_moment) else {
+        let Some(due) = stored_day(task.due_date.as_deref()) else {
             continue;
         };
-        let due = due.date();
         if due == today {
             out.due += 1;
         } else if due < today {
@@ -880,6 +880,32 @@ mod tests {
             tasks_due(&store.load().unwrap(), today),
             TasksDue { due: 2, overdue: 1 }
         );
+    }
+
+    #[test]
+    fn a_due_instant_counts_on_its_day_here_whatever_offset_it_was_stored_with() {
+        use chrono::{FixedOffset, Offset};
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let noon = Local
+            .from_local_datetime(&today.and_hms_opt(12, 0, 0).unwrap())
+            .earliest()
+            .unwrap();
+        // Thirteen hours from this computer's offset, towards UTC, noon is on another day.
+        let here = noon.offset().fix().local_minus_utc();
+        let away = if here > 0 { -13 } else { 13 };
+        let there = noon.with_timezone(&FixedOffset::east_opt(here + away * 3600).unwrap());
+        assert_ne!(there.date_naive(), today);
+        let task = serde_json::from_value::<crate::calendar_store::TodoItem>(json!({
+            "id": "noon", "title": "noon", "dueDate": there.to_rfc3339(),
+            "createdAt": "2026-12-20T00:00:00Z", "updatedAt": "2026-12-20T00:00:00Z",
+        }))
+        .unwrap();
+        assert!(task.due_date.is_some());
+        let data = CalendarData {
+            tasks: vec![task],
+            events: Vec::new(),
+        };
+        assert_eq!(tasks_due(&data, today), TasksDue { due: 1, overdue: 0 });
     }
 
     #[test]

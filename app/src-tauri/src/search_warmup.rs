@@ -61,9 +61,16 @@ async fn settled_on(warm_ups: &'static watch::Sender<WarmUps>, grace: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::Poll;
 
     fn fresh() -> &'static watch::Sender<WarmUps> {
         Box::leak(Box::new(watch::Sender::new(WarmUps::default())))
+    }
+
+    async fn is_over(mut work: Pin<&mut impl Future<Output = ()>>) -> bool {
+        std::future::poll_fn(|cx| Poll::Ready(work.as_mut().poll(cx).is_ready())).await
     }
 
     #[tokio::test]
@@ -75,12 +82,13 @@ mod tests {
     async fn every_running_warm_up_is_waited_for() {
         let warm_ups = fresh();
         let (first, second) = (begin_on(warm_ups), begin_on(warm_ups));
-        let waiting = tokio::spawn(settled_on(warm_ups, Duration::from_secs(60)));
+        let mut waiting = std::pin::pin!(settled_on(warm_ups, Duration::from_secs(60)));
+        // Each poll takes the wait as far as it goes now.
+        assert!(!is_over(waiting.as_mut()).await, "two are running");
         drop(first);
-        tokio::task::yield_now().await;
-        assert!(!waiting.is_finished(), "one is still running");
+        assert!(!is_over(waiting.as_mut()).await, "one is still running");
         drop(second);
-        waiting.await.unwrap();
+        assert!(is_over(waiting.as_mut()).await, "none is");
         settled_on(warm_ups, Duration::from_secs(60)).await;
     }
 }

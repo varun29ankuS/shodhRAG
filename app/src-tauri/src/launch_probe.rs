@@ -474,7 +474,7 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// ([`set_sample_review`]) are its strip in My issues with a row of each rule a sample issue
 /// can fire, the strip with nothing to suggest, the Inbox on its item, and the History of an
 /// issue it changed ([`REVIEWED_ISSUE_ID`]).
-/// and names the passage it cited ([`write_sample_suggestions`]). The [`TODAY_SCENES`] are a
+/// and names the passage it cited ([`write_sample_suggestions`]). The `TODAY_SCENES` are a
 /// new chat with its Today block: rows from the sample issues, suggestions, a stopped answer
 /// ([`write_sample_stopped`]) and new files ([`set_sample_files`]); then the offer of a new
 /// install, to watch a folder.
@@ -525,6 +525,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "today-empty",
 ];
 /// The start screen's scenes: a new chat, with the sidebar shown.
+#[cfg(test)]
 pub const TODAY_SCENES: &[&str] = &["today-block", "today-empty"];
 /// The chat whose answer Shodh closed during, which `today-block` offers to continue.
 const STOPPED_CONVERSATION_ID: &str = "launch-probe-stopped";

@@ -1728,7 +1728,9 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         onFocus={onFocusIn}
         onBlur={onFocusOut}
         className={cn('flex-1 overflow-y-auto scrollbar-thin', WIDE_BLOCK_HOST_CLASS)}
-        style={{ paddingTop: CONVERSATION_TOP_PX, paddingBottom: composerSpace }}
+        // A new chat keeps the scrollbar's room, so rows that arrive later (Today) and need
+        // it do not move the heading and starters sideways.
+        style={{ paddingTop: CONVERSATION_TOP_PX, paddingBottom: composerSpace, scrollbarGutter: empty ? 'stable' : undefined }}
       >
         {empty ? emptyChat : (
         <DiagramHostContext.Provider value={diagramHost}>

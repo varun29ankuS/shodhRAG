@@ -7,9 +7,9 @@
 //!   Each row carries what the window needs to say it and to open it, never a sentence.
 //! - **Each source on its own.** One that cannot be read is logged and left out; the others
 //!   still show.
-//! - **Bounded.** Everything runs off the main thread. The conversations are one file: it is
-//!   read again only when it changed since the last brief ([`recent_chats`]), and only what
-//!   was updated in the last [`CHAT_DAYS`] days counts.
+//! - **Bounded.** Everything runs off the main thread. The conversations are one file: only
+//!   the messages of those updated in the last [`CHAT_DAYS`] days are parsed, and not again
+//!   until the file changes ([`recent_chats`]).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -388,7 +388,7 @@ fn restorable(transcript: &Value) -> bool {
 /// The latest answer of `chat`, when Shodh closed during it and Ask can continue it: the
 /// last message, after a question, in a chat of the user's own (not an automation's run).
 fn stopped_in(chat: &ConversationOutline) -> Option<(String, String)> {
-    if chat.automation.is_some() {
+    if chat.automation {
         return None;
     }
     let (last, earlier) = chat.messages.split_last()?;
@@ -403,13 +403,8 @@ fn stopped_in(chat: &ConversationOutline) -> Option<(String, String)> {
     Some((last.id.clone(), text(transcript, "runId")?.to_string()))
 }
 
-/// What `chat` has for the brief; `None` when nothing. A connector's conversation is
-/// read-only in Ask: it has neither cards nor Continue.
+/// What `chat` has for the brief; `None` when nothing.
 fn digest_of(chat: ConversationOutline) -> Option<ChatDigest> {
-    if chat.source.is_some() {
-        return None;
-    }
-    let updated_at = instant(&chat.updated_at)?;
     let suggesting: Vec<SuggestingAnswer> = chat
         .messages
         .iter()
@@ -431,7 +426,7 @@ fn digest_of(chat: ConversationOutline) -> Option<ChatDigest> {
     Some(ChatDigest {
         conversation_id: chat.id,
         title: chat.title,
-        updated_at,
+        updated_at: chat.updated_at,
         suggesting,
         stopped,
     })
@@ -447,7 +442,9 @@ struct CachedChats {
 static CHATS: LazyLock<Mutex<Option<CachedChats>>> = LazyLock::new(|| Mutex::new(None));
 
 /// The conversations updated since `since` that have something for the brief, newest
-/// first. The file is parsed only when it changed since it was last read here.
+/// first. The file is read again only when it changed; `since` only moves on, so what was
+/// kept holds every conversation a later brief may count. A connector's conversation is
+/// read-only in Ask, with neither cards nor Continue: it is not among them.
 fn recent_chats(dir: &Path, since: DateTime<Utc>) -> Result<Vec<ChatDigest>, String> {
     let store = ConversationStore::in_dir(dir);
     // Taken before the read: a write in between is read again next time.
@@ -462,7 +459,7 @@ fn recent_chats(dir: &Path, since: DateTime<Utc>) -> Result<Vec<ChatDigest>, Str
         Some(chats) => chats,
         None => {
             let mut chats: Vec<ChatDigest> = store
-                .outlines()?
+                .outlines(since)?
                 .into_iter()
                 .filter_map(digest_of)
                 .collect();
@@ -1144,9 +1141,11 @@ mod tests {
 
     #[test]
     fn a_connectors_chat_and_an_automations_run_offer_no_continue() {
-        let outline = |extra: Value| -> ConversationOutline {
+        let now = Utc::now().to_rfc3339();
+        let old = (ago() - TimeDelta::days(1)).to_rfc3339();
+        let chat = |id: &str, extra: Value| {
             let mut chat = json!({
-                "id": "c1", "title": "Chat", "updatedAt": "2026-12-25T10:00:00Z",
+                "id": id, "title": "Chat", "updatedAt": now,
                 "messages": [
                     {"id": "q1", "role": "user"},
                     {"id": "a1", "role": "assistant",
@@ -1156,16 +1155,35 @@ mod tests {
             for (key, value) in extra.as_object().unwrap() {
                 chat[key] = value.clone();
             }
-            serde_json::from_value(chat).unwrap()
+            chat
         };
-        let own = digest_of(outline(json!({}))).unwrap();
-        assert!(own.stopped.is_some() && own.suggesting.len() == 1);
-        let run = digest_of(outline(
-            json!({"automation": {"id": "p1", "name": "Digest"}}),
-        ));
-        let run = run.unwrap();
-        assert!(run.stopped.is_none() && run.suggesting.len() == 1);
-        assert!(digest_of(outline(json!({"source": {"connector": "slack"}}))).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let file = json!({"conversations": [
+            chat("own", json!({})),
+            chat("run", json!({"automation": {"id": "p1", "name": "Digest"}})),
+            chat("slack", json!({"source": {"connector": "slack"}})),
+            // Not recent: its messages are not even parsed, or these would fail the read.
+            chat("old", json!({"updatedAt": old, "messages": "not messages"})),
+        ]});
+        std::fs::write(
+            dir.path()
+                .join(crate::conversation_commands::CONVERSATIONS_FILE),
+            file.to_string(),
+        )
+        .unwrap();
+        let chats = recent_chats(dir.path(), ago()).unwrap();
+        let mut found: Vec<(&str, bool, usize)> = chats
+            .iter()
+            .map(|c| {
+                (
+                    c.conversation_id.as_str(),
+                    c.stopped.is_some(),
+                    c.suggesting.len(),
+                )
+            })
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, vec![("own", true, 1), ("run", false, 1)]);
     }
 
     #[test]

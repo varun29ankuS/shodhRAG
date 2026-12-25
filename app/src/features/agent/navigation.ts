@@ -60,7 +60,9 @@ export const LIBRARY_SECTIONS: readonly string[] = ['snippets', 'graph', 'paper'
 
 /** The issue views a target may open (`show_tasks`; Rust's `ISSUE_VIEWS`). */
 export const ISSUE_VIEWS = ['my', 'shodh', 'all', 'projects'] as const;
-type IssueViewName = (typeof ISSUE_VIEWS)[number];
+/** What a target may open in Tasks: those views, and today's review (`task_review`, the Inbox's Review). */
+export const NAV_ISSUE_VIEWS = [...ISSUE_VIEWS, 'review'] as const;
+type IssueViewName = (typeof NAV_ISSUE_VIEWS)[number];
 
 /** Panes of an artifact a target may open (`open_artifact`). */
 export const ARTIFACT_PANES: readonly string[] = ['preview', 'files', 'versions'];
@@ -180,7 +182,7 @@ export function parseTarget(value: unknown): NavigationTarget | null {
       const view = optString(value.view);
       const target = {
         kind: 'issues' as const,
-        view: view && (ISSUE_VIEWS as readonly string[]).includes(view) ? (view as IssueViewName) : null,
+        view: view && (NAV_ISSUE_VIEWS as readonly string[]).includes(view) ? (view as IssueViewName) : null,
         workspaceId: optString(value.workspaceId),
         projectId: optString(value.projectId),
         taskId: optString(value.taskId),

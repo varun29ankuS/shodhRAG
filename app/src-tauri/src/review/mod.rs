@@ -9,6 +9,8 @@
 //! review runs at the first launch it is part of, when the user asks, and, at most once a
 //! day, when the first open task appears after a review that found none.
 
+pub mod commands;
+mod decide;
 mod rules;
 mod store;
 
@@ -155,11 +157,19 @@ struct Loaded {
 impl Loaded {
     fn facts<'a>(&'a self, duplicates: &'a [(String, String)], now: DateTime<Utc>) -> Facts<'a> {
         Facts {
-            tasks: &self.tasks,
+            duplicates,
+            ..self.facts_over(&self.tasks, now)
+        }
+    }
+
+    /// The facts with other tasks in place of those read: the ones about to be changed.
+    fn facts_over<'a>(&'a self, tasks: &'a [TodoItem], now: DateTime<Utc>) -> Facts<'a> {
+        Facts {
+            tasks,
             links: &self.links,
             projects: &self.projects,
             waits: &self.waits,
-            duplicates,
+            duplicates: &[],
             now,
             today: now.with_timezone(&Local).date_naive(),
         }

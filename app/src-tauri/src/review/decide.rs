@@ -1,0 +1,572 @@
+//! What the user does with the review's suggestions: reads them, applies one, sets one
+//! aside, and takes either back. Each is looked at again first, so nothing is written on
+//! facts that changed since the review.
+
+use chrono::{DateTime, Local, Utc};
+use serde::Serialize;
+use shodh_rag::engine::lease::timestamp;
+use shodh_rag::engine::store::{HoldReason, JobPatch, Run, RunState};
+use shodh_rag::inbox::NewInboxItem;
+
+use super::rules::Rules;
+use super::store::{
+    Cause, DuplicatesSkipped, Finding, FindingState, Fix, FixField, ReviewStore, Rule,
+};
+use super::{blocking, load, look, told, Loaded, Look, Review, REVIEW_JOB};
+use crate::calendar_store::{CalendarError, CalendarStore, TaskPatch, TodoItem};
+use crate::task_db::{Actor, LinkEdit, TaskDb};
+use crate::task_risk::{issue_ref, stored_day};
+
+const GONE: &str = "That suggestion is gone: a later review took its place.";
+const NO_TASKS: &str = "Tasks are not in the database yet.";
+
+/// A suggestion as the Tasks page shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFinding {
+    pub id: String,
+    pub(super) rule: Rule,
+    pub(super) state: FindingState,
+    pub subject_kind: &'static str,
+    pub subject_id: String,
+    pub key: Option<String>,
+    /// The issue's title as it is now.
+    pub title: String,
+    pub reason: String,
+    pub other_id: Option<String>,
+    pub(super) fix: Option<Fix>,
+}
+
+/// Where the latest review stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    Never,
+    Running,
+    Done,
+    Skipped,
+    Failed,
+}
+
+/// The latest review and its open suggestions.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewToday {
+    pub state: ReviewState,
+    pub run_id: Option<String>,
+    pub finished_at: Option<String>,
+    pub summary: Option<String>,
+    /// One line, when it failed.
+    pub error: Option<String>,
+    pub findings: Vec<ReviewFinding>,
+    /// Everything the review found.
+    pub total: usize,
+    pub decided: usize,
+    /// Issues past the most a review keeps.
+    pub more: usize,
+    pub(super) duplicates_skipped: Option<DuplicatesSkipped>,
+    pub next_at: Option<String>,
+}
+
+/// A suggestion after the user decided, and the task that changed with it, if any.
+#[derive(Debug, Clone)]
+pub struct Decided {
+    pub finding: ReviewFinding,
+    pub task: Option<TodoItem>,
+}
+
+/// What the Inbox shows of the review now: its item, or none.
+type Shown = Option<NewInboxItem>;
+
+/// What a decision leaves to tell: the suggestion, the changed task, and the Inbox item
+/// (`None`: it is about a later review, and stays).
+struct Outcome {
+    decided: Decided,
+    told: Option<Shown>,
+}
+
+fn shown(finding: &Finding, state: FindingState, tasks: &[TodoItem]) -> ReviewFinding {
+    let task = tasks.iter().find(|t| t.id == finding.found.task_id);
+    ReviewFinding {
+        id: finding.id.clone(),
+        rule: finding.found.rule,
+        // To the page a suggestion a later review replaced is one whose facts are old.
+        state: match state {
+            FindingState::Superseded => FindingState::Stale,
+            other => other,
+        },
+        subject_kind: "task",
+        subject_id: finding.found.task_id.clone(),
+        key: task.and_then(|t| t.key.clone()),
+        title: task.map_or_else(|| "Deleted issue".to_string(), |t| t.title.clone()),
+        reason: finding.found.reason.clone(),
+        other_id: finding.found.other_id.clone(),
+        fix: finding.found.fix.clone(),
+    }
+}
+
+/// Whether the facts that fired a finding are still so. A date suggested days ago that is
+/// past by now is no suggestion any more either.
+fn still_holds(finding: &Finding, rules: &Rules<'_>, now: DateTime<Utc>) -> bool {
+    let today = now.with_timezone(&Local).date_naive();
+    let past = finding.found.fix.as_ref().is_some_and(|fix| {
+        fix.field == FixField::Due && stored_day(Some(&fix.value)).is_none_or(|day| day < today)
+    });
+    !past
+        && rules
+            .check(
+                finding.found.rule,
+                &finding.found.task_id,
+                finding.found.other_id.as_deref(),
+            )
+            .is_some_and(|again| again.value_key == finding.found.value_key)
+}
+
+/// The Inbox item for the findings of `run_id`, when that is still the latest review: a
+/// decision about an older one leaves the item alone.
+fn item_after(store: &ReviewStore, run_id: &str) -> Result<Option<Shown>, String> {
+    if store.latest_run()?.is_none_or(|run| run.run_id != run_id) {
+        return Ok(None);
+    }
+    let states: Vec<(Rule, FindingState)> = store
+        .findings(run_id)?
+        .iter()
+        .map(|f| (f.found.rule, f.state))
+        .collect();
+    Ok(Some(told(&states)))
+}
+
+fn one_line(text: &str) -> String {
+    text.lines().next().unwrap_or_default().trim().to_string()
+}
+
+/// The patch that writes `value` to a fix's field. A duplicate is canceled.
+fn patch_of(fix: &Fix) -> TaskPatch {
+    match fix.field {
+        FixField::Due => TaskPatch {
+            due_date: Some(Some(fix.value.clone())),
+            ..TaskPatch::default()
+        },
+        FixField::Status => TaskPatch {
+            status: Some(fix.value.clone()),
+            ..TaskPatch::default()
+        },
+        FixField::Duplicate => TaskPatch {
+            status: Some("canceled".to_string()),
+            ..TaskPatch::default()
+        },
+    }
+}
+
+/// Undoes [`patch_of`]: `before` is what the field held.
+fn patch_back(fix: &Fix, before: Option<String>) -> TaskPatch {
+    match fix.field {
+        FixField::Due => TaskPatch {
+            due_date: Some(before),
+            ..TaskPatch::default()
+        },
+        FixField::Status | FixField::Duplicate => TaskPatch {
+            status: before,
+            ..TaskPatch::default()
+        },
+    }
+}
+
+/// The value a fix changes, as `task` holds it.
+fn held<'a>(fix: &Fix, task: &'a TodoItem) -> Option<&'a str> {
+    match fix.field {
+        FixField::Due => task.due_date.as_deref(),
+        FixField::Status | FixField::Duplicate => Some(&task.status),
+    }
+}
+
+fn duplicate_link(task_id: &str, fix: &Fix) -> Option<(String, &'static str, String)> {
+    (fix.field == FixField::Duplicate)
+        .then(|| (task_id.to_string(), "duplicate_of", fix.value.clone()))
+}
+
+/// The task database, the review's tables and the suggestion `id`.
+fn find(calendar: &CalendarStore, id: &str) -> Result<(ReviewStore, Finding), String> {
+    let db = calendar.task_db().ok_or(NO_TASKS)?;
+    let store = ReviewStore::new(db.clone());
+    let finding = store.finding(id)?.ok_or(GONE)?;
+    Ok((store, finding))
+}
+
+fn tasks_of(calendar: &CalendarStore) -> Result<Vec<TodoItem>, String> {
+    Ok(calendar.load().map_err(|e| e.to_string())?.tasks)
+}
+
+impl Review {
+    fn calendar(&self) -> CalendarStore {
+        CalendarStore::in_dir(&self.data_dir)
+    }
+
+    /// The latest review: its state, and its open suggestions as the tasks are now. Those
+    /// whose facts changed are marked stale and left out.
+    pub(crate) async fn today(&self) -> Result<ReviewToday, String> {
+        let (dir, engine, now) = (
+            self.data_dir.clone(),
+            self.engine.clone(),
+            self.engine.now(),
+        );
+        let (today, told) = blocking(move || {
+            let runs = engine.store();
+            let active = runs.active_run(REVIEW_JOB).map_err(|e| e.to_string())?;
+            let latest = match active {
+                Some(run) => Some(run),
+                None => runs
+                    .runs(REVIEW_JOB, 1)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .next(),
+            };
+            let next = match runs.job(REVIEW_JOB).map_err(|e| e.to_string())? {
+                Some(job) if job.enabled && job.hold_reason.is_none() => {
+                    engine.next_due(&job).map_err(|e| e.to_string())?
+                }
+                _ => None,
+            };
+            let mut today = standing(latest.as_ref());
+            today.next_at = next.map(timestamp);
+            let Look::Loaded(store, loaded) = look(&dir, runs)? else {
+                return Ok((today, None));
+            };
+            let told = add_findings(&mut today, &store, &loaded, now)?;
+            Ok((today, told))
+        })
+        .await?;
+        if let Some(told) = told {
+            self.tell(told).await;
+            self.sink.changed();
+        }
+        Ok(today)
+    }
+
+    /// Writes what a suggestion proposes, as the user's change, when its facts still hold;
+    /// else the suggestion is stale and nothing is written.
+    pub(crate) async fn apply(&self, id: String) -> Result<Decided, String> {
+        let (calendar, engine, now) = (
+            self.calendar(),
+            self.engine.store().clone(),
+            self.engine.now(),
+        );
+        self.decide(move || {
+            let (store, finding) = find(&calendar, &id)?;
+            let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
+            let fix = match (finding.state, &finding.found.fix) {
+                (FindingState::Open, Some(fix)) => fix.clone(),
+                (FindingState::Open, None) => {
+                    return Err("This one waits for your answer on the issue.".to_string())
+                }
+                (FindingState::Dismissed, _) => {
+                    return Err("You set this suggestion aside; bring it back first.".to_string())
+                }
+                (state, _) => {
+                    return outcome(&store, &finding, state, &tasks_of(&calendar)?, None);
+                }
+            };
+            let rest = load(db, &engine, Vec::new())?;
+            let actor =
+                Actor::user_from_review(&finding.run_id).because(finding.found.reason.as_str());
+            let written = calendar
+                .update_with_links(&actor, |data| {
+                    let holds = {
+                        let rules = Rules::new(rest.facts_over(&data.tasks, now));
+                        still_holds(&finding, &rules, now)
+                    };
+                    if !holds {
+                        return Ok((None, Vec::new()));
+                    }
+                    let (before, after, _) =
+                        data.patch_task(&finding.found.task_id, &patch_of(&fix))?;
+                    let links = duplicate_link(&after.id, &fix)
+                        .map(|(task_id, kind, target)| LinkEdit::Add {
+                            task_id,
+                            kind,
+                            target,
+                        })
+                        .into_iter()
+                        .collect();
+                    Ok((
+                        Some((held(&fix, &before).map(str::to_string), after)),
+                        links,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            let (state, task) = match written {
+                Some((before, task)) => {
+                    store.mark_applied(&finding.id, before.as_deref(), now)?;
+                    (FindingState::Applied, Some(task))
+                }
+                None => {
+                    store.mark_stale(&finding.id, now)?;
+                    (FindingState::Stale, None)
+                }
+            };
+            outcome(&store, &finding, state, &tasks_of(&calendar)?, task)
+        })
+        .await
+    }
+
+    /// Takes an applied suggestion back: the task holds again what it held, and the
+    /// suggestion is open. Refused once what it wrote was changed.
+    pub(crate) async fn unapply(&self, id: String) -> Result<Decided, String> {
+        let calendar = self.calendar();
+        self.decide(move || {
+            let (store, finding) = find(&calendar, &id)?;
+            let (fix, before) = match (&finding.found.fix, store.value_before(&finding.id)?) {
+                (Some(fix), Some(before)) => (fix.clone(), before),
+                _ if finding.state == FindingState::Open => {
+                    return outcome(
+                        &store,
+                        &finding,
+                        FindingState::Open,
+                        &tasks_of(&calendar)?,
+                        None,
+                    );
+                }
+                _ => return Err("This suggestion is not applied.".to_string()),
+            };
+            let db: &TaskDb = calendar.task_db().ok_or(NO_TASKS)?;
+            let written = match fix.field {
+                FixField::Due | FixField::Status => fix.value.clone(),
+                FixField::Duplicate => "canceled".to_string(),
+            };
+            let task = calendar
+                .update_with_links(&Actor::user(), |data| {
+                    let task = data.task(&finding.found.task_id)?;
+                    let linked = match duplicate_link(&task.id, &fix) {
+                        Some((id, kind, target)) => db
+                            .links(Some(&id))
+                            .map_err(CalendarError::Store)?
+                            .iter()
+                            .any(|l| l.from == id && l.kind == kind && l.to == target),
+                        None => true,
+                    };
+                    if !linked || held(&fix, task) != Some(written.as_str()) {
+                        return Err(CalendarError::Invalid(format!(
+                            "{} changed since, so nothing was undone.",
+                            issue_ref(task)
+                        )));
+                    }
+                    let (_, after, _) =
+                        data.patch_task(&finding.found.task_id, &patch_back(&fix, before))?;
+                    let links = duplicate_link(&after.id, &fix)
+                        .map(|(task_id, kind, target)| LinkEdit::Remove {
+                            task_id,
+                            kind,
+                            target,
+                        })
+                        .into_iter()
+                        .collect();
+                    Ok((after, links))
+                })
+                .map_err(|e| e.to_string())?;
+            store.reopen_applied(&finding.id)?;
+            outcome(
+                &store,
+                &finding,
+                FindingState::Open,
+                &tasks_of(&calendar)?,
+                Some(task),
+            )
+        })
+        .await
+    }
+
+    /// Sets a suggestion aside for two weeks, or until its facts change.
+    pub(crate) async fn dismiss(&self, id: String) -> Result<Decided, String> {
+        let (calendar, now) = (self.calendar(), self.engine.now());
+        self.decide(move || {
+            let (store, finding) = find(&calendar, &id)?;
+            match finding.state {
+                FindingState::Open => {
+                    store.dismiss(&finding, now)?;
+                }
+                FindingState::Dismissed => {}
+                FindingState::Applied => {
+                    return Err("This suggestion is applied already; undo it first.".to_string())
+                }
+                FindingState::Stale | FindingState::Superseded => return Err(GONE.to_string()),
+            }
+            outcome(
+                &store,
+                &finding,
+                FindingState::Dismissed,
+                &tasks_of(&calendar)?,
+                None,
+            )
+        })
+        .await
+    }
+
+    /// Brings back a suggestion the user set aside.
+    pub(crate) async fn undismiss(&self, id: String) -> Result<Decided, String> {
+        let calendar = self.calendar();
+        self.decide(move || {
+            let (store, finding) = find(&calendar, &id)?;
+            match finding.state {
+                FindingState::Dismissed => {
+                    store.undismiss(&finding)?;
+                }
+                FindingState::Open => {}
+                FindingState::Applied | FindingState::Stale | FindingState::Superseded => {
+                    return Err("This suggestion was not set aside.".to_string())
+                }
+            }
+            outcome(
+                &store,
+                &finding,
+                FindingState::Open,
+                &tasks_of(&calendar)?,
+                None,
+            )
+        })
+        .await
+    }
+
+    /// Makes the review due now, also one that is off after failing again and again. The
+    /// caller wakes the loop.
+    pub(crate) async fn run_soon(&self) -> Result<(), String> {
+        let (store, now) = (self.engine.store().clone(), self.engine.now());
+        blocking(move || {
+            let held = store
+                .job(REVIEW_JOB)
+                .map_err(|e| e.to_string())?
+                .is_some_and(|job| job.hold_reason == Some(HoldReason::Failing));
+            if held {
+                let resume = JobPatch {
+                    hold_reason: Some(None),
+                    reset_failures: true,
+                    ..JobPatch::default()
+                };
+                store
+                    .update_job(REVIEW_JOB, &resume, now)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await?;
+        self.open();
+        self.ask(Cause::User);
+        Ok(())
+    }
+
+    /// Runs a decision, then tells the Inbox and the page.
+    async fn decide(
+        &self,
+        work: impl FnOnce() -> Result<Outcome, String> + Send + 'static,
+    ) -> Result<Decided, String> {
+        let outcome = blocking(work).await?;
+        if let Some(told) = outcome.told {
+            self.tell(told).await;
+        }
+        self.sink.changed();
+        Ok(outcome.decided)
+    }
+}
+
+/// What a decision leaves.
+fn outcome(
+    store: &ReviewStore,
+    finding: &Finding,
+    state: FindingState,
+    tasks: &[TodoItem],
+    task: Option<TodoItem>,
+) -> Result<Outcome, String> {
+    Ok(Outcome {
+        decided: Decided {
+            finding: shown(finding, state, tasks),
+            task,
+        },
+        told: item_after(store, &finding.run_id)?,
+    })
+}
+
+/// Where the review stands by its latest run.
+fn standing(run: Option<&Run>) -> ReviewToday {
+    let state = match run.map(|r| r.state) {
+        None => ReviewState::Never,
+        Some(RunState::Queued | RunState::Running | RunState::Waiting) => ReviewState::Running,
+        Some(RunState::Succeeded) => ReviewState::Done,
+        Some(RunState::Skipped | RunState::Cancelled) => ReviewState::Skipped,
+        Some(RunState::Failed) => ReviewState::Failed,
+    };
+    ReviewToday {
+        state,
+        run_id: run.map(|r| r.id.clone()),
+        finished_at: run.and_then(|r| r.ended_at.clone()),
+        summary: run.and_then(|r| r.summary.clone()),
+        error: run
+            .filter(|_| state == ReviewState::Failed)
+            .map(|r| one_line(r.error_detail.as_deref().unwrap_or("The review stopped."))),
+        findings: Vec::new(),
+        total: 0,
+        decided: 0,
+        more: 0,
+        duplicates_skipped: None,
+        next_at: None,
+    }
+}
+
+/// Adds the latest review's suggestions. Returns what to tell when some went stale.
+fn add_findings(
+    today: &mut ReviewToday,
+    store: &ReviewStore,
+    loaded: &Loaded,
+    now: DateTime<Utc>,
+) -> Result<Option<Shown>, String> {
+    let Some(run) = store.latest_run()? else {
+        return Ok(None);
+    };
+    let findings = store.findings(&run.run_id)?;
+    today.total = findings.len();
+    today.more = run.more;
+    today.duplicates_skipped = run.duplicates_skipped;
+    let rules = Rules::new(loaded.facts(&[], now));
+    let mut went_stale = false;
+    for finding in &findings {
+        match finding.state {
+            FindingState::Applied | FindingState::Dismissed => today.decided += 1,
+            FindingState::Open if still_holds(finding, &rules, now) => {
+                today
+                    .findings
+                    .push(shown(finding, FindingState::Open, &loaded.tasks));
+            }
+            FindingState::Open => went_stale |= store.mark_stale(&finding.id, now)?,
+            FindingState::Stale | FindingState::Superseded => {}
+        }
+    }
+    if went_stale {
+        item_after(store, &run.run_id)
+    } else {
+        Ok(None)
+    }
+}
+
+/// The value shown for a fix in words, for the assistant: "due Fri 12 Dec".
+pub(super) fn fix_words(fix: &Fix) -> String {
+    match fix.field {
+        FixField::Due => {
+            let day = stored_day(Some(&fix.value));
+            format!(
+                "due {}",
+                day.map_or_else(|| fix.value.clone(), super::rules::day_words)
+            )
+        }
+        FixField::Status => match fix.value.as_str() {
+            "pending" => "Todo".to_string(),
+            "in_progress" => "In progress".to_string(),
+            other => other.to_string(),
+        },
+        FixField::Duplicate => format!(
+            "canceling it as a duplicate of {}",
+            fix.other_key.as_deref().unwrap_or(&fix.value)
+        ),
+    }
+}
+
+#[cfg(test)]
+#[path = "decide_tests.rs"]
+mod tests;

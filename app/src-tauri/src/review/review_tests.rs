@@ -9,17 +9,17 @@ use crate::task_repeat::testing::{local, TestClock};
 
 /// What the review told the app.
 #[derive(Default)]
-struct Told {
-    posted: Vec<NewInboxItem>,
-    resolved: usize,
-    changed: usize,
+pub(super) struct Told {
+    pub(super) posted: Vec<NewInboxItem>,
+    pub(super) resolved: usize,
+    pub(super) changed: usize,
 }
 
 #[derive(Default)]
-struct RecordingSink(Mutex<Told>);
+pub(super) struct RecordingSink(Mutex<Told>);
 
 impl RecordingSink {
-    fn told(&self) -> MutexGuard<'_, Told> {
+    pub(super) fn told(&self) -> MutexGuard<'_, Told> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -38,21 +38,21 @@ impl ReviewSink for RecordingSink {
     }
 }
 
-struct Env {
-    dir: tempfile::TempDir,
-    clock: Arc<TestClock>,
-    engine: Arc<Engine>,
-    sink: Arc<RecordingSink>,
-    review: Arc<Review>,
+pub(super) struct Env {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) clock: Arc<TestClock>,
+    pub(super) engine: Arc<Engine>,
+    pub(super) sink: Arc<RecordingSink>,
+    pub(super) review: Arc<Review>,
 }
 
 /// Friday 11 December 2026, 09:30 on this computer.
-fn friday() -> DateTime<Utc> {
+pub(super) fn friday() -> DateTime<Utc> {
     local(2026, 12, 11, 9, 30)
 }
 
 /// A review over a new `shodh.db`, its lane open, its job made at `now`.
-async fn env_at(now: DateTime<Utc>) -> Env {
+pub(super) async fn env_at(now: DateTime<Utc>) -> Env {
     let e = env_without_tasks(now).await;
     let db = TaskDb::open(&e.dir.path().join("shodh.db"), None).unwrap();
     crate::task_db::use_database(e.dir.path(), Arc::new(db));
@@ -78,15 +78,15 @@ async fn env_without_tasks(now: DateTime<Utc>) -> Env {
 }
 
 impl Env {
-    fn calendar(&self) -> CalendarStore {
+    pub(super) fn calendar(&self) -> CalendarStore {
         CalendarStore::in_dir(self.dir.path())
     }
 
-    fn store(&self) -> ReviewStore {
+    pub(super) fn store(&self) -> ReviewStore {
         ReviewStore::new(self.calendar().task_db().unwrap().clone())
     }
 
-    fn add(&self, title: &str, due: Option<&str>) -> TodoItem {
+    pub(super) fn add(&self, title: &str, due: Option<&str>) -> TodoItem {
         self.calendar()
             .update(|d| {
                 d.insert_task(NewTask {
@@ -98,47 +98,47 @@ impl Env {
             .unwrap()
     }
 
-    fn patch(&self, id: &str, patch: &TaskPatch) -> TodoItem {
+    pub(super) fn patch(&self, id: &str, patch: &TaskPatch) -> TodoItem {
         self.calendar()
             .update(|d| d.patch_task(id, patch).map(|(_, after, _)| after))
             .unwrap()
     }
 
-    fn runs(&self) -> Vec<Run> {
+    pub(super) fn runs(&self) -> Vec<Run> {
         self.engine.store().runs(REVIEW_JOB, 50).unwrap()
     }
 
-    fn latest(&self) -> Run {
+    pub(super) fn latest(&self) -> Run {
         self.runs().remove(0)
     }
 
     /// The findings of the latest review.
-    fn findings(&self) -> Vec<store::Finding> {
+    pub(super) fn findings(&self) -> Vec<store::Finding> {
         let store = self.store();
         let run = store.latest_run().unwrap().unwrap();
         store.findings(&run.run_id).unwrap()
     }
 
     /// The clock moves to `now` and the lane ticks.
-    async fn tick_at(&self, now: DateTime<Utc>) {
+    pub(super) async fn tick_at(&self, now: DateTime<Utc>) {
         self.clock.set(now);
         self.review.tick().await.unwrap();
     }
 
     /// 09:00 of a day of December 2026.
-    async fn nine_on(&self, day: u32) {
+    pub(super) async fn nine_on(&self, day: u32) {
         self.tick_at(local(2026, 12, day, 9, 0)).await;
     }
 }
 
-fn due(value: &str) -> TaskPatch {
+pub(super) fn due(value: &str) -> TaskPatch {
     TaskPatch {
         due_date: Some(Some(value.to_string())),
         ..TaskPatch::default()
     }
 }
 
-fn status(value: &str) -> TaskPatch {
+pub(super) fn status(value: &str) -> TaskPatch {
     TaskPatch {
         status: Some(value.to_string()),
         ..TaskPatch::default()

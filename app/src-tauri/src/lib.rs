@@ -96,6 +96,7 @@ use tauri::Manager;
 use connectors::{github, slack, slack_index, telegram};
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
+use review::commands as review_commands;
 use screen_context::commands as screen_commands;
 
 use enhanced_rag_commands::IndexingState;
@@ -1145,6 +1146,12 @@ pub fn run() {
             proposal_commands::proposal_save,
             proposal_commands::proposal_dismiss,
             proposal_commands::proposal_undismiss,
+            review_commands::review_today,
+            review_commands::review_apply,
+            review_commands::review_unapply,
+            review_commands::review_dismiss,
+            review_commands::review_undismiss,
+            review_commands::review_run_now,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

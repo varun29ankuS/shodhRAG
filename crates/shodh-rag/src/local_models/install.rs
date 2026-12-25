@@ -42,6 +42,12 @@ const LIBRARIES: [&str; 11] = [
 ];
 const GRAPHICS_LIBRARY: &str = "ggml-vulkan";
 
+/// Left out on Windows: the only processor library that uses AMX (server Xeons), whose
+/// memory it frees with the wrong function there. That corrupts the server's heap and
+/// ends it (0xc0000374) when it unloads the model. The server then takes the next best
+/// library. <https://github.com/ggml-org/llama.cpp/issues/33655>
+const FAULTY_ON_WINDOWS: &str = "ggml-cpu-sapphirerapids.dll";
+
 #[derive(Debug, thiserror::Error)]
 pub enum UnpackError {
     #[error("the engine could not be unpacked: {0}")]
@@ -95,6 +101,9 @@ pub fn engine_dir(runtime: &Path) -> PathBuf {
 /// Where a file of the archive goes, or `None` when it is not needed.
 fn destination(name: &str) -> Option<String> {
     if name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    if name == FAULTY_ON_WINDOWS {
         return None;
     }
     if name == server_name() || name.starts_with("LICENSE") {
@@ -388,6 +397,7 @@ pub(crate) mod tests {
                 (server_name(), b"server"),
                 ("ggml.dll", b"1"),
                 ("ggml-cpu-haswell.dll", b"22"),
+                ("ggml-cpu-sapphirerapids.dll", b"faulty"),
                 ("ggml-vulkan.dll", b"333"),
                 ("LICENSE-LLVM-OpenMP", b"text"),
                 ("llama-cli.exe", b"not needed"),

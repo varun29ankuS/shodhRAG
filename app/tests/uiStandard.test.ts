@@ -99,6 +99,16 @@ test("no class takes a colour from Tailwind's palette", () => {
   assert.deepEqual(found(code, PALETTE_CLASS), []);
 });
 
+test('every colour class of the app names a colour it has', () => {
+  const block = /shodh: \{([\s\S]*?)\n {8}\}/.exec(tailwind);
+  assert.ok(block);
+  const names = new Set([...block[1].matchAll(/^\s*'?([\w-]+)'?: token\(/gm)].map(m => m[1]));
+  assert.ok(names.has('text-faint') && !names.has('border-active'));
+  const used = /(?<![\w-])(?:bg|text|border(?:-[trblxyse])?|ring|ring-offset|fill|stroke|from|to|via|divide|outline|decoration|placeholder|accent|caret|shadow)-shodh-([a-z][a-z0-9-]*)/g;
+  const missing = code.flatMap(({ file, text }) => [...text.matchAll(used)].filter(m => !names.has(m[1])).map(m => `${file}: ${m[0]}`));
+  assert.deepEqual(missing, []);
+});
+
 // ── Focus ──────────────────────────────────────────────────────────
 
 /** `outline-none` on its own (not `focus-visible:outline-none`, which is half of a focus style). */

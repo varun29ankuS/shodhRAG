@@ -23,7 +23,7 @@ const FIELD =
   'h-8 rounded-lg border border-shodh-border bg-shodh-ground px-2 text-small text-shodh-text disabled:opacity-50';
 
 const BUTTON =
-  'h-8 px-3 rounded-lg text-small font-medium bg-shodh-raised-2 text-shodh-text hover:bg-shodh-raised-3 disabled:opacity-50 disabled:cursor-not-allowed';
+  'h-8 px-3 rounded-lg text-small font-medium bg-shodh-raised-2 text-shodh-text hover:bg-shodh-pressed disabled:opacity-50 disabled:cursor-not-allowed';
 
 /** The part's root (the launch tour scrolls to it). */
 export const SCREEN_SETTINGS = 'screen-settings';

@@ -182,7 +182,7 @@ export function AutomationRow(props: RowProps) {
               {EXPLAINED.includes(a.state) && (
                 <p className={cn('m-0 text-small', a.state === 'on_hold' ? 'text-shodh-error' : 'text-shodh-text-muted')}>{chip.tooltip}</p>
               )}
-              <p className="m-0 max-w-full text-body leading-relaxed text-shodh-text-secondary whitespace-pre-wrap break-words">{a.instruction}</p>
+              <p className="m-0 max-w-full text-body leading-relaxed text-shodh-text-secondary whitespace-pre-line break-words">{a.instruction}</p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={cn(QUIET, 'w-24')} disabled={busy || whyNotRun !== null} title={whyNotRun ?? undefined} onClick={() => act(() => automationsApi.runNow(a.id))}>
                   {a.state === 'running' ? 'Running' : 'Run now'}
@@ -233,7 +233,7 @@ export function AutomationRow(props: RowProps) {
                               onClick={() => onRun(shown ? null : run.id)}
                               className={cn('w-[calc(100%+1rem)] min-h-8 px-2 -mx-2 flex items-center gap-3 rounded-md text-start text-small hover:bg-shodh-raised', FOCUS_RING)}
                             >
-                              <span className={cn('w-1.5 h-1.5 shrink-0 rounded-full', DOT[runKind(run)] ?? 'bg-shodh-border-active')} aria-hidden="true" />
+                              <span className={cn('w-1.5 h-1.5 shrink-0 rounded-full', DOT[runKind(run)] ?? 'bg-shodh-text-faint')} aria-hidden="true" />
                               <span className="flex-1 min-w-0 truncate text-shodh-text-secondary" title={runOutcome(run)}>{runOutcome(run)}</span>
                               <time dateTime={run.startedAt ?? run.createdAt} className="shrink-0 text-shodh-text-muted tabular-nums">
                                 {dayWord(ms, now)} {clock(ms)}

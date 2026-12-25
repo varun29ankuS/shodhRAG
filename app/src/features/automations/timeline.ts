@@ -22,7 +22,7 @@ const MINUTE_MS = 60_000;
 /** The most dates walked to find a calendar schedule's next time (`MAX_DAYS_AHEAD`). */
 const MAX_DAYS_AHEAD = 800;
 /** Closer together than this (in % of the line), marks run into each other. */
-const MIN_GAP = 1.4;
+const MIN_GAP = 2.6;
 /** Repeats more often than this are drawn as a dotted line, not one mark each. */
 const STREAM_BELOW_HOURS = 4;
 

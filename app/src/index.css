@@ -476,6 +476,7 @@
 
 /* Runs too often for a mark each: what is ahead is dotted. */
 .automation-rail[data-stream] {
+  inset-inline-start: var(--at);
   background-color: transparent;
   background-image: radial-gradient(circle, var(--c-text-faint) 1px, transparent 1.5px);
   background-size: 6px 2px;

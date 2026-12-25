@@ -345,7 +345,7 @@ export function AutomationsView({ onOpenChat }: { onOpenChat: (conversationId: s
                 <button
                   key={example}
                   type="button"
-                  className={cn('min-h-6 rounded text-start text-small text-shodh-text-muted underline decoration-shodh-border-active underline-offset-4 hover:text-shodh-text', FOCUS_RING)}
+                  className={cn('min-h-6 rounded text-start text-small text-shodh-text-muted underline decoration-shodh-border-strong underline-offset-4 hover:text-shodh-text', FOCUS_RING)}
                   onClick={() => {
                     setWords(example);
                     sentence.current?.focus();
@@ -363,7 +363,7 @@ export function AutomationsView({ onOpenChat }: { onOpenChat: (conversationId: s
           ) : null}
           {loadError && automations !== null && <p className="m-0 px-4 py-2 text-small text-shodh-error" role="alert">{loadError}</p>}
           {(cards.length > 0 || automations !== null) && (
-            <div className="mt-5 flex flex-col gap-1">
+            <div className={cn('flex flex-col gap-1', none ? 'mt-9' : 'mt-5')}>
               <DayNames now={now} />
               {cards.length > 0 && (
                 <ul className="m-0 p-0 list-none flex flex-col" aria-label="Not saved yet">

@@ -139,7 +139,7 @@ export function AutomationEditor({ initial, prefill, given, runs, now, workspace
           </select>
           {!once && when.kind === 'files_added' && (
             <>
-              in
+              <span>in</span>
               <select aria-label="Folder" value={when.sourceId} onChange={e => change({ sourceId: e.target.value })} className={cn(FIELD, 'h-9 max-w-64')}>
                 <option value="">{folders.length === 0 ? 'No watched folder' : 'Pick a folder'}</option>
                 {listed(folders, when.sourceId).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -174,7 +174,7 @@ export function AutomationEditor({ initial, prefill, given, runs, now, workspace
           )}
           {!once && when.kind === 'monthly' && (
             <>
-              on
+              <span>on</span>
               <select aria-label="Day" value={String(when.day)} onChange={e => change({ day: e.target.value === 'last' ? 'last' : Number(e.target.value) })} className={cn(FIELD, 'h-9')}>
                 {Array.from({ length: 31 }, (_, i) => i + 1).map(d => <option key={d} value={d}>day {d}</option>)}
                 <option value="last">the last day</option>
@@ -192,16 +192,16 @@ export function AutomationEditor({ initial, prefill, given, runs, now, workspace
                 onChange={e => change({ hours: Number(e.target.value) })}
                 className={cn(FIELD, 'h-9 w-20')}
               />
-              hours apart
+              <span>hours apart</span>
             </>
           )}
           {timed && (
             <>
-              at
+              <span>at</span>
               <input type="time" aria-label="Time" value={when.at} onChange={e => change({ at: e.target.value })} className={cn(FIELD, 'h-9')} />
             </>
           )}
-          {!isEventKind(when.kind) || once ? 'in' : 'using'}
+          <span>{!isEventKind(when.kind) || once ? 'in' : 'using'}</span>
           <select aria-label="Where" value={workspaceId} onChange={e => setWorkspaceId(e.target.value)} className={cn(FIELD, 'h-9 max-w-64')}>
             <option value="">the whole library</option>
             {places.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}

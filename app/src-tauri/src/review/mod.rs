@@ -11,6 +11,7 @@
 
 pub mod commands;
 mod decide;
+mod duplicates;
 mod rules;
 pub(crate) mod sample;
 mod store;
@@ -35,8 +36,10 @@ use tauri::{AppHandle, Emitter};
 use crate::agent_tools::CalendarChange;
 use crate::calendar_store::{is_closed, CalendarStore, TodoItem};
 use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
+use duplicates::Duplicates;
+pub(crate) use duplicates::{AppTitles, TitleModel};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
-use store::{Cause, DuplicatesSkipped, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};
+use store::{Cause, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};
 
 /// The review's one job.
 pub const REVIEW_JOB: &str = "daily-review";
@@ -144,6 +147,7 @@ pub struct Review {
     engine: Arc<Engine>,
     data_dir: PathBuf,
     sink: Arc<dyn ReviewSink>,
+    titles: Arc<dyn TitleModel>,
     lane: Mutex<Lane>,
 }
 
@@ -266,11 +270,17 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Review {
-    pub(crate) fn new(engine: Arc<Engine>, data_dir: &Path, sink: Arc<dyn ReviewSink>) -> Self {
+    pub(crate) fn new(
+        engine: Arc<Engine>,
+        data_dir: &Path,
+        sink: Arc<dyn ReviewSink>,
+        titles: Arc<dyn TitleModel>,
+    ) -> Self {
         Self {
             engine,
             data_dir: data_dir.to_path_buf(),
             sink,
+            titles,
             lane: Mutex::new(Lane::default()),
         }
     }
@@ -464,9 +474,10 @@ impl Review {
             // This review sees the task that asked for another.
             lane.asked = lane.asked.filter(|asked| *asked != Cause::FirstTask);
         }
+        let duplicates = duplicates::find(&store, self.titles.as_ref(), &loaded, now).await?;
         let run_id = run.id.clone();
         let (summary, told) =
-            blocking(move || conclude(&store, &loaded, &[], None, &run_id, cause, now)).await?;
+            blocking(move || conclude(&store, &loaded, &duplicates, &run_id, cause, now)).await?;
         self.tell(told).await;
         Ok(Handled::Succeeded {
             summary,
@@ -566,14 +577,13 @@ fn load(db: &TaskDb, engine: &EngineStore, tasks: Vec<TodoItem>) -> Result<Loade
 fn conclude(
     store: &ReviewStore,
     loaded: &Loaded,
-    duplicates: &[(String, String)],
-    duplicates_skipped: Option<DuplicatesSkipped>,
+    duplicates: &Duplicates,
     run_id: &str,
     cause: Cause,
     now: DateTime<Utc>,
 ) -> Result<(String, Option<NewInboxItem>), String> {
     let dismissed = store.dismissed(now)?;
-    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(duplicates, now))
+    let mut found: Vec<NewFinding> = Rules::new(loaded.facts(&duplicates.pairs, now))
         .findings()
         .into_iter()
         .filter(|f| !dismissed.contains(&f.fact_key()))
@@ -586,7 +596,7 @@ fn conclude(
             cause,
             empty: false,
             more,
-            duplicates_skipped,
+            duplicates_skipped: duplicates.skipped,
         },
         &found,
         now,
@@ -598,7 +608,12 @@ fn conclude(
         .map(|f| (f.found.rule, f.state))
         .collect();
     let rules: Vec<Rule> = states.iter().map(|(rule, _)| *rule).collect();
-    Ok((summary(&rules), told(&states)))
+    let mut summary = summary(&rules);
+    if let Some(note) = &duplicates.note {
+        summary.push_str(". ");
+        summary.push_str(note);
+    }
+    Ok((summary, told(&states)))
 }
 
 struct ReviewHandler {
@@ -669,11 +684,21 @@ pub(crate) mod testing {
         fn changed(&self) {}
     }
 
+    /// A computer without the search models.
+    pub struct NoTitles;
+
+    #[async_trait]
+    impl TitleModel for NoTitles {
+        async fn embed(&self, _titles: Vec<String>) -> Result<Option<Vec<Vec<f32>>>, String> {
+            Ok(None)
+        }
+    }
+
     /// The review of the tasks in `dir`, its lane open; [`Review::ensure_job`] makes its job.
     pub fn review(dir: &Path, clock: Arc<crate::task_repeat::testing::TestClock>) -> Review {
         let store = Arc::new(EngineStore::open(&dir.join("shodh.db"), None).unwrap());
         let engine = Arc::new(Engine::with_clock(store, clock, "agent-review-test"));
-        let review = Review::new(engine, dir, Arc::new(QuietSink));
+        let review = Review::new(engine, dir, Arc::new(QuietSink), Arc::new(NoTitles));
         review.open();
         review
     }

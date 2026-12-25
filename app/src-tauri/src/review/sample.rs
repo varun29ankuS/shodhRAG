@@ -8,6 +8,7 @@ use shodh_rag::engine::lease::lease_cutoff;
 use shodh_rag::engine::store::{End, EngineStore, NewRun, RunState, Trigger};
 use shodh_rag::inbox::NewInboxItem;
 
+use super::duplicates::Duplicates;
 use super::store::{Cause, ReviewStore};
 use super::{conclude, ensure_job, look, Look, REVIEW_JOB};
 use crate::calendar_store::CalendarStore;
@@ -51,7 +52,11 @@ pub(crate) fn run(
         .claim(&id, TOKEN, false, false, now, &lease_cutoff(now))
         .map_err(error)?
         .ok_or("the sample review could not be started")?;
-    let (summary, told) = conclude(&store, &loaded, duplicates, None, &id, Cause::User, now)?;
+    let duplicates = Duplicates {
+        pairs: duplicates.to_vec(),
+        ..Duplicates::default()
+    };
+    let (summary, told) = conclude(&store, &loaded, &duplicates, &id, Cause::User, now)?;
     let end = End::Succeeded {
         summary,
         scheduled_for: None,

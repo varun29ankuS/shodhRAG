@@ -968,8 +968,10 @@ jobs:
       # using a memory, measured on the labelled fixture
       # (crates/shodh-rag/src/user_memory/fixtures/memory_use.json), the embedder
       # itself (batching, int8's batch independence, the CPU path and its calibration,
-      # GPU agreement where a GPU runs), and a small library switched fp16 -> int8 ->
-      # fp16 with searches checked throughout. SHODH_TEST_MODELS turns the
+      # GPU agreement where a GPU runs), a small library switched fp16 -> int8 ->
+      # fp16 with searches checked throughout, and the cutoff at which the daily review
+      # says two titles are the same task, on its labelled pairs
+      # (crates/shodh-rag/src/review_similarity/fixtures/duplicate_titles.json). SHODH_TEST_MODELS turns the
       # model-backed tests on at compile time; the name filters run these only.
       # One at a time: each loads the model (a gigabyte or more in memory).
       - name: Model tests (E5)
@@ -980,6 +982,7 @@ jobs:
           the_use_cutoff_separates_used_from_unused_memories_with_e5
           embeddings::e5::
           the_real_model_switches_fp16_to_int8_and_back_and_search_stays_right
+          the_duplicate_cutoff_separates_duplicate_titles_with_e5
           --nocapture
           --test-threads=1
 
@@ -1248,7 +1251,8 @@ jobs:
           key: search-models-macos-${{ hashFiles('crates/shodh-rag/src/embeddings/model_store.rs') }}
 
       # The embedder on Apple silicon (int8's batch independence, the CPU path)
-      # and a small library switched fp16 -> int8 -> fp16 with searches checked.
+      # and a small library switched fp16 -> int8 -> fp16 with searches checked, and the
+      # daily review's cutoff for duplicate titles.
       - name: Model tests (E5)
         env:
           SHODH_TEST_MODELS: ${{ runner.temp }}/shodh-models
@@ -1256,6 +1260,7 @@ jobs:
           cargo test --package shodh-rag --lib --
           embeddings::e5::
           the_real_model_switches_fp16_to_int8_and_back_and_search_stays_right
+          the_duplicate_cutoff_separates_duplicate_titles_with_e5
           --nocapture
           --test-threads=1
 

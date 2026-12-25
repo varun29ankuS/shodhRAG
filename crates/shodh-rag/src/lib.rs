@@ -31,6 +31,7 @@ pub mod rag_engine;
 pub mod recall;
 pub mod reranking;
 pub mod research;
+pub mod review_similarity;
 pub mod search;
 pub mod space;
 pub mod statements;

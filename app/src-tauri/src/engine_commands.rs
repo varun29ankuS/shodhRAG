@@ -212,7 +212,8 @@ impl EngineState {
                 let dir = crate::profile::app_data_dir(app)
                     .map_err(|e| format!("Failed to get app data directory: {e}"))?;
                 let sink = Arc::new(crate::review::TauriSink { app: app.clone() });
-                Ok(Arc::new(Review::new(engine, &dir, sink)))
+                let titles = Arc::new(crate::review::AppTitles { app: app.clone() });
+                Ok(Arc::new(Review::new(engine, &dir, sink, titles)))
             })
             .await
             .cloned()
@@ -1125,6 +1126,7 @@ mod tests {
             engine.clone(),
             dir.path(),
             Arc::new(QuietReview),
+            Arc::new(crate::review::testing::NoTitles),
         ));
         review.ensure_job().await.unwrap();
         let repeats = recording(JobKind::TaskRepeat);

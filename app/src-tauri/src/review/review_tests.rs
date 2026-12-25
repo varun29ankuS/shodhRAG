@@ -1,3 +1,4 @@
+use super::testing::NoTitles;
 use super::*;
 use chrono::NaiveDate;
 use shodh_rag::engine::lease::lease_cutoff;
@@ -53,19 +54,29 @@ pub(super) fn friday() -> DateTime<Utc> {
 
 /// A review over a new `shodh.db`, its lane open, its job made at `now`.
 pub(super) async fn env_at(now: DateTime<Utc>) -> Env {
-    let e = env_without_tasks(now).await;
+    env_with(now, Arc::new(NoTitles)).await
+}
+
+/// As [`env_at`], with `titles` as the search model.
+pub(super) async fn env_with(now: DateTime<Utc>, titles: Arc<dyn TitleModel>) -> Env {
+    let e = env_without_tasks(now, titles).await;
     let db = TaskDb::open(&e.dir.path().join("shodh.db"), None).unwrap();
     crate::task_db::use_database(e.dir.path(), Arc::new(db));
     e
 }
 
-async fn env_without_tasks(now: DateTime<Utc>) -> Env {
+async fn env_without_tasks(now: DateTime<Utc>, titles: Arc<dyn TitleModel>) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(EngineStore::open(&dir.path().join("shodh.db"), None).unwrap());
     let clock = Arc::new(TestClock(Mutex::new(now)));
     let engine = Arc::new(Engine::with_clock(store, clock.clone(), "review-test"));
     let sink = Arc::new(RecordingSink::default());
-    let review = Arc::new(Review::new(engine.clone(), dir.path(), sink.clone()));
+    let review = Arc::new(Review::new(
+        engine.clone(),
+        dir.path(),
+        sink.clone(),
+        titles,
+    ));
     review.ensure_job().await.unwrap();
     review.open();
     Env {
@@ -244,7 +255,12 @@ async fn an_empty_review_runs_again_when_the_first_task_appears() {
     assert_eq!(e.latest().state, RunState::Skipped);
     let runs = e.runs().len();
     e.add("Draft memo", None);
-    let restarted = Arc::new(Review::new(e.engine.clone(), e.dir.path(), e.sink.clone()));
+    let restarted = Arc::new(Review::new(
+        e.engine.clone(),
+        e.dir.path(),
+        e.sink.clone(),
+        Arc::new(NoTitles),
+    ));
     restarted.open();
     e.clock.set(local(2026, 12, 12, 10, 0));
     restarted.tick().await.unwrap();
@@ -254,7 +270,7 @@ async fn an_empty_review_runs_again_when_the_first_task_appears() {
 
 #[tokio::test]
 async fn no_task_database_skips_with_a_reason() {
-    let e = env_without_tasks(friday()).await;
+    let e = env_without_tasks(friday(), Arc::new(NoTitles)).await;
     e.tick_at(friday()).await;
     assert_eq!(e.latest().state, RunState::Skipped);
     assert_eq!(
@@ -346,7 +362,15 @@ async fn a_resumed_run_makes_no_second_finding() {
     let Look::Loaded(tables, loaded) = e.review.look().await.unwrap() else {
         panic!("the tasks are there");
     };
-    conclude(&tables, &loaded, &[], None, "r1", Cause::Schedule, friday()).unwrap();
+    conclude(
+        &tables,
+        &loaded,
+        &Duplicates::default(),
+        "r1",
+        Cause::Schedule,
+        friday(),
+    )
+    .unwrap();
     let first = e.findings();
     assert_eq!(first.len(), 1);
 

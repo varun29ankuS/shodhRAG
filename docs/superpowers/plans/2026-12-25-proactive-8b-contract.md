@@ -1,0 +1,77 @@
+# Daily review (8b): amendments and wire contract, 2026-12-25
+
+Parent plan: `2026-12-11-proactive-pr8-early-assistant.md`, section 8b, its UX, tests and departures.
+This file wins where they differ. The user decided on 2026-12-25 that the full proactive assistant ships in
+the current release. 8a is merged.
+
+## Amendments
+
+1. **Migration 26.** Findings and dismissals are keyed by `subject_kind` + `subject_id`, not `task_id`, so a
+   later check can cover something other than a task without editing an applied migration. Today the only
+   `subject_kind` is `task` (a CHECK would freeze it, so the Rust enum is the guard).
+2. **An empty review does not use up the day.** A run that finds no open tasks ends `Skipped` ("No open tasks
+   yet") and posts nothing. When the first open task then appears, the review becomes due (through the engine's
+   `due_now`), at most once a day beyond the 09:00 run, never once per task change. Test:
+   `an_empty_review_runs_again_when_the_first_task_appears`.
+3. **Start-up stays untouched.** `ensure_job` does one indexed read and at most one write. The first review
+   waits until the window has mounted and the search warm-up has ended (or was not needed). Nothing of the
+   review runs inside `.setup()` beyond making the job. The embedder is never loaded unless some project holds
+   two or more open tasks with a title pair not yet compared.
+4. **At risk moves to `app/src-tauri/src/task_risk.rs`**; both `agent_tools/issues.rs` and
+   `agent_tools/calendar.rs` import it. The table tests move unchanged.
+5. **Duplicates are built last**, in a commit of their own, so the measured 0.90 cutoff can't hold up the rest.
+   If the labelled fixture fails, stop and report the numbers. Never tune the cutoff or the fixture.
+
+## Commands (JSON is camelCase)
+
+```ts
+type ReviewRule = 'overdue' | 'due_before_blocker' | 'after_target' | 'unblocked' | 'due_soon'
+  | 'duplicate' | 'repeat_waiting';
+type FindingState = 'open' | 'applied' | 'dismissed' | 'stale';
+
+interface ReviewFix {
+  field: 'due' | 'status' | 'duplicate';
+  value: string;              // due: RFC 3339 or YYYY-MM-DD as the task stores it; status: the stored
+                              // status; duplicate: the older task's id
+  otherKey: string | null;    // duplicate: the older issue's key ("THE-15")
+}
+interface ReviewFinding {
+  id: string; rule: ReviewRule; state: FindingState;
+  subjectKind: 'task'; subjectId: string;
+  key: string | null; title: string;      // the issue as it is now
+  reason: string;                         // plain text, written by the rule
+  otherId: string | null;
+  fix: ReviewFix | null;                  // null: the action is Answer (repeat_waiting)
+}
+interface ReviewToday {
+  state: 'never' | 'running' | 'done' | 'skipped' | 'failed';
+  runId: string | null;
+  finishedAt: string | null;              // RFC 3339 UTC
+  summary: string | null;
+  error: string | null;                   // one line, when failed
+  findings: ReviewFinding[];              // open only, in rank order, at most 20
+  total: number;                          // findings the run made
+  decided: number;                        // applied + dismissed
+  more: number;                           // at-risk issues beyond the 20
+  duplicatesSkipped: 'no_models' | 'too_many' | null;
+  nextAt: string | null;
+}
+```
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `review_today` | none | `ReviewToday` |
+| `review_apply` | `{ findingId }` | `ReviewFinding` (`applied`, or `stale` with nothing written) |
+| `review_unapply` | `{ findingId }` | `ReviewFinding` (`open`), old values restored |
+| `review_dismiss` | `{ findingId }` | `ReviewFinding` (`dismissed`) |
+| `review_undismiss` | `{ findingId }` | `ReviewFinding` (`open`) |
+| `review_run_now` | none | `null`; it only makes the job due |
+
+- `review_unapply` restores in the backend, in one call, and only while the fixed fields still hold the values
+  Apply wrote; otherwise it returns an error in words and writes nothing. It is excluded from agent coverage
+  like `review_dismiss`.
+- Errors are strings fit to show.
+- Event `review-changed`, no payload: emitted when a run starts or ends and after every command that writes.
+- Inbox item: id `review`, kind `review`, link `{view: "tasks", target: {kind: "issues", view: "review"}}`,
+  data `{open, total}`.
+- The history's `actorRef` for an applied fix is `review:<run_id>`.

@@ -158,6 +158,25 @@ test('the AppImage is built with pinned tools, and only those', () => {
   assert.match(build, /grep -i 'downloading' "\$RUNNER_TEMP\/bundle\.log"/);
 });
 
+test('the AppImage has its own OpenGL ES library, tied to no libglvnd release', () => {
+  const build = code(job('build').block);
+  // Made before the configuration that names it and the bundler that reads it.
+  const order = ['The OpenGL ES library for the AppImage', 'Build configuration', 'Bundle the installers', 'Check the packages (Linux)']
+    .map((name) => build.indexOf(`- name: ${name}\n`));
+  assert.ok(order[0] > 0 && order.every((at, i) => i === 0 || order[i - 1] < at), String(order));
+  // No code of its own, only a link to the system's libGL: a copy of the
+  // distribution's calls the wrong functions on another libglvnd release.
+  assert.match(build, /gcc -shared -nostdlib -Wl,-soname,libGLESv2\.so\.2 -Wl,--no-as-needed \\\n +-o app\/src-tauri\/gles\/libGLESv2\.so\.2 -x c \/dev\/null -l:libGL\.so\.1$/m);
+  const conf = JSON.parse(build.match(/^ +echo '(\{ "bundle": .+\})' \\\n +> "\$RUNNER_TEMP\/platform\.conf\.json"$/m)[1]);
+  assert.deepEqual(conf.bundle.linux.appimage.files, { '/usr/lib/libGLESv2.so.2': 'gles/libGLESv2.so.2' });
+  assert.match(build, /PLATFORM_CONF="\$\{RUNNER_TEMP\}\/platform\.conf\.json" node/);
+  // The launch test must not provide it, nor may the package check excuse it.
+  assert.doesNotMatch(code(job('launch-linux').block), /libgles/i);
+  const lists = [...build.matchAll(/^ +(system|optional)='([^']+)'$/gm)];
+  assert.deepEqual(lists.map((m) => m[1]), ['system', 'optional']);
+  for (const [, , names] of lists) assert.ok(!names.split(/\s+/).includes('libGLESv2.so.2'));
+});
+
 test('the clean systems the .deb is installed on are pinned and pulled with retries', () => {
   const launch = code(job('launch-linux').block);
   const images = [...launch.matchAll(/^ +((?:ubuntu|debian):\S+?)(?: \\|; do)$/gm)].map((m) => m[1]);

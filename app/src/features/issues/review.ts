@@ -9,6 +9,8 @@
  *   ends later inserts nothing.
  * - Collapsed, its count follows the newest answer in place, at the same height.
  * - Expanded, its rows are the ones the user opened. A newer review waits behind Show.
+ * - The model's help (8c) comes after the rules' rows: its words replace a row's in place;
+ *   its order and its own suggestions come when the rows are next drawn from the answer.
  * - A decided row keeps its place while Undo is offered, then leaves, and never while the
  *   pointer or the keyboard is among the rows.
  *
@@ -17,19 +19,21 @@
 import { formatDate, pluralCategory } from '../../i18n/format.ts';
 import { tr } from '../../i18n/tr.ts';
 import { dayKeyOf } from './model.ts';
-import { statusLabel } from './labels.ts';
+import { priorityLabel, statusLabel } from './labels.ts';
 import { momentToDate, parseMoment } from '../tasks/dueDate.ts';
 
 // ── What the backend answers ──────────────────────────────────────
 
 export type ReviewRule =
-  | 'overdue' | 'due_before_blocker' | 'after_target' | 'unblocked' | 'due_soon' | 'duplicate' | 'repeat_waiting';
+  | 'overdue' | 'due_before_blocker' | 'after_target' | 'unblocked' | 'due_soon' | 'duplicate' | 'repeat_waiting'
+  /** The model's own suggestion. */
+  | 'model';
 export type FindingState = 'open' | 'applied' | 'dismissed' | 'stale';
 
 /** The change Apply makes. */
 export interface ReviewFix {
-  field: 'due' | 'status' | 'duplicate';
-  /** A due date as the task stores it, a stored status, or the older task's id. */
+  field: 'due' | 'status' | 'duplicate' | 'priority';
+  /** A due date as the task stores it, a stored status or priority, or the older task's id. */
   value: string;
   /** A duplicate's older issue, by key. */
   otherKey: string | null;
@@ -44,9 +48,22 @@ export interface ReviewFinding {
   key: string | null;
   title: string;
   reason: string;
+  /** The model's words, shown in place of the reason. */
+  words?: string;
   otherId: string | null;
   /** Null: there is a question to answer, not a change to make. */
   fix: ReviewFix | null;
+}
+
+export type HelpState = 'waiting' | 'done' | 'failed' | 'skipped';
+export type HelpReason = 'chat' | 'local_only' | 'no_model' | 'unusable' | 'used' | 'no_answer' | 'unreadable' | 'stopped';
+
+/** How the day's model help went, when the user turned it on. */
+export interface ModelHelp {
+  state: HelpState;
+  reason: HelpReason | null;
+  /** The provider's words, when there are any. */
+  detail: string | null;
 }
 
 export interface ReviewToday {
@@ -64,12 +81,15 @@ export interface ReviewToday {
   more: number;
   duplicatesSkipped: 'no_models' | 'too_many' | null;
   nextAt: string | null;
+  modelHelp?: ModelHelp;
 }
 
-const RULES: readonly ReviewRule[] = ['overdue', 'due_before_blocker', 'after_target', 'unblocked', 'due_soon', 'duplicate', 'repeat_waiting'];
+const RULES: readonly ReviewRule[] = ['overdue', 'due_before_blocker', 'after_target', 'unblocked', 'due_soon', 'duplicate', 'repeat_waiting', 'model'];
 const FINDING_STATES: readonly FindingState[] = ['open', 'applied', 'dismissed', 'stale'];
 const REVIEW_STATES: readonly ReviewToday['state'][] = ['never', 'running', 'done', 'skipped', 'failed'];
-const FIX_FIELDS: readonly ReviewFix['field'][] = ['due', 'status', 'duplicate'];
+const FIX_FIELDS: readonly ReviewFix['field'][] = ['due', 'status', 'duplicate', 'priority'];
+const HELP_STATES: readonly HelpState[] = ['waiting', 'done', 'failed', 'skipped'];
+const HELP_REASONS: readonly HelpReason[] = ['chat', 'local_only', 'no_model', 'unusable', 'used', 'no_answer', 'unreadable', 'stopped'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -98,6 +118,7 @@ export function parseFinding(value: unknown): ReviewFinding | null {
     if (!to) return null;
     fix = { field: value.fix.field as ReviewFix['field'], value: to, otherKey: text(value.fix.otherKey) };
   }
+  const words = text(value.words);
   return {
     id,
     rule: value.rule as ReviewRule,
@@ -107,8 +128,18 @@ export function parseFinding(value: unknown): ReviewFinding | null {
     key: text(value.key),
     title: value.title,
     reason: text(value.reason) ?? '',
+    ...(words ? { words } : {}),
     otherId: text(value.otherId),
     fix,
+  };
+}
+
+function parseHelp(value: unknown): ModelHelp | null {
+  if (!isRecord(value) || !HELP_STATES.includes(value.state as HelpState)) return null;
+  return {
+    state: value.state as HelpState,
+    reason: HELP_REASONS.includes(value.reason as HelpReason) ? value.reason as HelpReason : null,
+    detail: text(value.detail),
   };
 }
 
@@ -116,6 +147,7 @@ export function parseFinding(value: unknown): ReviewFinding | null {
 export function parseReview(value: unknown): ReviewToday | null {
   if (!isRecord(value) || !REVIEW_STATES.includes(value.state as ReviewToday['state'])) return null;
   const skipped = value.duplicatesSkipped;
+  const modelHelp = parseHelp(value.modelHelp);
   return {
     state: value.state as ReviewToday['state'],
     runId: text(value.runId),
@@ -130,6 +162,7 @@ export function parseReview(value: unknown): ReviewToday | null {
     more: count(value.more),
     duplicatesSkipped: skipped === 'no_models' || skipped === 'too_many' ? skipped : null,
     nextAt: text(value.nextAt),
+    ...(modelHelp ? { modelHelp } : {}),
   };
 }
 
@@ -227,6 +260,20 @@ function changeRow(state: StripState, id: string, change: (row: StripRow) => Str
   return { ...state, rows: state.rows.map(row => (row.finding.id === id ? change(row) : row)) };
 }
 
+/** The answer about the review the open rows are from, read again: how the model's help went, and its words. */
+function reword(state: StripState, today: ReviewToday): StripState {
+  if (!state.shown || state.shown.runId !== today.runId) return state;
+  const words = new Map(today.findings.map(f => [f.id, f.words]));
+  return {
+    ...state,
+    shown: { ...state.shown, modelHelp: today.modelHelp },
+    rows: state.rows.map(row => {
+      const said = words.get(row.finding.id);
+      return said && said !== row.finding.words ? { ...row, finding: { ...row.finding, words: said } } : row;
+    }),
+  };
+}
+
 function read(state: StripState, action: Extract<StripAction, { type: 'read' }>): StripState {
   const { today } = action;
   const running = today.state === 'running';
@@ -244,7 +291,8 @@ function read(state: StripState, action: Extract<StripAction, { type: 'read' }>)
     return adopt({ ...next, onScreen: true, expanded: true });
   }
   if (!state.opened) return adopt({ ...next, onScreen: earnsStrip(today, action.hiddenRun), expanded: false });
-  if (!state.onScreen || (state.expanded && state.rows.length > 0)) return next;
+  if (!state.onScreen) return next;
+  if (state.expanded && state.rows.length > 0) return running ? next : reword(next, today);
   return adopt(next);
 }
 
@@ -297,6 +345,8 @@ export interface StripView {
   more: number;
   /** What the review did not check, said under the rows. */
   note: string | null;
+  /** Said after the text when the model's help waits, failed or was skipped. */
+  help: HelpNote | null;
 }
 
 /** `iso` as the strip says it: the time today, else the day too. */
@@ -322,6 +372,38 @@ export function duplicatesNote(review: ReviewToday | null): string | null {
   if (review?.duplicatesSkipped === 'no_models') return tr('tasks.review.duplicatesNoModels');
   if (review?.duplicatesSkipped === 'too_many') return tr('tasks.review.duplicatesTooMany');
   return null;
+}
+
+export interface HelpNote {
+  text: string;
+  /** Why, on hover. */
+  tip: string;
+}
+
+/** Why the model's help failed or was skipped. */
+function helpReason({ reason, detail }: ModelHelp): string {
+  switch (reason) {
+    case 'chat': return tr('tasks.review.helpChat');
+    case 'local_only': return tr('tasks.review.helpLocalOnly');
+    case 'no_model': return tr('tasks.review.helpNoModel');
+    case 'unusable': return detail ?? tr('tasks.review.helpUnusable');
+    case 'used': return tr('tasks.review.helpUsed');
+    case 'unreadable': return tr('tasks.review.helpUnreadable');
+    case 'stopped': return tr('tasks.review.helpStopped');
+    case 'no_answer':
+    case null: return detail ?? tr('tasks.review.helpNoAnswer');
+  }
+}
+
+/** What the strip says of the model's help; nothing when it helped or was not to. */
+export function helpNote(review: ReviewToday | null): HelpNote | null {
+  const help = review?.modelHelp;
+  switch (help?.state) {
+    case 'waiting': return { text: tr('tasks.review.helpWaiting'), tip: tr('tasks.review.helpWaitingTip') };
+    case 'failed': return { text: tr('tasks.review.helpFailed'), tip: helpReason(help) };
+    case 'skipped': return { text: tr('tasks.review.helpSkipped'), tip: helpReason(help) };
+    default: return null;
+  }
 }
 
 const joined = (parts: readonly string[]) => parts.filter(Boolean).join(' · ');
@@ -361,6 +443,7 @@ export function stripView(state: StripState, now: Date): StripView | null {
     canHide: quiet,
     more: shown?.more ?? 0,
     note,
+    help: kind === 'suggestions' || kind === 'nothing' || kind === 'done' ? helpNote(shown) : null,
   };
 }
 
@@ -382,6 +465,7 @@ export function fixWords(fix: ReviewFix | null): string {
   if (!fix) return '';
   if (fix.field === 'due') return tr('tasks.review.due', { date: dayWords(fix.value) });
   if (fix.field === 'status') return statusLabel(fix.value);
+  if (fix.field === 'priority') return tr('tasks.review.priority', { priority: priorityLabel(fix.value) });
   return tr('tasks.review.markDuplicate');
 }
 
@@ -399,6 +483,7 @@ export function outcomeWords(row: Pick<StripRow, 'finding' | 'phase'>): string |
   if (phase === 'stale') return tr('tasks.review.changedSince');
   if (fix?.field === 'due') return tr('tasks.review.dueMoved', { date: dayWords(fix.value) });
   if (fix?.field === 'status') return tr('tasks.review.movedTo', { status: statusLabel(fix.value) });
+  if (fix?.field === 'priority') return tr('tasks.review.prioritySet', { priority: priorityLabel(fix.value) });
   if (fix?.otherKey) return tr('tasks.review.markedDuplicateOf', { key: fix.otherKey });
   return tr('tasks.review.applied');
 }

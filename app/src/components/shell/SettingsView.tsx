@@ -5,6 +5,7 @@ import SearchSettings from '../SearchSettings';
 import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
+import ReviewSettings from '../ReviewSettings';
 import ScreenSettings from '../ScreenSettings';
 import { screenReadable } from '../../features/screen/screenSettingsModel';
 import { THIS_PLATFORM } from '../../lib/startupText';
@@ -60,7 +61,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   {
     id: 'general',
     label: 'General',
-    description: 'Which key sends, and how Shodh runs when its window is closed.',
+    description: 'Which key sends, how Shodh runs when its window is closed, and the daily review.',
   },
   {
     id: 'appearance',
@@ -233,6 +234,7 @@ export default function SettingsView({
                 <div className="flex flex-col gap-8">
                   <SendKeySettings />
                   <BackgroundSettings />
+                  <ReviewSettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
                   <DesktopControlSettings />
                 </div>

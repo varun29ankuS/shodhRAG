@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { tr } from '../../i18n/tr';
 import { parseFinding, parseReview } from './review';
 import type { ReviewFinding, ReviewToday } from './review';
+import { parseReviewSettings } from './reviewSettings';
+import type { ReviewSettings } from './reviewSettings';
 
 /** Emitted, with no payload, when a review starts or ends and after every change to its findings. */
 export const REVIEW_CHANGED_EVENT = 'review-changed';
@@ -35,6 +37,16 @@ export async function reviewDismiss(findingId: string): Promise<ReviewFinding> {
 /** Brings a hidden finding back. */
 export async function reviewUndismiss(findingId: string): Promise<ReviewFinding> {
   return known(parseFinding(await invoke<unknown>('review_undismiss', { findingId })));
+}
+
+/** The model help's switch, and what it means with the automations' model now. */
+export async function reviewSettingsGet(): Promise<ReviewSettings> {
+  return known(parseReviewSettings(await invoke<unknown>('review_settings_get')));
+}
+
+/** Turns the model's help with the review on or off. */
+export async function reviewSettingsSet(modelPass: boolean): Promise<ReviewSettings> {
+  return known(parseReviewSettings(await invoke<unknown>('review_settings_set', { modelPass })));
 }
 
 /** Makes the review due now. */

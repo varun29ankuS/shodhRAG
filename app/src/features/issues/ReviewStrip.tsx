@@ -7,7 +7,7 @@
  * through the current row's buttons, Esc closes it. The issue keys stay the list's.
  */
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronUp, ListChecks, Loader2, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronUp, Info, ListChecks, Loader2, RotateCcw, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
 import { agentItemKey } from '../../lib/agentHighlight';
@@ -136,6 +136,9 @@ export function ReviewStrip({ review, stacked, onOpen, onAtRisk }: ReviewStripPr
         >
           {view.text}
         </span>
+        {view.help && (
+          <span title={view.help.tip} data-review-help className="shrink-0 -ms-1 text-caption text-shodh-text-muted whitespace-nowrap">· {view.help.text}</span>
+        )}
         <span className="flex-1" />
         {view.canHide && more}
         {view.newReview && (
@@ -283,6 +286,8 @@ function ReviewRow({ row, stacked, tabbable, review, onOpen, onFocusRow }: {
   const actionTip = action === 'apply' ? applyTip(finding.fix) : action === 'answer' ? tr('tasks.review.answerTip') : tr('tasks.review.undoTip');
   const dismissTip = dismissal === 'close' ? tr('tasks.review.close') : tr('tasks.review.dismissTip');
 
+  // The model's words, when it had better ones; the rule's stay on hover.
+  const reason = finding.words ?? finding.reason;
   // What the row says: why it is here and what Apply does; then what was done, in the same place.
   const words = error !== null ? (
     <span role="alert" title={error} className="flex-1 min-w-0 truncate text-caption text-shodh-error">{error}</span>
@@ -293,7 +298,17 @@ function ReviewRow({ row, stacked, tabbable, review, onOpen, onFocusRow }: {
     </span>
   ) : (
     <>
-      <span title={finding.reason} className={cn('min-w-0 truncate text-caption text-shodh-text-secondary', !stacked && 'flex-1')}>{finding.reason}</span>
+      {finding.rule === 'model' && (
+        <span title={tr('tasks.review.modelTip')} className="shrink-0 px-1.5 rounded-full bg-shodh-raised-2 text-caption text-shodh-text-secondary">{tr('tasks.review.model')}</span>
+      )}
+      <span className={cn('min-w-0 flex items-center gap-1', !stacked && 'flex-1')}>
+        <span title={reason} className="min-w-0 truncate text-caption text-shodh-text-secondary">{reason}</span>
+        {finding.words && (
+          <span title={finding.reason} role="img" aria-label={finding.reason} className="shrink-0 inline-flex text-shodh-text-muted">
+            <Info className="w-3.5 h-3.5" aria-hidden="true" />
+          </span>
+        )}
+      </span>
       {fix && (
         <span className={cn('shrink-0 inline-flex items-center gap-1 text-caption text-shodh-text whitespace-nowrap', !stacked && 'w-40')}>
           <ArrowRight className="w-3.5 h-3.5 shrink-0 text-shodh-text-muted rtl:rotate-180" aria-hidden="true" />

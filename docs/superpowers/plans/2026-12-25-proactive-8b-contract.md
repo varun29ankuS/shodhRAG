@@ -75,3 +75,45 @@ interface ReviewToday {
 - Inbox item: id `review`, kind `review`, link `{view: "tasks", target: {kind: "issues", view: "review"}}`,
   data `{open, total}`.
 - The history's `actorRef` for an applied fix is `review:<run_id>`.
+
+## Model help (8c): what it adds
+
+Fields and values are only added; everything above keeps its meaning.
+
+```ts
+// Added values
+type ReviewRule = /* … */ | 'model';             // the model's own suggestion: at most 3, after the 20
+interface ReviewFix { field: /* … */ | 'priority' } // value: the stored priority
+
+// Added fields, left out when there is nothing to say
+interface ReviewFinding {
+  words?: string;      // the model's words, shown in place of `reason` (which stays the rule's). Plain text.
+}
+interface ReviewToday {
+  modelHelp?: {        // left out: off, or the model is answering now
+    state: 'waiting' | 'done' | 'failed' | 'skipped';
+    reason: 'chat' | 'local_only' | 'no_model' | 'unusable' | 'used'   // skipped
+      | 'no_answer' | 'unreadable' | 'stopped' | null;                 // failed
+    detail: string | null;   // the provider's words
+  };
+}
+
+interface ReviewSettings {
+  modelPass: boolean;        // AppSettings.review.model_pass
+  model: string | null;      // the automations' model, by name; null when none can be used
+  sharesChat: boolean;
+  sentTo: string | null;     // who receives the titles; null: they stay on this computer
+  blocked: 'local_only' | 'no_model' | 'unusable' | null;
+}
+```
+
+| Command | Arguments | Returns |
+|---|---|---|
+| `review_settings_get` | none | `ReviewSettings` |
+| `review_settings_set` | `{ modelPass }` | `ReviewSettings` |
+
+- Both are excluded from agent coverage: the switch spends model calls and sends titles, so it is the user's.
+- A run whose checks are done reads as `done` while the model is waited for or asked: `finishedAt` is when its
+  suggestions were stored, and they can be acted on.
+- `review-changed` is also emitted when the checks are stored and the call starts.
+- Migration 27, `review_pass`: one row a local day. It is written before the call, so nothing makes a second.

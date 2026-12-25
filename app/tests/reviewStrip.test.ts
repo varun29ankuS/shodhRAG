@@ -17,6 +17,7 @@ import {
   duplicatesNote,
   firstStrip,
   fixWords,
+  helpNote,
   moreWords,
   outcomeWords,
   parseFinding,
@@ -175,6 +176,66 @@ test('duplicates not checked, and the issues beyond the list, are said', () => {
   assert.equal(duplicatesNote(review([])), null);
   // Nothing to fix still says what was not checked.
   assert.equal(view(opened(review([], { duplicatesSkipped: 'no_models' }))).tip, 'Duplicates not checked: search models not installed');
+});
+
+test("the model's help: its words and suggestions are read, and what it could not do is said", () => {
+  const wire = {
+    ...review([]), total: 2, modelHelp: { state: 'done', reason: null, detail: null },
+    findings: [
+      { ...FOUR[0], words: 'The draft waits on this' },
+      { ...FOUR[1], rule: 'model', reason: 'It is short', fix: { field: 'priority', value: 'high', otherKey: null } },
+    ],
+  };
+  const today = parseReview(wire);
+  assert.ok(today);
+  assert.deepEqual(today.findings.map(f => [f.rule, f.words, f.reason]), [
+    ['overdue', 'The draft waits on this', 'Overdue since Tue 9 Dec'],
+    ['model', undefined, 'It is short'],
+  ]);
+  assert.equal(view(opened(today)).help, null, 'it helped: nothing more to say');
+  assert.equal(parseReview({ ...wire, modelHelp: { state: 'later' } })?.modelHelp, undefined);
+  assert.equal(helpNote(review([])), null, 'off');
+
+  const note = (state: string, reason: string | null = null, detail: string | null = null) => {
+    const read = parseReview({ ...review(FOUR), modelHelp: { state, reason, detail } });
+    assert.ok(read);
+    const shown = view(opened(read));
+    assert.equal(shown.text, 'Today’s review · 4 suggestions · 09:00');
+    return [shown.help?.text, shown.help?.tip];
+  };
+  assert.deepEqual(note('waiting'), ['model help after your chat', 'Chat gets its calls first']);
+  assert.deepEqual(note('failed', 'no_answer', 'Too many requests'), ['model help failed', 'Too many requests']);
+  assert.deepEqual(note('failed', 'no_answer'), ['model help failed', 'The model didn’t answer']);
+  assert.deepEqual(note('failed', 'unreadable'), ['model help failed', 'The model’s answer couldn’t be read']);
+  assert.deepEqual(note('failed', 'stopped'), ['model help failed', 'Shodh closed during the call']);
+  assert.deepEqual(note('skipped', 'chat'), ['model help skipped', 'Chat needed the calls']);
+  assert.deepEqual(note('skipped', 'local_only'), ['model help skipped', 'Local-only is on']);
+  assert.deepEqual(note('skipped', 'used'), ['model help skipped', 'Today’s call is used']);
+});
+
+test("the model's words come into open rows in place; its order and suggestions wait", () => {
+  const waiting = review(FOUR, { modelHelp: { state: 'waiting', reason: null, detail: null } });
+  const open = run(opened(waiting), { type: 'toggle' });
+  const added = finding('30', { rule: 'model', reason: 'It is short' });
+  const helped = review([FOUR[2], { ...FOUR[0], words: 'The draft waits on this' }, added], { modelHelp: { state: 'done', reason: null, detail: null } });
+  const later = run(open, read(helped));
+  assert.deepEqual(ids(later), ['12', '15', '18', '7']);
+  assert.equal(row(later, '12').finding.words, 'The draft waits on this');
+  assert.equal(row(later, '15').finding.words, undefined);
+  assert.deepEqual([view(later).help, view(later).newReview], [null, false]);
+  assert.deepEqual(ids(run(later, { type: 'toggle' }, { type: 'toggle' })), ['18', '12', '30']);
+  // Another review's words are not these rows'.
+  assert.equal(row(run(open, read({ ...helped, runId: 'run-2' })), '12').finding.words, undefined);
+});
+
+test("the model's text is shown as text only", () => {
+  const strip = withoutComments(source('features/issues/ReviewStrip.tsx'));
+  assert.doesNotMatch(strip, /dangerouslySetInnerHTML|innerHTML|Markdown/);
+  assert.match(strip, /const reason = finding\.words \?\? finding\.reason;/);
+  assert.match(strip, /title=\{reason\} className="[^"]*">\{reason\}</);
+  // The rule's own words stay, on hover.
+  assert.match(strip, /<span title=\{finding\.reason\}/);
+  assert.match(strip, /finding\.rule === 'model' && \(\s*<span title=\{tr\('tasks\.review\.modelTip'\)\}/);
 });
 
 // ── Nothing moves under the user ──────────────────────────────────
@@ -353,6 +414,9 @@ test("a row's change in words, for each fix", () => {
   assert.equal(fixWords({ field: 'due', value: '2025-12-12T17:00', otherKey: null }), 'Due Fri 12 Dec');
   assert.equal(fixWords(status), 'In progress');
   assert.equal(fixWords(duplicate), 'Mark duplicate');
+  const priority = { field: 'priority', value: 'high', otherKey: null } as const;
+  assert.equal(fixWords(priority), 'Priority: High');
+  assert.equal(outcomeWords({ finding: finding('1', { fix: priority }), phase: 'applied' }), 'Priority set to High');
   assert.equal(fixWords(null), '');
   assert.equal(applyTip(due), 'Make this change; Undo puts it back');
   assert.equal(applyTip(duplicate), 'Cancel it and link it to THE-15; Undo puts it back');

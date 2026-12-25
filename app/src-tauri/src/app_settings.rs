@@ -482,6 +482,15 @@ pub struct AutomationPrefs {
     pub model: Option<shodh_rag::harness::model_catalog::ModelRef>,
 }
 
+/// The daily review (Settings → General). User-only: its model help spends a model call a
+/// day and sends issue titles to the automations' model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReviewPrefs {
+    /// One model call a day ranks and words the review's suggestions. Off by default.
+    pub model_pass: bool,
+}
+
 /// Evidence tables (Settings → Tables). User-only: the cap keeps table fills from
 /// spending the quota the user's conversations need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -659,6 +668,8 @@ pub struct AppSettings {
     pub indexing: IndexingPrefs,
     /// Automations: the model their runs use (see [`AutomationPrefs`]). User-only.
     pub automations: AutomationPrefs,
+    /// The daily review's model help (see [`ReviewPrefs`]). User-only.
+    pub review: ReviewPrefs,
     /// The workspaces other AI apps on this computer may search, and whether they may
     /// ([`crate::library_share`]). User-only.
     pub library_sharing: crate::library_share::LibrarySharingPrefs,
@@ -848,7 +859,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 35] = [
+pub const AGENT_DENIED: [(&str, &str); 36] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -881,6 +892,7 @@ pub const AGENT_DENIED: [(&str, &str); 35] = [
     ("connectors", "Connectors decide which documents people outside this computer (in Slack or Telegram) can get answers from, whose Telegram account is the user's, how many model calls they may spend, and which GitHub repositories Shodh may read, push to or merge in; only the user may change that."),
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
+    ("review", "The daily review's model help spends a model call every day; only the user turns it on."),
     ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
     ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
     ("desktop_control", "Desktop control lets Shodh work in the user's other apps; only the user turns it on, chooses its mode or allows an app."),
@@ -901,7 +913,7 @@ pub fn denied_reason(key: &str) -> Option<&'static str> {
 /// Settings (failing closed, like every reader of an unreadable policy).
 /// Library sharing is off for the same reason, until the user turns it on again.
 /// Desktop control is off with no app allowed and its mode back to Ask, as the
-/// missing change may have narrowed it.
+/// missing change may have narrowed it. The daily review's model help is off.
 /// Keys found in the environment are not copied into the credential store
 /// again: a key the user removed stays removed.
 fn recovered(mut settings: AppSettings) -> AppSettings {
@@ -909,6 +921,7 @@ fn recovered(mut settings: AppSettings) -> AppSettings {
     settings.library_sharing.enabled = false;
     settings.models.env_keys_migrated = true;
     settings.desktop_control = DesktopControlPrefs::default();
+    settings.review = ReviewPrefs::default();
     settings
 }
 
@@ -2014,6 +2027,31 @@ mod tests {
         assert!(prefs.validate().is_err());
         prefs.learn_model = Some("claude-haiku-4-5".into());
         assert!(prefs.validate().is_ok());
+    }
+
+    #[test]
+    fn model_help_is_off_by_default_and_in_an_older_settings_file() {
+        assert!(!AppSettings::default().review.model_pass);
+        let old: AppSettings = serde_json::from_str(r#"{"seeded": true}"#).unwrap();
+        assert!(!old.review.model_pass, "a file from before the switch");
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::in_dir(dir.path());
+        assert!(!store.load().unwrap().review.model_pass, "a new profile");
+        let (saved, ()) = store
+            .update(|s| {
+                s.review.model_pass = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.load().unwrap().review.model_pass);
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap()["review"],
+            serde_json::json!({ "modelPass": true })
+        );
+        assert!(!recovered(saved).review.model_pass, "a recovered file");
+        assert!(denied_reason("review").is_some());
+        assert!(SettingKey::parse("review").is_none());
     }
 
     #[test]

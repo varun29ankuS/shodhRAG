@@ -60,7 +60,8 @@ const unread = () => item('u1', { kind: 'unread_automation', automationId: 'a1',
   Array.from({ length: 5 }, (_, i) => ({ kind: 'run', id: `r${i}`, parent: 'a1', label: '', at: iso(NOW - (i + 1) * 24 * HOUR) })));
 const clash = () => item('c1', { kind: 'clash', title: 'Thesis committee', startsAt: iso(NOW + 5 * HOUR), with: 'meeting', other: 'Stand-up' },
   [{ kind: 'event', id: 'e1', label: 'Thesis committee', at: iso(NOW + 5 * HOUR) }, { kind: 'event', id: 'e2', parent: 'work', label: 'Stand-up', at: iso(NOW + 5 * HOUR) }]);
-const brief = () => item('b1', { kind: 'morning_brief', meetings: 2, due: 3, overdue: 1, mail: 1, suggestions: 2 }, []);
+const LINE = 'One task has been waiting. It is usually smaller than the worry about it.';
+const brief = () => item('b1', { kind: 'morning_brief', meetings: 2, due: 3, overdue: 1, mail: 1, suggestions: 2, line: { id: 'one-worry', text: LINE } }, []);
 const every = () => [suggestion(), unread(), clash(), brief()];
 
 async function open(t, given = {}, context = {}) {
@@ -218,6 +219,9 @@ for (const theme of ['dark', 'light']) {
     await card('Two things at once').waitFor();
     await page.keyboard.press('j');
     await card('Your day').getByText('2 meetings · 3 due · 1 overdue · 1 email · 2 suggestions').waitFor();
+    assert.equal(await card('Your day').getByTestId('brief-line').innerText(), LINE);
+    const under = await page.evaluate(async () => (await import('/src/features/launch/textFit.ts')).clippedText(document));
+    assert.equal(under.count, 0, JSON.stringify(under));
     await shot(`notices-${theme}-end`);
     assert.deepEqual(problems, []);
   });

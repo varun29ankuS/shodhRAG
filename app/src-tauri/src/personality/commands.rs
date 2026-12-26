@@ -4,7 +4,7 @@
 use serde::Serialize;
 use tauri::AppHandle;
 
-use super::places::PLACES;
+use super::places::{find, PLACES};
 use crate::app_settings::{PersonalityPrefs, SettingsStore};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -13,10 +13,13 @@ pub struct PersonalitySettings {
     pub prefs: PersonalityPrefs,
     /// The cities to suggest; another place may be typed.
     pub cities: Vec<&'static str>,
+    /// The city is one of them, by any of its names: its festivals are known.
+    pub city_known: bool,
 }
 
 fn view(prefs: PersonalityPrefs) -> PersonalitySettings {
     PersonalitySettings {
+        city_known: find(&prefs.city()).is_some(),
         prefs,
         cities: PLACES.iter().map(|place| place.name).collect(),
     }

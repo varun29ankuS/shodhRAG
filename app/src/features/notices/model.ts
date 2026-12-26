@@ -12,7 +12,7 @@ import type { EventTrigger, FormPrefill, Schedule } from '../automations/model.t
 import { momentWords, scheduleWords } from '../automations/timeline.ts';
 
 export type NoticeFacts =
-  | { kind: 'morning_brief'; meetings: number; due: number; overdue: number; mail: number; suggestions: number }
+  | { kind: 'morning_brief'; meetings: number; due: number; overdue: number; mail: number; suggestions: number; /** The line under the counts (Rust `personality/`), as it was said. */ line: string | null }
   | { kind: 'meeting_prep'; title: string; startsAt: string; documents: number; mail: number }
   | { kind: 'clash'; title: string; startsAt: string; with: 'task' | 'meeting'; other: string }
   /** `from` is read from the mailbox while Shodh runs, never kept; null before it was. */
@@ -56,7 +56,7 @@ function parseFacts(value: unknown): NoticeFacts | null {
   if (!isRecord(value)) return null;
   switch (value.kind) {
     case 'morning_brief':
-      return { kind: 'morning_brief', meetings: count(value.meetings), due: count(value.due), overdue: count(value.overdue), mail: count(value.mail), suggestions: count(value.suggestions) };
+      return { kind: 'morning_brief', meetings: count(value.meetings), due: count(value.due), overdue: count(value.overdue), mail: count(value.mail), suggestions: count(value.suggestions), line: isRecord(value.line) ? text(value.line.text) : null };
     case 'meeting_prep': {
       const [title, startsAt] = [text(value.title), text(value.startsAt)];
       return title && startsAt ? { kind: 'meeting_prep', title, startsAt, documents: count(value.documents), mail: count(value.mail) } : null;
@@ -144,6 +144,11 @@ export function noticeWords(facts: NoticeFacts, now: number): { title: string; d
     case 'unread_automation':
       return { title: tr('shell.notices.turnOff', { name: facts.name }), detail: tr('shell.notices.notOpened', { count: facts.results }) };
   }
+}
+
+/** What a brief says under its counts, in words of its own. */
+export function lineUnder(facts: NoticeFacts): string | null {
+  return facts.kind === 'morning_brief' ? facts.line : null;
 }
 
 type Suggested = Extract<NoticeFacts, { kind: 'suggested_automation' }>;

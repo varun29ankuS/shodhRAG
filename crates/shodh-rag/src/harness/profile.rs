@@ -113,7 +113,7 @@ pub mod app_tools {
     pub const REVIEW_CODE: &str = "review_code";
 
     /// Every app-layer tool, in registration order.
-    pub const ALL: [&str; 84] = [
+    pub const ALL: [&str; 85] = [
         CREATE_TASK,
         CREATE_EVENT,
         LIST_TASKS,

@@ -450,7 +450,8 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
 /// work runs), `settings-review` Settings at its Daily review part, with the model's help on
-/// ([`set_sample_help`], for that scene only), and `settings-screen` Settings at its Screen part (the screen shortcut, off
+/// ([`set_sample_help`], for that scene only), `settings-personality` Settings at its
+/// Personality part, filled in ([`set_sample_personality`]), and `settings-screen` Settings at its Screen part (the screen shortcut, off
 /// as on a new profile). `settings-control` is Settings at its Desktop control part, on with
 /// two apps always allowed ([`set_sample_control`], for that scene only), and
 /// `control-working` a chat while Shodh works in an app. The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
@@ -478,7 +479,8 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// and names the passage it cited ([`write_sample_suggestions`]). The daily review's scenes
 /// ([`set_sample_review`]) are its strip in My issues with a row of each rule a sample issue
 /// can fire, the same with a model's help, the strip with nothing to suggest, the Inbox on its item, and the History of an
-/// issue it changed ([`REVIEWED_ISSUE_ID`]). The `TODAY_SCENES` are a
+/// issue it changed ([`REVIEWED_ISSUE_ID`]). `inbox-brief` is the Inbox on a sample morning
+/// brief with a line under its counts ([`crate::notices::sample`]). The `TODAY_SCENES` are a
 /// new chat with its Today block: rows from the sample issues, suggestions, a stopped answer
 /// ([`write_sample_stopped`]) and new files ([`set_sample_files`]); then the offer of a new
 /// install, to watch a folder. The email scenes
@@ -494,6 +496,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "control-working",
     "settings-background",
     "settings-review",
+    "settings-personality",
     "settings-screen",
     "settings-control",
     "own-api-connected",
@@ -529,6 +532,7 @@ pub const TOUR_SCENES: &[&str] = &[
     "review-empty",
     "inbox-review",
     "issue-history-review",
+    "inbox-brief",
     "today-block",
     "today-empty",
     "email-setup",
@@ -603,6 +607,7 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
     "settings-review",
+    "settings-personality",
     "settings-screen",
     "settings-control",
     "own-api-connected",
@@ -621,6 +626,7 @@ const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "library-sharing-connect",
     "task-sheet",
     "inbox-review",
+    "inbox-brief",
     "today-block",
     "today-empty",
 ];
@@ -1557,6 +1563,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             set_sample_control(app, data_dir, view, true)?;
             set_sample_help(app, data_dir, view, true)?;
             set_sample_review(app, data_dir, view, true).await?;
+            set_sample_personality(app, data_dir, view, true).await?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
@@ -1632,6 +1639,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             set_sample_control(app, data_dir, view, false)?;
             set_sample_help(app, data_dir, view, false)?;
             set_sample_review(app, data_dir, view, false).await?;
+            set_sample_personality(app, data_dir, view, false).await?;
         }
     }
     tracing::info!(
@@ -1845,6 +1853,38 @@ fn set_sample_help(app: &AppHandle, data_dir: &Path, view: &str, on: bool) -> Re
         .map_err(|e| format!("the sample model help: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
     Ok(())
+}
+
+/// Fills in the Personality part of Settings for its scene (`on`), and puts the sample brief in
+/// the Inbox for its own; or takes either away again.
+async fn set_sample_personality(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::app_settings::{PersonalityLevel, PersonalityPrefs};
+    match view {
+        "inbox-brief" => crate::notices::sample::set(app, on)
+            .await
+            .map_err(|e| format!("the sample brief: {e}")),
+        "settings-personality" => {
+            let prefs = if on {
+                PersonalityPrefs::new(PersonalityLevel::Playful, "Asha", "Chennai")
+            } else {
+                PersonalityPrefs::default()
+            };
+            let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+                .update(|s| {
+                    s.personality = prefs;
+                    Ok(())
+                })
+                .map_err(|e| format!("the sample personality: {e}"))?;
+            crate::app_settings::broadcast(app, &saved);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Shares the sample project's workspace with other apps (`on`), or nothing again. The
@@ -2408,7 +2448,7 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 140, "9 views and 61 scenes, in 2 themes");
+        assert_eq!(count, 144, "9 views and 63 scenes, in 2 themes");
         // Each email scene has its sample, and no other view has one.
         for scene in EMAIL_SCENES.iter().chain([&EMAIL_SEND_SCENE]) {
             assert!(sample_email(scene).is_some() && TOUR_SCENES.contains(scene));

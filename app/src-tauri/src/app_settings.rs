@@ -723,7 +723,6 @@ pub struct PersonalityPrefs {
 }
 
 impl PersonalityPrefs {
-    #[cfg(test)]
     pub fn new(level: PersonalityLevel, name: &str, city: &str) -> Self {
         Self {
             level,

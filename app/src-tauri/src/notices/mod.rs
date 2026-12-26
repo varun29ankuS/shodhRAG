@@ -28,6 +28,7 @@ pub mod commands;
 mod mail;
 mod meetings;
 mod prep;
+pub(crate) mod sample;
 mod store;
 mod suggest;
 mod unread;

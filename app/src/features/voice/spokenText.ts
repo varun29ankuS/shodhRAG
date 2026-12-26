@@ -45,6 +45,14 @@ function hasPipe(line: string): boolean {
   return line.replace(/\[\[[^[\]]*\]\]/g, '').replace(/`[^`]*`/g, '').includes('|');
 }
 
+/**
+ * Whether `line`, without a pipe at its start, heads a table: the rule under it says so. A
+ * sentence before the first pipe may have been spoken already, so it stays a sentence.
+ */
+function startsTable(line: string, under: string): boolean {
+  return hasPipe(line) && under.includes('|') && TABLE_RULE.test(under) && !/[.!?…।]\s+\S/.test(line.slice(0, line.indexOf('|')));
+}
+
 /** The text as paragraphs, list items and headings, with a note where a block is left out. */
 function blocksOf(text: string, finished: boolean): Block[] {
   const lines = text.split('\n');
@@ -90,7 +98,7 @@ function blocksOf(text: string, finished: boolean): Block[] {
     const first = trimmed.startsWith('|');
     // A line with cells may be a table's first: the next line, whole, says so.
     if (!first && !finished && hasPipe(line) && i + 1 >= last) break;
-    if (first || (hasPipe(line) && i < last && TABLE_RULE.test(lines[i + 1]))) {
+    if (first || (i < last && startsTable(line, lines[i + 1]))) {
       note('table');
       while (i <= last && lines[i].trim() !== '' && (hasPipe(lines[i]) || TABLE_RULE.test(lines[i]))) i += 1;
       // The line being written may still be a row.
@@ -133,6 +141,9 @@ function addressEnd(raw: string, from: number): number {
   return -1;
 }
 
+/** Characters that begin nothing. An address begins with an h or a w. */
+const PLAIN = /[^\s`\\$![【<hHwW*_~&\uE000\uE001]+/y;
+
 /** Names of one word or a few, and file names, are read; anything else is code. */
 function spokenCode(code: string): string {
   const name = code.trim();
@@ -160,6 +171,13 @@ function wordsOf(raw: string, open: boolean): { text: string; held: boolean } {
   /** The construct is not closed in what is there: wait for it, or take its opener as text. */
   const waits = (from: number) => open && raw.length - from <= MAX_SPAN;
   while (i < raw.length) {
+    PLAIN.lastIndex = i;
+    const plain = PLAIN.exec(raw);
+    if (plain) {
+      out += plain[0];
+      i += plain[0].length;
+      continue;
+    }
     const c = raw[i];
     const rest = raw.slice(i, i + MAX_SPAN + 8);
     if (/\s/.test(c)) {

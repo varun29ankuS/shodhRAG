@@ -304,6 +304,12 @@ test('it fits a narrow window, and reduced motion opens at once', async t => {
   await head('Morning brief').click();
   await row('Morning brief').getByRole('button', { name: 'Edit' }).waitFor();
   await shot('narrow-1000');
+  // The days' names fit from the narrowest window that shows the line, and where the name's column widens.
+  for (const width of [1000, 1050, 1100, 1180]) {
+    await page.setViewportSize({ width, height: 700 });
+    const days = await cut(page);
+    assert.equal(days.count, 0, `${width}: ${JSON.stringify(days)}`);
+  }
   await page.setViewportSize({ width: 760, height: 700 });
   await shot('narrow-760');
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);

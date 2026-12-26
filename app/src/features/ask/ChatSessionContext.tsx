@@ -9,6 +9,7 @@ import type { ViewTab } from '../../lib/viewTabs';
 import type { AgentEventEnvelope, NavigationTarget } from '../agent/events';
 import { navigationFromEvent, publishTarget } from '../agent/navigation';
 import { approvalGuard } from '../agent/approvalGuard';
+import { outbox } from '../agent/outbox';
 import { recordAnswerVisuals } from '../visuals/recording';
 import {
   answerText,
@@ -527,6 +528,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     const prior = live.message.transcript ?? initialTranscript(live.runId, Date.now());
     const transcript = reduceAll(prior, actions);
     if (transcript === prior) return;
+    outbox.follow(transcript.steps);
     const message: ChatMessage = { ...live.message, content: answerText(transcript), transcript };
     live.message = message;
     if (isLive(transcript)) {
@@ -721,6 +723,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     // Lifecycle changes and the start of the answer's check are applied at
     // once; streamed content waits for the frame.
     if (event.type === 'approval_requested') approvalGuard.asked(event.stepId);
+    if (event.type === 'run_started') outbox.moveOn(live.conversationId);
     enqueue(live, event, appliesAtOnce(event.type));
   }, [enqueue, offer]);
 
@@ -1112,9 +1115,13 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
     if (!approvalGuard.answer(stepId, approved)) return;
+    if (approved) outbox.left(stepId, live.conversationId, live.message.transcript?.steps[stepId]?.args);
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
-      .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));
+      .catch(error => {
+        outbox.unanswered(stepId);
+        notify.error('The decision did not reach the agent', { description: toAgentError(error).message });
+      });
   }, [api, enqueue]);
 
   // Answered in the Inbox: show the decision here too.

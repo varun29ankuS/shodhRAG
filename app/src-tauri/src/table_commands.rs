@@ -1580,6 +1580,7 @@ pub async fn fill_start(
     check_planned_calls(planned_calls)?;
     let runner = tables.runner().await?;
     let job = runner.start(&table_id, planned_calls).await?;
+    crate::notifications::table_answered(&app, &table_id);
     let hold = job_hold(tables.store().await?, &job.id).await?;
     let calls_today = tables.calls_today().await?;
     let scheduler = tables.inner.scheduler.clone();
@@ -1627,6 +1628,7 @@ pub async fn fill_cancel(
         });
     };
     let job = cancel_job(store.clone(), &active.id).await?;
+    crate::notifications::table_answered(&app, &table_id);
     let hold = job_hold(store, &active.id).await?;
     emit_changed(&app, &table_id);
     Ok(FillCancel {

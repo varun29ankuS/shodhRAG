@@ -1038,6 +1038,9 @@ impl LearnState {
     /// Tells the windows how many suggestions wait.
     fn notify(&self, learner: &Learner) {
         let pending = learner.inbox().pending_count().unwrap_or(0);
+        if pending == 0 {
+            crate::notifications::memory_suggestions_answered(&self.inner.app);
+        }
         self.emit_change(json!({ "pending": pending }));
     }
 

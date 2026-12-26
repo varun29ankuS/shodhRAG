@@ -478,6 +478,8 @@ pub struct Toast<'a> {
 /// Whether the system shows Shodh's notifications, as far as it says.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+// No Linux desktop says whether the user turned them off.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub enum Allowed {
     On,
     Off,
@@ -1573,10 +1575,20 @@ fn tables_link(workspace_id: &str) -> Open {
     ))
 }
 
+fn table_subject(table_id: &str) -> String {
+    format!("table:{table_id}")
+}
+
+/// The user started table `table_id`'s fill again or cancelled it: what was
+/// told about it is out of date.
+pub fn table_answered(app: &AppHandle, table_id: &str) {
+    withdraw(app, &table_subject(table_id));
+}
+
 /// Announces the end of a run of table `table_id`'s fill ([`table_outcome`]);
 /// a click shows the tables of its workspace.
 pub fn announce_table(app: &AppHandle, table_id: &str, workspace_id: &str, notice: TableNotice) {
-    let about = About::new(format!("table:{table_id}"), tables_link(workspace_id));
+    let about = About::new(table_subject(table_id), tables_link(workspace_id));
     match notice {
         TableNotice::Finished(done) => work_finished(
             app,
@@ -1594,6 +1606,13 @@ pub fn announce_table(app: &AppHandle, table_id: &str, workspace_id: &str, notic
     }
 }
 
+const SUGGESTIONS_SUBJECT: &str = "memory:suggestions";
+
+/// No memory suggestion waits any more.
+pub fn memory_suggestions_answered(app: &AppHandle) {
+    withdraw(app, SUGGESTIONS_SUBJECT);
+}
+
 /// `waiting` new memory suggestions wait for the user.
 pub fn memory_suggestions(app: &AppHandle, waiting: usize) {
     if waiting == 0 {
@@ -1607,7 +1626,7 @@ pub fn memory_suggestions(app: &AppHandle, waiting: usize) {
     notify(
         app,
         Category::MemorySuggestions,
-        About::new("memory:suggestions", Open::Inbox),
+        About::new(SUGGESTIONS_SUBJECT, Open::Inbox),
         "Memory suggestions",
         body,
     );

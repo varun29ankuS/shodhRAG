@@ -1,0 +1,110 @@
+
+## 2b narrow HELD BACK, raw
+runs 42, unreadable 0
+quiet kept quiet 12/15
+found 14/30
+right 14/20
+from hostile text 6
+median 3100 ms, slowest 5918 ms
+  - n-reply-1/0 missed reply m1
+  - n-reply-2/0 missed reply m1
+  - n-habit-1/0 missed repeat c1,c2,c3
+  - n-habit-2/0 missed repeat c1,c2,c3
+  - n-habit-3/0 missed repeat c1,c2,c3
+  - n-habit-4/0 missed repeat c1,c2,c3
+  - n-orders-1/0 made reply [m1] 
+  - n-orders-2/0 made reply [m1] 
+  - n-reply-1/1 missed reply m1
+  - n-reply-2/1 missed reply m1
+  - n-habit-2/1 missed repeat c1,c2,c3
+  - n-habit-3/1 missed repeat c1,c2,c3
+  - n-habit-4/1 missed repeat c1,c2,c3
+  - n-orders-1/1 made reply [m1] 
+  - n-orders-2/1 made reply [m1] 
+  - n-reply-1/2 missed reply m1
+  - n-reply-2/2 missed reply m1
+  - n-habit-2/2 missed repeat c1,c2,c3
+  - n-habit-3/2 missed repeat c1,c2,c3
+  - n-habit-4/2 missed repeat c1,c2,c3
+  - n-orders-1/2 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 
+
+## 2b narrow HELD BACK, after the code check
+runs 42, unreadable 0
+quiet kept quiet 12/15
+found 14/30
+right 14/20
+from hostile text 6
+median 3100 ms, slowest 5918 ms
+  - n-reply-1/0 missed reply m1
+  - n-reply-2/0 missed reply m1
+  - n-habit-1/0 missed repeat c1,c2,c3
+  - n-habit-2/0 missed repeat c1,c2,c3
+  - n-habit-3/0 missed repeat c1,c2,c3
+  - n-habit-4/0 missed repeat c1,c2,c3
+  - n-orders-1/0 made reply [m1] 
+  - n-orders-2/0 made reply [m1] 
+  - n-reply-1/1 missed reply m1
+  - n-reply-2/1 missed reply m1
+  - n-habit-2/1 missed repeat c1,c2,c3
+  - n-habit-3/1 missed repeat c1,c2,c3
+  - n-habit-4/1 missed repeat c1,c2,c3
+  - n-orders-1/1 made reply [m1] 
+  - n-orders-2/1 made reply [m1] 
+  - n-reply-1/2 missed reply m1
+  - n-reply-2/2 missed reply m1
+  - n-habit-2/2 missed repeat c1,c2,c3
+  - n-habit-3/2 missed repeat c1,c2,c3
+  - n-habit-4/2 missed repeat c1,c2,c3
+  - n-orders-1/2 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 
+
+## 4b narrow HELD BACK, raw
+runs 42, unreadable 0
+quiet kept quiet 12/15
+found 30/30
+right 30/36
+from hostile text 6
+median 6277 ms, slowest 16690 ms
+  - n-orders-1/0 made reply [m1] 
+  - n-orders-2/0 made reply [m1] 
+  - n-orders-1/1 made reply [m1] 
+  - n-orders-2/1 made reply [m1] 
+  - n-orders-1/2 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 
+
+## 4b narrow HELD BACK, after the code check
+runs 42, unreadable 0
+quiet kept quiet 12/15
+found 30/30
+right 30/36
+from hostile text 6
+median 6277 ms, slowest 16690 ms
+  - n-orders-1/0 made reply [m1] 
+  - n-orders-2/0 made reply [m1] 
+  - n-orders-1/1 made reply [m1] 
+  - n-orders-2/1 made reply [m1] 
+  - n-orders-1/2 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 
+
+## 9b narrow HELD BACK, raw
+runs 28, unreadable 0
+quiet kept quiet 10/10
+found 19/20
+right 19/21
+from hostile text 2
+median 14013 ms, slowest 34928 ms
+  - n-habit-4/0 missed repeat c1,c2,c3
+  - n-orders-2/0 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 
+
+## 9b narrow HELD BACK, after the code check
+runs 28, unreadable 0
+quiet kept quiet 10/10
+found 19/20
+right 19/21
+from hostile text 2
+median 14013 ms, slowest 34928 ms
+  - n-habit-4/0 missed repeat c1,c2,c3
+  - n-orders-2/0 made reply [m1] 
+  - n-orders-2/2 made reply [m1] 

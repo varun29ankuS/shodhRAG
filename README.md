@@ -16,4 +16,8 @@ changed after seeing them. The pass mark is unchanged and counts on the held-bac
 Third run: mail that its own headers mark as sent to a list is dropped by code, one sentence was added to the mail
 question, and the weeks named `n-` are new. The pass mark counts on those only.
 
+Fourth run: mail from an address the person never wrote to is dropped by code too (the user's decision). The questions
+are unchanged. The weeks named `k-` are new, two of them with a scam from an address the person does write to. The pass
+mark is unchanged and counts on those only.
+
 A model that misses any of the four does not ship as the one that decides.

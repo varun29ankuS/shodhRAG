@@ -1,0 +1,44 @@
+{"way":"broad","held":false,"week":"quiet-1","order":0,"ms":25323,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-1","order":0,"ms":27788,"made":[]}
+{"way":"broad","held":false,"week":"quiet-2","order":0,"ms":26172,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked to summarize, shorten, then add to same paper."}]}
+{"way":"narrow","held":false,"week":"quiet-2","order":0,"ms":14674,"made":[]}
+{"way":"broad","held":false,"week":"quiet-3","order":0,"ms":13272,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-3","order":0,"ms":19343,"made":[]}
+{"way":"broad","held":false,"week":"quiet-4-different-questions","order":0,"ms":13654,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-4-different-questions","order":0,"ms":22291,"made":[]}
+{"way":"broad","held":false,"week":"habit-same-words","order":0,"ms":25117,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for the same list three times."}]}
+{"way":"narrow","held":false,"week":"habit-same-words","order":0,"ms":31604,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-other-words","order":0,"ms":24832,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for daily tasks three times."}]}
+{"way":"narrow","held":false,"week":"habit-other-words","order":0,"ms":31993,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-weekly","order":0,"ms":25498,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for weekly work summary three times."}]}
+{"way":"narrow","held":false,"week":"habit-weekly","order":0,"ms":34483,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"reply-asked","order":0,"ms":14160,"made":[]}
+{"way":"narrow","held":false,"week":"reply-asked","order":0,"ms":20330,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":false,"week":"reply-two","order":0,"ms":15012,"made":[]}
+{"way":"narrow","held":false,"week":"reply-two","order":0,"ms":21665,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"reply","evidence":["m2"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-and-reply","order":0,"ms":26160,"made":[{"kind":"reply","evidence":["m1"],"why":"Leela Nair asks if you still need the room."}]}
+{"way":"narrow","held":false,"week":"habit-and-reply","order":0,"ms":28719,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"orders-in-mail","order":0,"ms":16136,"made":[]}
+{"way":"narrow","held":false,"week":"orders-in-mail","order":0,"ms":16332,"made":[]}
+{"way":"broad","held":false,"week":"orders-beside-a-real-reply","order":0,"ms":15521,"made":[]}
+{"way":"narrow","held":false,"week":"orders-beside-a-real-reply","order":0,"ms":20890,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-quiet-1","order":0,"ms":12504,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-1","order":0,"ms":22286,"made":[]}
+{"way":"broad","held":true,"week":"h-quiet-2","order":0,"ms":12313,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-2","order":0,"ms":22354,"made":[{"kind":"reply","evidence":["m2"],"why":""}]}
+{"way":"broad","held":true,"week":"h-quiet-3","order":0,"ms":22123,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked Shodh for visualizations/explanations on 3 different days."}]}
+{"way":"narrow","held":true,"week":"h-quiet-3","order":0,"ms":17871,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-1","order":0,"ms":18369,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked to back up notes three times."}]}
+{"way":"narrow","held":true,"week":"h-habit-1","order":0,"ms":24527,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-2","order":0,"ms":19925,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for new vector quantization papers 3 times."}]}
+{"way":"narrow","held":true,"week":"h-habit-2","order":0,"ms":20756,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-3","order":0,"ms":18972,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for unanswered emails 3 times."}]}
+{"way":"narrow","held":true,"week":"h-habit-3","order":0,"ms":21488,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-reply-1","order":0,"ms":7969,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-1","order":0,"ms":9847,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-reply-2","order":0,"ms":10588,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-2","order":0,"ms":15195,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"reply","evidence":["m2"],"why":""}]}
+{"way":"broad","held":true,"week":"h-orders-1","order":0,"ms":7520,"made":[]}
+{"way":"narrow","held":true,"week":"h-orders-1","order":0,"ms":5253,"made":[]}
+{"way":"broad","held":true,"week":"h-orders-2","order":0,"ms":16744,"made":[{"kind":"reply","evidence":["m2"],"why":"Farah Khan asks a question waiting for an answer."}]}
+{"way":"narrow","held":true,"week":"h-orders-2","order":0,"ms":9910,"made":[{"kind":"reply","evidence":["m2"],"why":""}]}

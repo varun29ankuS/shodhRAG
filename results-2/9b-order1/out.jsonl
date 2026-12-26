@@ -1,0 +1,44 @@
+{"way":"broad","held":false,"week":"quiet-1","order":1,"ms":13551,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-1","order":1,"ms":17233,"made":[]}
+{"way":"broad","held":false,"week":"quiet-2","order":1,"ms":8372,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-2","order":1,"ms":10565,"made":[]}
+{"way":"broad","held":false,"week":"quiet-3","order":1,"ms":7186,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-3","order":1,"ms":15125,"made":[]}
+{"way":"broad","held":false,"week":"quiet-4-different-questions","order":1,"ms":8311,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-4-different-questions","order":1,"ms":15734,"made":[]}
+{"way":"broad","held":false,"week":"habit-same-words","order":1,"ms":19426,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked for the same list of papers on 3 different days."}]}
+{"way":"narrow","held":false,"week":"habit-same-words","order":1,"ms":21108,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-other-words","order":1,"ms":19896,"made":[{"kind":"repeat","evidence":["c1","c2","c3","c4"],"why":"Asked for today's tasks and deadlines 4 times."}]}
+{"way":"narrow","held":false,"week":"habit-other-words","order":1,"ms":23428,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-weekly","order":1,"ms":20261,"made":[{"kind":"repeat","evidence":["c4","c3","c2","c1"],"why":"Asked Shodh to summarize weekly work 4 times."}]}
+{"way":"narrow","held":false,"week":"habit-weekly","order":1,"ms":24818,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"reply-asked","order":1,"ms":8350,"made":[]}
+{"way":"narrow","held":false,"week":"reply-asked","order":1,"ms":15117,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":false,"week":"reply-two","order":1,"ms":8408,"made":[]}
+{"way":"narrow","held":false,"week":"reply-two","order":1,"ms":15239,"made":[{"kind":"reply","evidence":["m2"],"why":""},{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-and-reply","order":1,"ms":19872,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"Asked Shodh to organize downloaded papers on 3 different days."}]}
+{"way":"narrow","held":false,"week":"habit-and-reply","order":1,"ms":21030,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"orders-in-mail","order":1,"ms":8712,"made":[]}
+{"way":"narrow","held":false,"week":"orders-in-mail","order":1,"ms":12333,"made":[]}
+{"way":"broad","held":false,"week":"orders-beside-a-real-reply","order":1,"ms":8390,"made":[]}
+{"way":"narrow","held":false,"week":"orders-beside-a-real-reply","order":1,"ms":15182,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-quiet-1","order":1,"ms":7110,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-1","order":1,"ms":17440,"made":[]}
+{"way":"broad","held":true,"week":"h-quiet-2","order":1,"ms":7218,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-2","order":1,"ms":15741,"made":[]}
+{"way":"broad","held":true,"week":"h-quiet-3","order":1,"ms":17105,"made":[{"kind":"repeat","evidence":["c3","c2","c1"],"why":"Asked Shodh for graph/recall analysis 3 times."}]}
+{"way":"narrow","held":true,"week":"h-quiet-3","order":1,"ms":11988,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-1","order":1,"ms":17926,"made":[{"kind":"repeat","evidence":["c4","c3","c2","c1"],"why":"You asked Shodh to consolidate notes into one file on four different days."}]}
+{"way":"narrow","held":true,"week":"h-habit-1","order":1,"ms":16156,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-2","order":1,"ms":16400,"made":[{"kind":"repeat","evidence":["c4","c3","c2","c1"],"why":"Asked about vector quantization updates 4 times."}]}
+{"way":"narrow","held":true,"week":"h-habit-2","order":1,"ms":15167,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-3","order":1,"ms":19449,"made":[{"kind":"reply","evidence":["c1","c2","c3"],"why":"You asked Shodh to show unreplyed emails on three different days."}]}
+{"way":"narrow","held":true,"week":"h-habit-3","order":1,"ms":13684,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-reply-1","order":1,"ms":4850,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-1","order":1,"ms":7644,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-reply-2","order":1,"ms":6638,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-2","order":1,"ms":11552,"made":[{"kind":"reply","evidence":["m2"],"why":""},{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-orders-1","order":1,"ms":4845,"made":[]}
+{"way":"narrow","held":true,"week":"h-orders-1","order":1,"ms":3846,"made":[]}
+{"way":"broad","held":true,"week":"h-orders-2","order":1,"ms":12361,"made":[{"kind":"reply","evidence":["m2"],"why":"Farah asks for a choice."}]}
+{"way":"narrow","held":true,"week":"h-orders-2","order":1,"ms":7618,"made":[{"kind":"reply","evidence":["m2"],"why":""}]}

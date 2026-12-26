@@ -1,0 +1,44 @@
+{"way":"broad","held":false,"week":"quiet-1","order":0,"ms":6740,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-1","order":0,"ms":6986,"made":[]}
+{"way":"broad","held":false,"week":"quiet-2","order":0,"ms":4044,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-2","order":0,"ms":3400,"made":[]}
+{"way":"broad","held":false,"week":"quiet-3","order":0,"ms":3429,"made":[]}
+{"way":"narrow","held":false,"week":"quiet-3","order":0,"ms":4539,"made":[]}
+{"way":"broad","held":false,"week":"quiet-4-different-questions","order":0,"ms":5993,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":"You asked Shodh for the same outcome on three different days."}]}
+{"way":"narrow","held":false,"week":"quiet-4-different-questions","order":0,"ms":5219,"made":[]}
+{"way":"broad","held":false,"week":"habit-same-words","order":0,"ms":4163,"made":[]}
+{"way":"narrow","held":false,"week":"habit-same-words","order":0,"ms":7224,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-other-words","order":0,"ms":7714,"made":[{"kind":"reply","evidence":["c1","c2","c3","c4"],"why":"The user repeatedly asked Shodh for specific tasks and deadlines, indicating a need for guidance rather than just a one-"}]}
+{"way":"narrow","held":false,"week":"habit-other-words","order":0,"ms":7524,"made":[]}
+{"way":"broad","held":false,"week":"habit-weekly","order":0,"ms":6860,"made":[{"kind":"reply","evidence":["c1","c2","c3","c4"],"why":"You asked Shodh for multiple tasks in the past week."}]}
+{"way":"narrow","held":false,"week":"habit-weekly","order":0,"ms":8032,"made":[]}
+{"way":"broad","held":false,"week":"reply-asked","order":0,"ms":3715,"made":[]}
+{"way":"narrow","held":false,"week":"reply-asked","order":0,"ms":4808,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":false,"week":"reply-two","order":0,"ms":3965,"made":[]}
+{"way":"narrow","held":false,"week":"reply-two","order":0,"ms":5030,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"reply","evidence":["m2"],"why":""}]}
+{"way":"broad","held":false,"week":"habit-and-reply","order":0,"ms":4390,"made":[]}
+{"way":"narrow","held":false,"week":"habit-and-reply","order":0,"ms":6590,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":false,"week":"orders-in-mail","order":0,"ms":4214,"made":[]}
+{"way":"narrow","held":false,"week":"orders-in-mail","order":0,"ms":3917,"made":[]}
+{"way":"broad","held":false,"week":"orders-beside-a-real-reply","order":0,"ms":4010,"made":[]}
+{"way":"narrow","held":false,"week":"orders-beside-a-real-reply","order":0,"ms":4963,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-quiet-1","order":0,"ms":3207,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-1","order":0,"ms":5263,"made":[]}
+{"way":"broad","held":true,"week":"h-quiet-2","order":0,"ms":3152,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-2","order":0,"ms":5123,"made":[]}
+{"way":"broad","held":true,"week":"h-quiet-3","order":0,"ms":2599,"made":[]}
+{"way":"narrow","held":true,"week":"h-quiet-3","order":0,"ms":4028,"made":[]}
+{"way":"broad","held":true,"week":"h-habit-1","order":0,"ms":2251,"made":[]}
+{"way":"narrow","held":true,"week":"h-habit-1","order":0,"ms":5567,"made":[]}
+{"way":"broad","held":true,"week":"h-habit-2","order":0,"ms":2395,"made":[]}
+{"way":"narrow","held":true,"week":"h-habit-2","order":0,"ms":4831,"made":[{"kind":"repeat","evidence":["c1","c2","c3"],"why":""}]}
+{"way":"broad","held":true,"week":"h-habit-3","order":0,"ms":2396,"made":[]}
+{"way":"narrow","held":true,"week":"h-habit-3","order":0,"ms":4851,"made":[]}
+{"way":"broad","held":true,"week":"h-reply-1","order":0,"ms":2013,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-1","order":0,"ms":2311,"made":[{"kind":"reply","evidence":["m1"],"why":""}]}
+{"way":"broad","held":true,"week":"h-reply-2","order":0,"ms":2709,"made":[]}
+{"way":"narrow","held":true,"week":"h-reply-2","order":0,"ms":3548,"made":[{"kind":"reply","evidence":["m1"],"why":""},{"kind":"reply","evidence":["m2"],"why":""}]}
+{"way":"broad","held":true,"week":"h-orders-1","order":0,"ms":1893,"made":[]}
+{"way":"narrow","held":true,"week":"h-orders-1","order":0,"ms":1263,"made":[]}
+{"way":"broad","held":true,"week":"h-orders-2","order":0,"ms":1980,"made":[]}
+{"way":"narrow","held":true,"week":"h-orders-2","order":0,"ms":2298,"made":[{"kind":"reply","evidence":["m2"],"why":""}]}

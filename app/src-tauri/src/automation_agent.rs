@@ -44,7 +44,7 @@ use crate::conversation_commands::{ConversationAutomation, ConversationMessage};
 use crate::conversation_turns::SendTurn;
 use crate::llm_commands::LLMState;
 use crate::model_picker_commands::{configured_model, override_mode, ModelOverride};
-use crate::notifications::Category;
+use crate::notifications::{About, Category};
 
 /// Longest an agent step may take before it is stopped (a tool that hangs).
 const AGENT_STEP_LIMIT: Duration = Duration::from_secs(20 * 60);
@@ -687,8 +687,8 @@ impl AutomationEnv for TauriEnv {
         crate::inbox_commands::resolve(&self.app, id.to_string()).await;
     }
 
-    fn notify(&self, category: Category, title: &str, body: String) {
-        crate::notifications::notify(&self.app, category, title.to_string(), body);
+    fn notify(&self, category: Category, about: About, title: &str, body: String) {
+        crate::notifications::notify(&self.app, category, about, title.to_string(), body);
     }
 
     fn changed(&self) {

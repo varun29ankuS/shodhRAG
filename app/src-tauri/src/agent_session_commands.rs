@@ -3275,6 +3275,9 @@ async fn track_inbox(
     event: &AgentEvent,
 ) {
     match event {
+        AgentEvent::RunStarted { .. } => {
+            crate::notifications::answer_started(app, conversation_id);
+        }
         AgentEvent::StepStarted { step_id, tool, .. } if tool == app_tools::EXPORT_DOCUMENT => {
             export_steps.insert(step_id.clone());
         }
@@ -3293,7 +3296,7 @@ async fn track_inbox(
                 tool,
                 preview,
             );
-            crate::notifications::approval_requested(app, conversation_id);
+            crate::notifications::approval_requested(app, conversation_id, &item.id);
             inbox_commands::post(app, item).await;
         }
         AgentEvent::StepFinished {

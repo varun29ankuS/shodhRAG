@@ -1118,12 +1118,12 @@ async fn announce_end(
     };
     let (s, table, id) = (store, job.table_id.clone(), job.id.clone());
     let read = blocking(move || Ok((s.table(&table)?, s.fill_job(&id)?))).await;
-    let (name, last_error) = match read {
-        Ok((table, job)) => (
-            table.map(|t| t.name).unwrap_or_default(),
-            job.and_then(|j| j.last_error),
-        ),
-        Err(_) => (String::new(), None),
+    let (name, workspace_id, last_error) = match read {
+        Ok((table, job)) => {
+            let (name, workspace_id) = table.map(|t| (t.name, t.workspace_id)).unwrap_or_default();
+            (name, workspace_id, job.and_then(|j| j.last_error))
+        }
+        Err(_) => (String::new(), String::new(), None),
     };
     let end = TableRunEnd {
         outcome,
@@ -1150,7 +1150,7 @@ async fn announce_end(
             return;
         }
     }
-    announce_table(app, notice);
+    announce_table(app, &job.table_id, &workspace_id, notice);
 }
 
 async fn blocking<T, F>(job: F) -> TableResult<T>

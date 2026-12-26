@@ -3,11 +3,11 @@
 name: Joined branch check
 on:
   push:
-    branches: [release/everything]
+    branches: [release/everything, voice/speaking]
 permissions:
   contents: read
 concurrency:
-  group: everything-check
+  group: everything-check-${{ github.ref }}
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always

@@ -3,7 +3,10 @@ import { weeks } from './weeks.mjs';
 const byModel = {};
 for (const dir of readdirSync('results')) {
   const model = dir.replace(/-order\d$/, '');
-  (byModel[model] ??= []).push(...readFileSync(`results/${dir}/out.jsonl`, 'utf8').trim().split('\n').map(JSON.parse));
+  for (const line of readFileSync(`results/${dir}/out.jsonl`, 'utf8').trim().split('\n')) {
+    const run = JSON.parse(line);
+    (byModel[`${model} ${run.way}${run.held ? ' HELD BACK' : ''}`] ??= []).push(run);
+  }
 }
 // The code's own check, which the app would make: ids that exist, of the right kind, on 3 days.
 const valid = (s, week) => {

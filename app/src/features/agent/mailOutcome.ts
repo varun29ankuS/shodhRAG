@@ -8,8 +8,7 @@ import type { TranscriptStep } from './reducer';
 
 export type Outcome =
   | { phase: 'sent' }
-  /** `reason`: why, when it is known. */
-  | { phase: 'notSent'; reason: string | null }
+  | { phase: 'notSent'; reason: string }
   /** It may have left: only the mailbox knows. */
   | { phase: 'unsure' };
 
@@ -34,6 +33,13 @@ export const NOT_SENT: readonly (readonly [said: string, reason: () => string])[
   ['The mail server refused the request', () => tr('ask.mail.refused')],
   ['Another mailbox is connected now', () => tr('ask.mail.otherMailbox')],
   ['This is not what the user was shown', () => tr('ask.mail.changed')],
+  ['The draft changed after it was shown', () => tr('ask.mail.changed')],
+  ['The mail server sent an answer that could not be read', () => tr('ask.mail.unclear')],
+  ['An address is not usable', () => tr('ask.mail.address')],
+  ['The message is not ready to send', () => tr('ask.mail.notReady')],
+  ['There is nothing to send', () => tr('ask.mail.notReady')],
+  ['The drafts could not be read or saved', () => tr('ask.mail.draftsFailed')],
+  ['No mailbox is connected', () => tr('ask.mail.noMailbox')],
 ];
 
 /**
@@ -55,6 +61,6 @@ export function mailWords(mail: { phase: 'sending' } | Outcome): string {
     case 'sending': return tr('ask.mail.sending');
     case 'sent': return tr('ask.mail.sent');
     case 'unsure': return tr('ask.mail.checkSent');
-    case 'notSent': return mail.reason === null ? tr('ask.mail.notSent') : tr('ask.mail.notSentBecause', { reason: mail.reason });
+    case 'notSent': return tr('ask.mail.notSent', { reason: mail.reason });
   }
 }

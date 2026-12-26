@@ -20,7 +20,10 @@ function stepWords(step: Pick<TranscriptStep, 'tool' | 'approval'>): string {
   if (tool === SEND_TOOL) return step.approval?.decision === 'approved' ? tr('ask.state.sendingEmail') : tr('ask.state.preparingEmail');
   // Before `stepKind`, which takes every search for one kind.
   if (/^(web_search|fetch_url)$/.test(tool)) return tr('ask.state.searchingWeb');
-  if (/^email_/.test(tool)) return tr('ask.state.readingEmail');
+  if (tool === 'email_search') return tr('ask.state.searchingEmail');
+  if (tool === 'email_draft') return tr('ask.state.writingEmail');
+  if (tool === 'email_save_draft') return tr('ask.state.savingDraft');
+  if (/^email_(read|status)$/.test(tool)) return tr('ask.state.readingEmail');
   if (/^(desktop|screen)_/.test(tool)) return tr('ask.state.usingComputer');
   if (/^(find|search)_papers$/.test(tool)) return tr('ask.state.findingPapers');
   if (/^search_(documents|library)$/.test(tool)) return tr('ask.state.searchingFiles');

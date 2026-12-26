@@ -17,12 +17,26 @@ export interface PressedBox {
 }
 
 /** An email on its way, or how it went. */
-export type Mail = { id: string; conversationId: string; from: PressedBox } & ({ phase: 'sending' } | Outcome);
+export type Mail = {
+  id: string;
+  conversationId: string;
+  from: PressedBox;
+  /** The draft it is: sent again after a failure, it is the same message. */
+  draftId: string | null;
+  /** How it went is not from the backend, which may say yet. */
+  guess?: boolean;
+} & ({ phase: 'sending' } | Outcome);
 
 export interface OutboxState {
   /** An email waits for the user's yes: what shows it leaving can be fetched. */
   expecting: boolean;
   mails: readonly Mail[];
+}
+
+/** The draft an `email_send` step is about. */
+function draftOf(args: unknown): string | null {
+  const id = typeof args === 'object' && args !== null ? (args as { draft_id?: unknown }).draft_id : null;
+  return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
 /** "Sent" shows this long. */
@@ -60,30 +74,39 @@ export class Outbox {
     }
   }
 
-  /** The yes to `stepId` was taken, and is on its way. Nothing, unless a click gave it. */
-  left(stepId: string, conversationId: string): void {
+  /**
+   * The yes to `stepId` (with its `args`) was taken, and is on its way. Nothing, unless a click
+   * gave it. What was said of the same message before is over; another one's failure stays.
+   */
+  left(stepId: string, conversationId: string, args: unknown): void {
     if (this.pressed === null) return;
-    const mail: Mail = { id: stepId, conversationId, from: this.pressed, phase: 'sending' };
+    const draftId = draftOf(args);
+    const mail: Mail = { id: stepId, conversationId, from: this.pressed, draftId, phase: 'sending' };
     this.pressed = null;
-    this.set({ mails: [...this.state.mails.filter(m => m.id !== stepId), mail] });
+    this.set({ mails: [...this.state.mails.filter(m => m.id !== stepId && (draftId === null || m.draftId !== draftId)), mail] });
   }
 
   /** Reads how those on their way went from their answer's steps. */
   follow(steps: Readonly<Record<string, TranscriptStep>>): void {
     for (const mail of this.state.mails) {
-      if (mail.phase !== 'sending') continue;
+      if (mail.phase !== 'sending' && !mail.guess) continue;
       const step = steps[mail.id];
       const outcome = step?.tool === SEND_TOOL ? mailOutcome(step) : null;
       if (outcome) this.settle(mail.id, outcome);
     }
   }
 
-  /** How `id` went. */
-  settle(id: string, outcome: Outcome): void {
-    const mail = this.state.mails.find(m => m.id === id && m.phase === 'sending');
+  /** The yes to `id` got no reply: it may have been taken all the same. */
+  unanswered(id: string): void {
+    this.settle(id, { phase: 'unsure' }, true);
+  }
+
+  private settle(id: string, outcome: Outcome, guess = false): void {
+    const mail = this.state.mails.find(m => m.id === id && (m.phase === 'sending' || m.guess));
     if (!mail) return;
-    const { conversationId, from } = mail;
-    this.set({ mails: this.state.mails.map(m => (m.id === id ? { id, conversationId, from, ...outcome } : m)) });
+    const { conversationId, from, draftId } = mail;
+    const settled: Mail = { id, conversationId, from, draftId, ...(guess ? { guess } : {}), ...outcome };
+    this.set({ mails: this.state.mails.map(m => (m.id === id ? settled : m)) });
     if (outcome.phase === 'sent') setTimeout(() => this.dismiss(id), SENT_SHOWN_MS);
   }
 

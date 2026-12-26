@@ -11,8 +11,9 @@ import { FIELD, LATER, openApp } from './harness.mjs';
 const EDGE = 16;
 const TOOLBAR = 112;
 
-const email = stepId => ({
+const email = (stepId, draftId = stepId) => ({
   stepId,
+  args: { draft_id: draftId },
   tool: 'email_send',
   label: 'Send an email',
   tier: 'destructive',
@@ -312,6 +313,25 @@ test('not sent: the words come at once, the plane comes home, and Review opens t
   assert.deepEqual(await at.legs(), ['out', 'home']);
   await notice.getByRole('button', { name: 'Review' }).click();
   await at.page.getByRole('tab', { name: 'Drafts', selected: true }).waitFor();
+  assert.deepEqual(at.problems, []);
+});
+
+test('sent on the second try in the same answer: nothing says "Not sent" any more', async t => {
+  const at = await asked(t, { prompts: [email('one', 'draft-1')] });
+  await at.page.keyboard.press('Control+j');
+  await at.still();
+  await at.send();
+  await at.finish('one', false, 'The mail server could not be reached.');
+  await at.page.locator('[data-mail="notSent"]').waitFor();
+  await at.page.evaluate(prompt => { window.shodh.prompts = [prompt]; window.shodh.askNext(); }, email('two', 'draft-1'));
+  await at.send();
+  await at.finish('two', true, 'Sent');
+  await at.page.locator('[data-mail="sent"]').waitFor();
+  assert.equal(await at.page.locator('[data-mail]').count(), 1);
+  await at.page.keyboard.press('Control+j');
+  await at.still();
+  assert.equal(await at.words(), 'Sent');
+  await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Thinking');
   assert.deepEqual(at.problems, []);
 });
 

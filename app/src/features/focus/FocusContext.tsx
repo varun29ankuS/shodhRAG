@@ -816,11 +816,11 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
     if (!approvalGuard.answer(stepId, approved)) return;
-    if (approved) outbox.left(stepId, live.anchor.conversationId);
+    if (approved) outbox.left(stepId, live.anchor.conversationId, live.transcript.steps[stepId]?.args);
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
       .catch(error => {
-        outbox.settle(stepId, { phase: 'notSent', reason: null });
+        outbox.unanswered(stepId);
         notify.error('The decision did not reach the agent', { description: toAgentError(error).message });
       });
   }, [api, enqueue]);

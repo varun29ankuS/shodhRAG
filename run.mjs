@@ -64,7 +64,8 @@ async function narrow(items) {
 const arrange = items => order === 0 ? items : order === 1 ? [...items].reverse() : [...items.slice(Math.ceil(items.length / 2)), ...items.slice(0, Math.ceil(items.length / 2))];
 for (const week of weeks.filter(w => w.name.startsWith('n-'))) {
   const started = Date.now();
-  write('narrow', await narrow(arrange(week.items)));
+  const made = await narrow(arrange(week.items));
+  appendFileSync('out.jsonl', JSON.stringify({ way: 'narrow', held: true, week: week.name, order, ms: Date.now() - started, made }) + '\n');
 }
 child.removeAllListeners('exit');
 child.kill();

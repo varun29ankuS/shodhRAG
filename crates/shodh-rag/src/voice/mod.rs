@@ -9,7 +9,7 @@ pub mod phonon;
 mod threads;
 
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 
 use crate::embeddings::model_store::{ModelArtifact, ModelStore};
 

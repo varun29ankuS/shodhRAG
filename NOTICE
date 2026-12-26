@@ -252,6 +252,7 @@ Licensed under the MIT License or the Apache License, Version 2.0; used here
 under Apache-2.0, unchanged. Compiled into the app.
 
 xn-gemm (matrix products for xn)
-https://crates.io/crates/xn-gemm, version 0.20.2, a fork of gemm by sarah
+https://crates.io/crates/xn-gemm, version 0.20.2, a fork of gemm
+Copyright (c) 2021 sarah
 Licensed under the MIT License, whose terms are those given under OfficeOxide
 above. Compiled into the app, unchanged.

@@ -1,0 +1,49 @@
+# Temporary: compiles and tests this branch on the three systems. Removed before it is merged.
+name: Notifications check
+on:
+  push:
+    branches: [ui/notifications]
+permissions:
+  contents: read
+concurrency:
+  group: notifications-check
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+        what: [clippy, test]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=-crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.97.1
+          components: clippy
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci/install-protoc.ps1
+      - if: runner.os == 'macOS'
+        run: brew install protobuf
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: ./.github/actions/onnxruntime
+      - if: matrix.what == 'clippy'
+        run: cargo clippy --package shodh-rag-app --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+      - if: matrix.what == 'test' && runner.os == 'Windows'
+        run: cargo build --package shodh-rag-app --example desktop_test_window
+      - if: matrix.what == 'test' && runner.os != 'macOS'
+        run: cargo test --package shodh-rag-app --all-targets --no-fail-fast
+      - if: matrix.what == 'test' && runner.os == 'macOS'
+        run: cargo test --package shodh-rag-app --lib --no-fail-fast -- notification reminders inbox

@@ -10799,6 +10799,7 @@ dependencies = [
  "objc2-application-services",
  "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-location",
  "objc2-foundation",
  "objc2-screen-capture-kit",
  "objc2-user-notifications",

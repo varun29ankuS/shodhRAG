@@ -639,6 +639,24 @@ fn find_mut<'a>(
 
 const GONE: &str = "That calendar is no longer linked.";
 
+/// What a reminder's notification is about: the event. A click opens the
+/// calendar on its day.
+fn ring_about(ring: &Ring) -> crate::notifications::About {
+    let day = ring.start.with_timezone(&Local).format("%Y-%m-%d");
+    crate::notifications::About::new(
+        format!(
+            "linked:{}:{}:{}",
+            ring.calendar,
+            ring.start.timestamp(),
+            ring.title
+        ),
+        crate::notifications::Open::link(shodh_rag::inbox::InboxLink::new(
+            "tasks",
+            Some(serde_json::json!({ "kind": "calendar", "date": day.to_string() })),
+        )),
+    )
+}
+
 /// What a reminder says under the event's title: "09:30 · Work".
 fn ring_body(ring: &Ring) -> String {
     format!(
@@ -706,6 +724,7 @@ pub async fn system_plan(app: &AppHandle) -> WorkDone {
                 crate::notifications::notify(
                     app,
                     crate::notifications::Category::Reminders,
+                    ring_about(ring),
                     ring.title.clone(),
                     ring_body(ring),
                 );

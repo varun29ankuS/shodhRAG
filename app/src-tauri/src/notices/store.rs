@@ -220,15 +220,15 @@ impl NoticeStore {
     }
 
     /// Ends the open notices of `kind` whose subject is not among `current`: what they say
-    /// is no longer so. True when there was one.
+    /// is no longer so. Returns their ids.
     pub fn end_others(
         &self,
         kind: NoticeKind,
         current: &HashSet<String>,
         now: DateTime<Utc>,
-    ) -> Result<bool, String> {
+    ) -> Result<Vec<String>, String> {
         self.conn
-            .write(|tx| -> rusqlite::Result<bool> {
+            .write(|tx| -> rusqlite::Result<Vec<String>> {
                 let open: Vec<(String, String)> = tx
                     .prepare(
                         "SELECT id, subject_key FROM notice
@@ -238,13 +238,13 @@ impl NoticeStore {
                         Ok((r.get(0)?, r.get(1)?))
                     })?
                     .collect::<Result<_, _>>()?;
-                let mut ended = false;
-                for (id, _) in open.iter().filter(|(_, key)| !current.contains(key)) {
+                let mut ended = Vec::new();
+                for (id, _) in open.into_iter().filter(|(_, key)| !current.contains(key)) {
                     tx.execute(
                         "UPDATE notice SET expires_at = ?2, decided_at = ?2 WHERE id = ?1",
                         params![id, timestamp(now)],
                     )?;
-                    ended = true;
+                    ended.push(id);
                 }
                 Ok(ended)
             })
@@ -437,20 +437,23 @@ impl NoticeStore {
     }
 
     /// Marks the open notices whose time is over as ended, and forgets the oldest; a No is
-    /// never forgotten. True when an open one ended since the last call.
-    pub fn sweep(&self, now: DateTime<Utc>) -> Result<bool, String> {
+    /// never forgotten. Returns the ids of the open ones that ended since the last call.
+    pub fn sweep(&self, now: DateTime<Utc>) -> Result<Vec<String>, String> {
         self.conn
-            .write(|tx| -> rusqlite::Result<bool> {
-                let ended = tx.execute(
-                    "UPDATE notice SET decided_at = ?1
-                      WHERE state = 'open' AND expires_at <= ?1 AND decided_at IS NULL",
-                    params![timestamp(now)],
-                )?;
+            .write(|tx| -> rusqlite::Result<Vec<String>> {
+                let ended = tx
+                    .prepare(
+                        "UPDATE notice SET decided_at = ?1
+                          WHERE state = 'open' AND expires_at <= ?1 AND decided_at IS NULL
+                          RETURNING id",
+                    )?
+                    .query_map(params![timestamp(now)], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
                 tx.execute(
                     "DELETE FROM notice WHERE expires_at < ?1",
                     params![timestamp(now - TimeDelta::days(KEPT_DAYS))],
                 )?;
-                Ok(ended > 0)
+                Ok(ended)
             })
             .map_err(db_error)
     }

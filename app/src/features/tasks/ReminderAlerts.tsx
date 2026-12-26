@@ -43,6 +43,10 @@ function isDueReminder(value: unknown): value is DueReminder {
   return typeof v.taskId === 'string' && typeof v.title === 'string' && typeof v.reminder === 'string';
 }
 
+function reminderToastId(taskId: string): string {
+  return `reminder-${taskId}`;
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -213,10 +217,10 @@ function showMissed(value: unknown) {
 }
 
 /**
- * In-app side of reminders. The native notification (Windows) carries only
- * a title and text, so the actions live here: a toast per reminder with
- * Snooze, Mark done and Open, kept until handled, plus one toast listing
- * reminders missed while the app was closed.
+ * In-app side of reminders: a toast per reminder with Snooze, Mark done and
+ * Open, kept until handled here, in the desktop notification (which has these
+ * buttons only where the system supports them) or in Tasks, plus one toast
+ * listing reminders missed while the app was closed.
  */
 export function ReminderAlerts() {
   useEffect(() => {
@@ -231,12 +235,18 @@ export function ReminderAlerts() {
       const reminder = event.payload;
       toast.custom(id => <ReminderToast id={id} reminder={reminder} />, {
         // One toast per series' question, replaced when it moves to a newer occurrence.
-        id: reminder.repeat ? `repeat-${reminder.repeat.jobId}` : `reminder-${reminder.taskId}`,
+        id: reminder.repeat ? `repeat-${reminder.repeat.jobId}` : reminderToastId(reminder.taskId),
         duration: Infinity,
       });
     })
       .then(keep)
       .catch(err => console.error('Failed to listen for reminders:', err));
+    // Answered from the desktop notification, or its task was done, moved or deleted elsewhere.
+    listen<unknown>('reminder-settled', event => {
+      if (typeof event.payload === 'string') toast.dismiss(reminderToastId(event.payload));
+    })
+      .then(keep)
+      .catch(err => console.error('Failed to listen for answered reminders:', err));
     listen<unknown>('reminders-missed', event => showMissed(event.payload))
       .then(keep)
       .catch(err => console.error('Failed to listen for missed reminders:', err));

@@ -14,6 +14,9 @@ use crate::task_repeat::testing::{local, TestClock};
 pub(super) struct FakeHost {
     pub prefs: Mutex<Option<NoticePrefs>>,
     pub notified: Mutex<Vec<(Category, String, String)>>,
+    /// The Inbox items told on the desktop, and those taken back.
+    pub told: Mutex<Vec<String>>,
+    pub withdrawn: Mutex<Vec<String>>,
     pub calendar: Mutex<CalendarData>,
     pub linked: Mutex<Linked>,
     pub library: Mutex<Vec<Hit>>,
@@ -36,6 +39,8 @@ impl Default for FakeHost {
         Self {
             prefs: Mutex::new(Some(NoticePrefs::default())),
             notified: Mutex::default(),
+            told: Mutex::default(),
+            withdrawn: Mutex::default(),
             calendar: Mutex::default(),
             linked: Mutex::default(),
             library: Mutex::default(),
@@ -58,9 +63,14 @@ impl NoticeHost for FakeHost {
         self.prefs.lock().unwrap().clone()
     }
 
-    fn notify(&self, category: Category, title: &str, body: String) {
+    fn notify(&self, category: Category, item: String, title: &str, body: String) {
         let told = (category, title.to_string(), body);
         self.notified.lock().unwrap().push(told);
+        self.told.lock().unwrap().push(item);
+    }
+
+    fn withdraw(&self, item: &str) {
+        self.withdrawn.lock().unwrap().push(item.to_string());
     }
 
     fn changed(&self) {}
@@ -303,6 +313,36 @@ async fn a_no_is_final_until_it_is_taken_back() {
     e.notices.ask_again().await.unwrap();
     assert_eq!(e.notices.refused_suggestions().await, Ok(0));
     assert_eq!(e.notices.say(again, &prefs).await, Ok(INBOX_ONLY));
+}
+
+/// What is over is not left on the desktop, however it ended.
+#[tokio::test]
+async fn a_notice_that_is_over_is_taken_back_from_the_desktop() {
+    let e = env_at(local(2026, 12, 14, 9, 0));
+    let prefs = NoticePrefs::default();
+    let soon = local(2026, 12, 14, 10, 0);
+    for subject in ["refused", "ended", "over"] {
+        e.notices.say(clash(subject, soon), &prefs).await.unwrap();
+    }
+    let told = e.host.told.lock().unwrap().clone();
+    let shown = e.notices.shown().await.unwrap();
+    let listed: HashSet<String> = shown
+        .into_iter()
+        .map(|n| inbox_item(n, None, None).id)
+        .collect();
+    let about: HashSet<String> = told.iter().cloned().collect();
+    assert_eq!(listed, about, "the Inbox's own items");
+    let id = told[0].strip_prefix("notice:").unwrap().to_string();
+    assert!(e.notices.refuse(id).await.unwrap());
+    let current = HashSet::from(["over".to_string()]);
+    e.notices
+        .end_others(NoticeKind::Clash, current)
+        .await
+        .unwrap();
+    assert_eq!(*e.host.withdrawn.lock().unwrap(), told[..2]);
+    e.clock.set(soon);
+    e.notices.look().await;
+    assert_eq!(*e.host.withdrawn.lock().unwrap(), told, "each once");
 }
 
 #[tokio::test]

@@ -45,7 +45,8 @@ tauri-plugin-opener = "2.2"
 tauri-plugin-fs = "2.0"
 tauri-plugin-dialog = "2.0"
 tauri-plugin-clipboard-manager = "2.0"
-# Native reminder notifications (desktop: title and body only, see reminders.rs)
+# Desktop notifications where the system's own way cannot be used: title and
+# body only (notifications.rs)
 tauri-plugin-notification = "~2.3.3"
 # Optional "start with Windows" (off by default)
 tauri-plugin-autostart = "~2.5.1"
@@ -166,9 +167,24 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemServices",
 ] }
 
+# Notifications (notifications/win_toast.rs): toasts, and the COM class Windows
+# calls for a click. A second version of the crate, already built for others:
+# COM classes are implemented with windows-core's macro, whose version must be
+# the direct dependency's above, and 0.58's is older.
+windows-toast = { package = "windows", version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Notifications",
+] }
+# The class and the app's identity in the user's registry (win_toast.rs).
+windows-registry = "0.6.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Whether the desktop shows tray icons at all (background/tray_host.rs): asked
-# over D-Bus, with the client the single-instance plugin already builds.
+# over D-Bus, with the client the single-instance plugin already builds. Also
+# notifications (notifications/linux_bus.rs).
 zbus = "5"
 # A folder's identity that is not reused after it is deleted (creations/handle.rs).
 libc = "0.2"
@@ -180,7 +196,10 @@ libc = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSSet", "NSString", "NSURL"] }
+# Notifications (notifications/mac_center.rs), with the crate that is in the
+# lock already.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }

@@ -1,6 +1,8 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { History, Maximize2, Minus, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { AskBody, ASK_LOGO } from './AskBody';
+import { assistantState } from '../../features/agent/assistantState';
 import { connectorName } from '../../features/connectors/conversations';
 import { AgentComposer } from '../../features/agent/AgentComposer';
 import type { AgentComposerHandle } from '../../features/agent/AgentComposer';
@@ -19,9 +21,6 @@ import { tr } from '../../i18n/tr';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-shodh-surface';
-
-/** In the page, pill and panel sit in the window's bottom-right corner, over the page. */
-const CORNER = 'fixed bottom-4 end-4 z-40';
 
 /** The open panel's size in the page (the floating chat's webview is sized to the same). */
 export const PANEL_WIDTH = 380;
@@ -49,6 +48,10 @@ export interface DockModel {
    * chat's, drawn from the rows main sent, whose pick main applies.
    */
   modelControl: React.ReactNode;
+  /** The in-page chat's: how the email just sent went, for the button (`trouble`: not well). */
+  mail?: { words: string; trouble: boolean } | null;
+  /** The same in the open chat, where the prompt was. */
+  mailNotice?: React.ReactNode;
 }
 
 /** Why the chat cannot send now, as the in-page chat has always said it. */
@@ -66,10 +69,13 @@ interface DockPanelProps {
   model: DockModel;
   /** "Open in Ask", and a citation or the earlier work of a long answer. */
   onExpandAsk: () => void;
-  /** In the page (fixed in the corner), or filling the floating chat's own webview. */
+  /**
+   * In the page, where it is one box that opens and closes over it (`AskBody`), or filling the
+   * floating chat's own webview, which the backend sizes.
+   */
   fixed: boolean;
-  /** The panel's height cap in the page (kept below the page's toolbar). */
-  maxHeight?: string;
+  /** The view the in-page chat is over. */
+  view?: string;
   pillRef?: React.Ref<HTMLButtonElement>;
   panelRef?: React.Ref<HTMLDivElement>;
   composerRef?: React.Ref<AgentComposerHandle>;
@@ -80,7 +86,7 @@ interface DockPanelProps {
  * markup for the in-page chat and the floating chat over the embedded preview, so the two
  * never show it differently.
  */
-export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panelRef, composerRef }: DockPanelProps) {
+export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panelRef, composerRef }: DockPanelProps) {
   const { snapshot, onAction } = model;
   const transcript = snapshot.transcript;
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -94,42 +100,40 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
     if (el) el.scrollTop = el.scrollHeight;
   }, [transcript, snapshot.lastUser, snapshot.open]);
 
-  if (!snapshot.open) {
-    const unread = snapshot.unread;
-    return (
-      <button
-        ref={pillRef}
-        type="button"
-        onClick={() => onAction({ kind: 'open', open: true })}
-        aria-label={`Open the conversation${waiting ? ', needs your approval' : working ? `, working: ${working.label}` : live ? ', working' : ''}${unread > 0 ? `, ${unread} new` : ''}`}
-        aria-keyshortcuts={ariaKeyShortcuts('toggleDock', IS_MAC)}
-        title={withShortcut('Open the conversation', 'toggleDock', IS_MAC)}
-        data-dock-box=""
-        className={cn(
-          'dock-pop inline-flex items-center gap-2 h-10 max-w-[320px] ps-3 pe-3.5 rounded-full border border-shodh-border-strong bg-shodh-surface text-small text-shodh-text hover:bg-shodh-raised transition-colors duration-micro',
-          fixed ? cn(CORNER, 'shadow-[0_8px_28px_rgba(0,0,0,0.3)]') : 'whitespace-nowrap',
-          FOCUS_RING,
-        )}
-      >
-        <span
-          className={cn('w-2 h-2 rounded-full shrink-0', live ? (waiting ? 'bg-shodh-warning ask-breathe' : 'bg-shodh-accent-text ask-breathe') : 'bg-shodh-text-faint')}
-          aria-hidden="true"
-        />
-        <span className="font-semibold shrink-0">{tr('shell.dockPanel.assistant')}</span>
-        {live && (
-          <span className="min-w-0 truncate text-shodh-text-muted">
-            {waiting ? 'Needs your approval' : working ? working.label : 'Working…'}
-          </span>
-        )}
-        {unread > 0 && (
-          <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-shodh-accent text-shodh-on-accent text-caption font-bold leading-[18px] text-center tabular-nums" aria-hidden="true">
-            {unread > 99 ? '99+' : unread}
-          </span>
-        )}
-        <Kbd shortcut="toggleDock" className="ms-0.5" />
-      </button>
-    );
-  }
+  const state = assistantState(transcript);
+  const mail = state.kind === 'asks' ? null : model.mail ?? null;
+  const unread = snapshot.unread;
+  // The elephant's place: in the page `AskBody` draws the one both share.
+  const logo = fixed
+    ? <span className="w-7 h-7 shrink-0" aria-hidden="true" />
+    : <img src={ASK_LOGO} alt="" aria-hidden="true" draggable={false} className="w-7 h-7 shrink-0" />;
+
+  const pill = (
+    <button
+      ref={pillRef}
+      type="button"
+      onClick={() => onAction({ kind: 'open', open: true })}
+      aria-label={`Open the conversation${mail ? `, ${mail.words}` : ''}${waiting ? ', needs your approval' : working ? `, working: ${working.label}` : live ? ', working' : ''}${unread > 0 ? `, ${unread} new` : ''}`}
+      aria-keyshortcuts={ariaKeyShortcuts('toggleDock', IS_MAC)}
+      title={withShortcut('Open the conversation', 'toggleDock', IS_MAC)}
+      data-dock-box=""
+      className={cn(
+        'inline-flex items-center gap-1.5 h-10 max-w-[320px] ps-1.5 pe-3.5 rounded-full whitespace-nowrap text-small text-shodh-text hover:bg-shodh-raised transition-colors duration-micro',
+        fixed
+          ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+          : cn('dock-pop border border-shodh-border-strong bg-shodh-surface', FOCUS_RING),
+      )}
+    >
+      {logo}
+      <span data-ask-words="" className="min-w-0 truncate font-semibold" title={mail?.words}>{mail?.words ?? state.words}</span>
+      {unread > 0 && (
+        <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-shodh-accent text-shodh-on-accent text-caption font-bold leading-[18px] text-center tabular-nums" aria-hidden="true">
+          {unread > 99 ? '99+' : unread}
+        </span>
+      )}
+      <Kbd shortcut="toggleDock" className="ms-0.5" />
+    </button>
+  );
 
   const controls = [
     { label: 'Open in Ask', icon: Maximize2, onClick: onExpandAsk },
@@ -198,13 +202,13 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
           onDecide={(approved, forConversation, reviewToken) => decide(waiting.id, approved, forConversation, reviewToken)}
           compact
         />
-      ) : null}
+      ) : model.mailNotice}
       modelControl={model.modelControl}
       compact
     />
   );
 
-  return (
+  const panel = (
     <div
       ref={panelRef}
       role="dialog"
@@ -213,20 +217,14 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
       onKeyDown={onPanelKeyDown}
       data-dock-box=""
       className={cn(
-        'dock-pop flex flex-col rounded-2xl border border-shodh-border-strong bg-shodh-ground overflow-hidden',
-        fixed ? cn(CORNER, 'shadow-[0_16px_48px_rgba(0,0,0,0.38)]') : 'w-screen h-screen',
+        'flex flex-col bg-shodh-ground',
+        fixed ? 'w-full h-full' : 'dock-pop w-screen h-screen rounded-2xl border border-shodh-border-strong overflow-hidden',
       )}
-      style={fixed
-        ? { width: `min(${PANEL_WIDTH}px, calc(100vw - ${PANEL_EDGE * 2}px))`, height: PANEL_HEIGHT, maxHeight }
-        : undefined}
     >
-      <header className="shrink-0 flex items-center gap-2 h-11 ps-3.5 pe-1.5 border-b border-shodh-border bg-shodh-surface">
-        <span
-          className={cn('w-2 h-2 rounded-full shrink-0', live ? 'bg-shodh-accent-text ask-breathe' : 'bg-shodh-success')}
-          aria-hidden="true"
-        />
-        <span className="text-small font-semibold text-shodh-text shrink-0">{tr('shell.dockPanel.assistant')}</span>
-        <span className="min-w-0 truncate text-caption text-shodh-text-muted">{snapshot.title}</span>
+      <header className="shrink-0 flex items-center gap-1.5 h-11 ps-1.5 pe-1.5 border-b border-shodh-border bg-shodh-surface">
+        {logo}
+        <span className="text-small font-semibold text-shodh-text shrink-0">{state.words}</span>
+        <span className="min-w-0 truncate text-caption text-shodh-text-muted" title={snapshot.title}>{snapshot.title}</span>
         <div className="ms-auto flex items-center">
           {controls.map(({ label, icon: Icon, onClick }) => (
             <button
@@ -290,5 +288,18 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
         {model.wrapComposer ? model.wrapComposer(composer) : composer}
       </div>
     </div>
+  );
+
+  if (!fixed) return snapshot.open ? panel : pill;
+  return (
+    <AskBody
+      open={snapshot.open}
+      view={view}
+      signal={state.kind === 'asks' || mail?.trouble ? 'asks' : state.kind === 'thinking' && mail === null ? 'thinking' : 'none'}
+      width={PANEL_WIDTH}
+      height={PANEL_HEIGHT}
+      face={pill}
+      panel={panel}
+    />
   );
 }

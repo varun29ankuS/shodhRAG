@@ -325,6 +325,8 @@
     "set_answer_preferences": { "excluded": "Whether flagged statements are re-checked guards the assistant's own answers; user-only, and the settings tools refuse auto_repair." },
     "set_notification_preferences": { "excluded": "Whether and when Shodh interrupts the user with desktop notifications is the user's decision (AGENT_DENIED: notifications); an agent that could change it could silence its own approval requests." },
     "send_test_notification": { "excluded": "Checks that the system shows Shodh's notifications, for the user looking at Settings; the assistant has nothing to learn from a notification only the user can see." },
+    "notification_status": { "excluded": "Whether the operating system shows Shodh's notifications, for the note in Settings; only the user can change it, in the system's settings." },
+    "take_notification_open": { "excluded": "Which notification the user just clicked, taken once by the window to show it; it is the user's click, not data." },
     "open_notification_settings": { "excluded": "Opens the operating system's notification settings for the user to allow Shodh; changing system settings is the user's call about their computer." },
     "get_update_status": { "excluded": "Whether Shodh checks for updates of itself is a user-only privacy setting (AGENT_DENIED: check_for_updates); the assistant has no tool to read or change it." },
     "set_update_checks": { "excluded": "Whether Shodh contacts the update server is the user's privacy decision (AGENT_DENIED: check_for_updates)." },

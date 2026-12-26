@@ -55,7 +55,7 @@ use crate::app_settings::{NoticePrefs, SettingsStore};
 use crate::automation_agent::TauriEnv;
 use crate::automations::{AutomationEnv, Draft, RUNS_SHOWN};
 use crate::calendar_store::{CalendarData, CalendarStore};
-use crate::notifications::Category;
+use crate::notifications::{About, Category, Open};
 use crate::rag_commands::RagState;
 use crate::system_jobs::{SystemWork, WorkDone};
 use candidate::{Candidate, Evidence, EvidenceKind, Facts, NoticeKind};
@@ -107,7 +107,10 @@ pub(crate) struct Linked {
 pub(crate) trait NoticeHost: Send + Sync {
     /// The user's switches; `None` when the settings cannot be read, and nothing is said.
     fn prefs(&self) -> Option<NoticePrefs>;
-    fn notify(&self, category: Category, title: &str, body: String);
+    /// Tells it on the desktop; `item` is the notice's id in the Inbox.
+    fn notify(&self, category: Category, item: String, title: &str, body: String);
+    /// The notice `item` is over: what the desktop still shows of it goes.
+    fn withdraw(&self, item: &str);
     /// What the Inbox shows of the notices changed.
     fn changed(&self);
     /// The user's tasks and events.
@@ -156,8 +159,14 @@ impl NoticeHost for AppHost {
         }
     }
 
-    fn notify(&self, category: Category, title: &str, body: String) {
-        crate::notifications::notify(&self.app, category, title, body);
+    fn notify(&self, category: Category, item: String, title: &str, body: String) {
+        // Its card in the Inbox has the answers and what it rests on.
+        let about = About::new(item, Open::Inbox);
+        crate::notifications::notify(&self.app, category, about, title, body);
+    }
+
+    fn withdraw(&self, item: &str) {
+        crate::notifications::withdraw(&self.app, item);
     }
 
     fn changed(&self) {
@@ -399,6 +408,7 @@ impl Notices {
             return Ok(Offered::Refused);
         }
         let category = kind.interrupts();
+        let item = item_id(&store::notice_id(kind, &candidate.subject_key));
         let (title, body) = candidate.facts.words();
         let offered = self
             .stored(move |store, now| {
@@ -412,7 +422,7 @@ impl Notices {
             .await?;
         if let Offered::Said { interrupts } = &offered {
             if let Some(category) = category.filter(|_| *interrupts) {
-                self.host.notify(category, &title, body);
+                self.host.notify(category, item, &title, body);
             }
             self.host.changed();
         }
@@ -436,9 +446,8 @@ impl Notices {
 
     /// Looks at everything that may have something to say now. Returns when to look again.
     async fn look_over(&self) -> Result<Option<DateTime<Utc>>, String> {
-        if self.stored(|store, now| store.sweep(now)).await? {
-            self.host.changed();
-        }
+        let ended = self.stored(|store, now| store.sweep(now)).await?;
+        self.over(&ended);
         let mut next = vec![self.stored(|store, now| store.next_end(now)).await?];
         if let Some(prefs) = self.host.prefs() {
             next.extend(self.look_at_the_day(&prefs).await?);
@@ -511,13 +520,21 @@ impl Notices {
 
     /// Ends the open notices of `kind` that are about none of `current`.
     async fn end_others(&self, kind: NoticeKind, current: HashSet<String>) -> Result<(), String> {
-        if self
+        let ended = self
             .stored(move |store, now| store.end_others(kind, &current, now))
-            .await?
-        {
+            .await?;
+        self.over(&ended);
+        Ok(())
+    }
+
+    /// These notices are over: they go from the Inbox and from the desktop.
+    fn over(&self, ids: &[String]) {
+        for id in ids {
+            self.host.withdraw(&item_id(id));
+        }
+        if !ids.is_empty() {
             self.host.changed();
         }
-        Ok(())
     }
 
     /// Says what newly clashes. What clashed when a calendar was first looked at is the
@@ -979,6 +996,7 @@ impl Notices {
     }
 
     async fn refuse(&self, id: String) -> Result<bool, String> {
+        self.host.withdraw(&item_id(&id));
         let done = self
             .stored(move |store, now| store.refuse(&id, now))
             .await?;
@@ -1054,13 +1072,18 @@ impl RunsOn {
     }
 }
 
+/// The Inbox item of the notice `id`, and what its desktop notification is about.
+fn item_id(id: &str) -> String {
+    format!("notice:{id}")
+}
+
 /// A notice as an Inbox item. The UI makes its words from the facts in `data`; the title and
 /// detail say the same plainly. `runs_on` is said of a suggested automation, `mail` of a
 /// letter that waits.
 fn inbox_item(notice: Notice, runs_on: Option<RunsOn>, mail: Option<mail::Words>) -> InboxItem {
     let (title, detail) = notice.facts.words();
     InboxItem {
-        id: format!("notice:{}", notice.id),
+        id: item_id(&notice.id),
         kind: InboxKind::Notice,
         status: InboxStatus::NeedsYou,
         title,

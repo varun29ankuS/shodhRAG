@@ -1086,9 +1086,18 @@ impl RepeatSink for TauriSink {
             Some(repeat) => format!("{}: {}", alert.title, repeat.detail),
             None => alert.title.clone(),
         };
+        // A question with three answers, not one to mark done: a click opens the task.
+        let subject = match &alert.repeat {
+            Some(repeat) => crate::task_repeat::decision_item_id(&repeat.job_id),
+            None => crate::reminders::item_id(&alert.task_id),
+        };
         crate::notifications::notify(
             &self.app,
             crate::notifications::Category::Reminders,
+            crate::notifications::About::new(
+                subject,
+                crate::notifications::Open::link(crate::reminders::task_link(&alert.task_id)),
+            ),
             "Due again",
             body,
         );

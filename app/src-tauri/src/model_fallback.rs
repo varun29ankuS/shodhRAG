@@ -710,6 +710,7 @@ fn notice_long_failure(app: &AppHandle, model: &ModelRef) {
     crate::notifications::problem(
         app,
         item.id.clone(),
+        crate::notifications::About::item(&item),
         item.title.clone(),
         "Open Settings → Model to choose another model.",
     );

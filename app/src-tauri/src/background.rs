@@ -123,7 +123,9 @@ impl BackgroundState {
     }
 }
 
-fn show_main(app: &AppHandle) {
+/// Brings the main window forward, also from the tray (the tray, a second
+/// launch, a click on a notification).
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = main_window(app) {
         if let Err(e) = window.show().and_then(|()| window.unminimize()) {
             tracing::warn!(error = %e, "could not show the main window");

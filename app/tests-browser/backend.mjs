@@ -22,8 +22,8 @@ export function backend() {
     askNext() {
       const prompt = shodh.prompts.shift();
       if (!prompt) return;
-      const { stepId, tool, label, tier, preview } = prompt;
-      shodh.agent({ type: 'step_started', stepId, parentStepId: null, tool, label, args: {}, tier, atMs: Date.now() });
+      const { stepId, tool, label, tier, preview, args = {} } = prompt;
+      shodh.agent({ type: 'step_started', stepId, parentStepId: null, tool, label, args, tier, atMs: Date.now() });
       shodh.agent({ type: 'approval_requested', stepId, tool, label, tier, preview });
     },
   };

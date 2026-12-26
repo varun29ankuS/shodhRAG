@@ -4,8 +4,8 @@
 //!
 //! Event-type items (approvals and background work) are kept in `shodh.db`
 //! ([`InboxStore`]). Items that have their own store (pending memory
-//! suggestions) are not copied: the app derives them when the Inbox is read and
-//! [`aggregate`] merges both into one ordered list.
+//! suggestions, notices) are not copied: the app derives them when the Inbox is
+//! read and [`aggregate`] merges both into one ordered list.
 //!
 //! Done and failed items are pruned [`DONE_RETENTION_DAYS`] after they last
 //! changed. Approvals belong to a running assistant session, which does not
@@ -118,6 +118,9 @@ pub enum InboxKind {
     WhatsNew,
     /// The daily review of the tasks: one item, updated by each review.
     Review,
+    /// Something Shodh says by itself (a brief, a meeting's papers, an automation it
+    /// suggests): derived from the notices' own table, not stored.
+    Notice,
 }
 
 impl InboxKind {
@@ -136,6 +139,7 @@ impl InboxKind {
             Self::Automation => "automation",
             Self::WhatsNew => "whats_new",
             Self::Review => "review",
+            Self::Notice => "notice",
         }
     }
 
@@ -154,6 +158,7 @@ impl InboxKind {
             "automation" => Self::Automation,
             "whats_new" => Self::WhatsNew,
             "review" => Self::Review,
+            "notice" => Self::Notice,
             _ => return None,
         })
     }

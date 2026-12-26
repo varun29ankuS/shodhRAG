@@ -14,6 +14,8 @@
 //!   such a calendar it is never due.
 //! - **`zotero`**: what changed in a connected Zotero ([`crate::connectors::zotero`]): a few
 //!   minutes after the app starts and now and then after; never due without one.
+//! - **`notices`**: what Shodh says by itself ([`crate::notices`]): due when a source next
+//!   has something to look at, and at once when what it looks at changed.
 //!
 //! Each ticks in a lane of its own ([`SystemWork::lane`]), so a slow one (a table check
 //! loading its model) never holds another (a reminder) up.
@@ -49,15 +51,17 @@ pub enum SystemWork {
     CodeMapReconcile,
     LinkedCalendars,
     Zotero,
+    Notices,
 }
 
 impl SystemWork {
-    pub const ALL: [SystemWork; 5] = [
+    pub const ALL: [SystemWork; 6] = [
         SystemWork::TableTick,
         SystemWork::ReminderPlan,
         SystemWork::CodeMapReconcile,
         SystemWork::LinkedCalendars,
         SystemWork::Zotero,
+        SystemWork::Notices,
     ];
 
     /// Its name, the job's `system` input.
@@ -68,6 +72,7 @@ impl SystemWork {
             Self::CodeMapReconcile => "code_map_reconcile",
             Self::LinkedCalendars => "linked_calendars",
             Self::Zotero => "zotero",
+            Self::Notices => "notices",
         }
     }
 
@@ -84,6 +89,7 @@ impl SystemWork {
             Self::CodeMapReconcile => "system:code_map_reconcile",
             Self::LinkedCalendars => "system:linked_calendars",
             Self::Zotero => "system:zotero",
+            Self::Notices => "system:notices",
         }
     }
 
@@ -100,13 +106,18 @@ impl SystemWork {
             Self::CodeMapReconcile => "Nightly code map refresh",
             Self::LinkedCalendars => "Linked calendar reminders",
             Self::Zotero => "Zotero sync",
+            Self::Notices => "Notices",
         }
     }
 
     /// Its schedule: none for work due when its own state says.
     pub fn schedule(self) -> Option<Schedule> {
         match self {
-            Self::TableTick | Self::ReminderPlan | Self::LinkedCalendars | Self::Zotero => None,
+            Self::TableTick
+            | Self::ReminderPlan
+            | Self::LinkedCalendars
+            | Self::Zotero
+            | Self::Notices => None,
             Self::CodeMapReconcile => Some(Schedule::Daily {
                 at: NaiveTime::from_hms_opt(NIGHTLY_AT.0, NIGHTLY_AT.1, 0)
                     .unwrap_or(NaiveTime::MIN),
@@ -182,6 +193,7 @@ impl Work for AppWork {
                 crate::connectors::calendar::system_plan(&self.app).await
             }
             SystemWork::Zotero => crate::connectors::zotero::system_plan(&self.app).await,
+            SystemWork::Notices => crate::notices::system_plan(&self.app).await,
         }
     }
 }

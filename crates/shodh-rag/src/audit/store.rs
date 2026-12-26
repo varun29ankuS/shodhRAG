@@ -47,9 +47,9 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// (14), the evidence tables' daily call counter and fill-job state (15) and the captures
 /// of their hand fills with the `model_unavailable` pause (16), and later the scheduler
 /// engine (19), What's new (20), the ledger of model calls (21), the steps and
-/// approvals of automations (22) and the automations' cache of unchanged steps (23) use
-/// one version sequence,
-/// so every component that opens it sees the same schema.
+/// approvals of automations (22), the automations' cache of unchanged steps (23) and
+/// notices (28) use one version sequence, so every component that opens it sees the same
+/// schema.
 const MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
@@ -1055,6 +1055,47 @@ const MIGRATIONS: &[(i64, &str)] = &[
             words_json TEXT NULL,
             added_json TEXT NULL,
             created_at TEXT NOT NULL
+        );",
+    ),
+    (
+        28,
+        // Notices: what Shodh says by itself. `notice` has one row for each thing said
+        // (a kind and its subject), however often it is found again. `facts_json` and
+        // `evidence_json` are typed values the UI makes words from. `interrupted_at` and
+        // `interrupted_day` (the local date then) are set when it was also a desktop
+        // notification: the day's budget is counted from them. A `quiet` row was there
+        // before Shodh began to look, and is never shown. `notice_no` keeps the user's No
+        // by kind and subject, apart from the notices, which are pruned. `notice_look`
+        // says when each source was last looked at. The kinds are checked by the app, so
+        // a new one needs no rebuilt table.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS notice (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN
+                ('open', 'accepted', 'dismissed', 'quiet')),
+            facts_json TEXT NULL,
+            evidence_json TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            interrupted_at TEXT NULL,
+            interrupted_day TEXT NULL,
+            created_at TEXT NOT NULL,
+            decided_at TEXT NULL,
+            UNIQUE (kind, subject_key),
+            CHECK (state = 'quiet' OR facts_json IS NOT NULL),
+            CHECK ((interrupted_at IS NULL) = (interrupted_day IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS notice_state ON notice (state, expires_at);
+        CREATE TABLE IF NOT EXISTS notice_no (
+            kind TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            said_at TEXT NOT NULL,
+            PRIMARY KEY (kind, subject_key)
+        );
+        CREATE TABLE IF NOT EXISTS notice_look (
+            source TEXT PRIMARY KEY,
+            looked_at TEXT NOT NULL
         );",
     ),
 ];
@@ -3043,6 +3084,49 @@ mod tests {
             .query_row("SELECT count(*) FROM chat_proposal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "re-applied, the rows stay");
+    }
+
+    #[test]
+    fn migration_28_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let notice = |id: &str, subject: &str, state: &str, facts: Option<&str>| {
+            conn.execute(
+                "INSERT INTO notice (id, kind, subject_key, state, facts_json, evidence_json,
+                     expires_at, created_at)
+                 VALUES (?1, 'clash', ?2, ?3, ?4, '[]', 'e', 'c')",
+                rusqlite::params![id, subject, state, facts],
+            )
+        };
+        notice("n1", "a", "open", Some("{}")).unwrap();
+        assert!(
+            notice("n2", "a", "open", Some("{}")).is_err(),
+            "one a subject"
+        );
+        assert!(notice("n2", "b", "later", Some("{}")).is_err(), "a state");
+        assert!(notice("n2", "b", "open", None).is_err(), "facts to show");
+        notice("n2", "b", "quiet", None).unwrap();
+        assert!(
+            conn.execute("UPDATE notice SET interrupted_at = 'x'", [])
+                .is_err(),
+            "an interruption has its day"
+        );
+        conn.execute_batch(
+            "INSERT INTO notice_no (kind, subject_key, said_at) VALUES ('clash', 'c', 's');
+             INSERT INTO notice_look (source, looked_at) VALUES ('clash', 'l');
+             DELETE FROM schema_version WHERE version >= 28;",
+        )
+        .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let conn = raw(&dir);
+        for (table, wanted) in [("notice", 2), ("notice_no", 1), ("notice_look", 1)] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, wanted, "{table}: re-applied, the rows stay");
+        }
     }
 
     #[test]

@@ -41,6 +41,7 @@ use tokio::sync::{Notify, OnceCell};
 use crate::agent_tools::{CalendarChange, HostEffects, TauriEffects};
 use crate::audit_commands::AuditState;
 use crate::calendar_store::{CalendarStore, TodoItem};
+use crate::notices::Notices;
 use crate::paper_alerts::PaperAlerts;
 use crate::reminders::{DueReminder, LaunchPart, REMINDER_FIRED_EVENT};
 use crate::review::Review;
@@ -69,6 +70,7 @@ struct Inner {
     automations: OnceCell<Arc<crate::automations::Automations>>,
     review: OnceCell<Arc<Review>>,
     review_lane: ReviewLane,
+    notices: OnceCell<Arc<Notices>>,
     /// Wakes the loop: something changed.
     wake: Notify,
     /// The app's work made due now, taken by the loop's next turn.
@@ -93,6 +95,7 @@ impl EngineState {
                 automations: OnceCell::new(),
                 review: OnceCell::new(),
                 review_lane: ReviewLane::default(),
+                notices: OnceCell::new(),
                 wake: Notify::new(),
                 due_now: Mutex::new(due_at_start()),
             }),
@@ -218,6 +221,28 @@ impl EngineState {
             .cloned()
     }
 
+    async fn notices(&self, app: &AppHandle) -> Result<Arc<Notices>, String> {
+        self.inner
+            .notices
+            .get_or_try_init(|| async {
+                let engine = self.engine().await?;
+                let (path, key) = self
+                    .inner
+                    .database
+                    .clone()
+                    .ok_or_else(|| DATABASE_UNAVAILABLE.to_string())?;
+                let host = Arc::new(crate::notices::AppHost { app: app.clone() });
+                let notices = tokio::task::spawn_blocking(move || {
+                    Notices::open_database(engine, &path, key.as_ref(), host)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Arc::new(notices))
+            })
+            .await
+            .cloned()
+    }
+
     async fn repeats(&self, app: &AppHandle) -> Result<Arc<Repeats>, String> {
         self.inner
             .repeats
@@ -323,6 +348,21 @@ pub fn review_lane_up(app: &AppHandle) -> Result<(), String> {
 /// The daily review when it is there already. Never opens anything.
 pub fn review_if_open(app: &AppHandle) -> Option<Arc<Review>> {
     app.try_state::<EngineState>()?.inner.review.get().cloned()
+}
+
+/// The notices: an error the UI can show when they are unavailable.
+pub async fn notices(app: &AppHandle) -> Result<Arc<Notices>, String> {
+    let state = app
+        .try_state::<EngineState>()
+        .ok_or_else(|| "Notices are not ready yet.".to_string())?
+        .inner()
+        .clone();
+    state.notices(app).await
+}
+
+/// The notices when they are there already. Never opens anything.
+pub fn notices_if_open(app: &AppHandle) -> Option<Arc<Notices>> {
+    app.try_state::<EngineState>()?.inner.notices.get().cloned()
 }
 
 /// The repeating tasks, or `None` (logged) when the engine cannot be opened.
@@ -956,11 +996,12 @@ async fn run_loop(
         let ended = ticked.notified();
         tokio::pin!(ended);
         ended.as_mut().enable();
-        // A change of time zone moves every reminder's instant: they are planned again.
+        // A change of time zone moves every reminder's instant, and the notices' day and
+        // times: they are planned again.
         let now_offset = local_offset();
         if now_offset != offset {
             offset = now_offset;
-            locked(&state.inner.due_now).insert(SystemWork::ReminderPlan);
+            locked(&state.inner.due_now).extend([SystemWork::ReminderPlan, SystemWork::Notices]);
         }
         let due: Vec<SystemWork> = locked(&state.inner.due_now).drain().collect();
         let now = Utc::now();
@@ -1182,6 +1223,7 @@ mod tests {
             SystemWork::CodeMapReconcile.lane(),
             SystemWork::LinkedCalendars.lane(),
             SystemWork::Zotero.lane(),
+            SystemWork::Notices.lane(),
         ];
         for _ in 0..500 {
             if kinds

@@ -137,6 +137,7 @@ test('each kind offers its actions; running work offers none', () => {
   assert.deepEqual(actionsFor(item('a', 'approval', 'needs_you')), { primary: 'approve', secondary: 'deny' });
   assert.deepEqual(actionsFor(item('m', 'memory', 'needs_you')), { primary: 'accept', secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('r', 'reminder', 'needs_you')), { primary: null, secondary: 'dismiss' });
+  assert.deepEqual(actionsFor(item('n', 'notice', 'needs_you')), { primary: null, secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('i', 'indexing', 'working')), { primary: null, secondary: null });
   assert.deepEqual(actionsFor(item('i', 'indexing', 'failed')), { primary: null, secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('e', 'export', 'done')), { primary: null, secondary: 'dismiss' });
@@ -275,6 +276,7 @@ test('every kind and status lands in its tab', () => {
     automation: ['info', 'attention', 'info', 'info'],
     whats_new: ['info', 'attention', 'info', 'info'],
     review: ['info', 'attention', 'info', 'info'],
+    notice: ['info', 'attention', 'info', 'info'],
   };
   const statuses: InboxItem['status'][] = ['working', 'needs_you', 'done', 'failed'];
   for (const [kind, tabs] of Object.entries(expected) as [InboxItem['kind'], string[]][]) {

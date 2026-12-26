@@ -4,8 +4,8 @@
 //!
 //! Items live in `<app_data_dir>/shodh.db` (see `shodh_rag::inbox`); the store opens
 //! on first use with the database path and key the audit log was opened with. Pending
-//! memory suggestions are not stored here: [`inbox_list`] reads them from the learner
-//! and merges them in. Every change is broadcast as [`INBOX_CHANGED_EVENT`].
+//! memory suggestions and notices ([`crate::notices`]) are not stored here:
+//! [`inbox_list`] reads them where they are kept and merges them in. Every change is broadcast as [`INBOX_CHANGED_EVENT`].
 //!
 //! Desktop notifications go through [`crate::notifications`]: the agent event forwarder
 //! announces an approval there (title and body only; Approve / Deny live in the Inbox
@@ -92,7 +92,8 @@ impl InboxState {
     }
 }
 
-fn broadcast(app: &AppHandle) {
+/// Tells the Inbox to read its items again.
+pub(crate) fn broadcast(app: &AppHandle) {
     if let Err(e) = app.emit(INBOX_CHANGED_EVENT, ()) {
         tracing::warn!(target: "shodh::inbox", error = %e, "inbox change not broadcast");
     }
@@ -374,7 +375,7 @@ async fn pending_memory_items(learn: &LearnState) -> Vec<InboxItem> {
     }
 }
 
-/// Everything in the Inbox: stored items and pending memory suggestions, in order.
+/// Everything in the Inbox: stored items, pending memory suggestions and notices, in order.
 #[tauri::command]
 pub async fn inbox_list(
     app: AppHandle,
@@ -399,7 +400,8 @@ pub async fn inbox_list(
             }
         }
     }
-    let live = pending_memory_items(&learn).await;
+    let mut live = pending_memory_items(&learn).await;
+    live.extend(crate::notices::inbox_items(&app).await);
     Ok(aggregate(stored, live))
 }
 
@@ -434,7 +436,7 @@ fn settled_reminders(items: &[InboxItem], calendar: &CalendarData) -> Vec<String
 }
 
 /// Removes a stored item (Dismiss on a finished item or a reminder). True when it was
-/// there. Memory suggestions are dismissed by rejecting them.
+/// there. Memory suggestions are dismissed by rejecting them, notices by a No.
 #[tauri::command]
 pub async fn inbox_dismiss(
     id: String,

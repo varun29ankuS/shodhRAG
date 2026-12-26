@@ -41,7 +41,7 @@ use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
 use crate::task_repeat::tasks_named_by;
 use help::{Ending, ModelHelp};
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
-pub(crate) use store::FindingMove;
+pub(crate) use store::{sha_hex, FindingMove};
 use store::{Cause, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};
 
 /// The review's one job.

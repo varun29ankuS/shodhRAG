@@ -22,7 +22,9 @@ export type InboxKind =
   /** What's new: files new in a watched folder, one item per folder and day. */
   | 'whats_new'
   /** The daily review: one item, updated by each run. */
-  | 'review';
+  | 'review'
+  /** Something Shodh says by itself; its card is `features/notices/NoticeCard.tsx`. */
+  | 'notice';
 
 export interface InboxLink {
   /** A view id (`ask`, `library`, `tasks`, `settings`, ...). */
@@ -44,7 +46,7 @@ export interface InboxItem {
 }
 
 const STATUSES: readonly InboxStatus[] = ['working', 'needs_you', 'done', 'failed'];
-const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new', 'review'];
+const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new', 'review', 'notice'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -207,6 +209,8 @@ const FAILED_STOPS: Record<InboxKind, (data: Record<string, unknown>) => boolean
   whats_new: () => false,
   // A review that couldn't run: tomorrow's runs again, and nothing the user owns stops.
   review: () => false,
+  // A notice is never failed.
+  notice: () => false,
 };
 
 /** The tab of an item. */

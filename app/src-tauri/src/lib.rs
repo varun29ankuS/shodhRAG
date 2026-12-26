@@ -34,6 +34,7 @@ mod memory_commands;
 mod memory_learn;
 mod model_fallback;
 mod model_picker_commands;
+mod notices;
 mod notifications;
 mod paper_alerts;
 mod pdf_export;
@@ -97,6 +98,7 @@ use tauri::Manager;
 use connectors::{calendar, email, github, slack, slack_index, tally, telegram, zotero};
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
+use notices::commands as notice_commands;
 use review::commands as review_commands;
 use screen_context::commands as screen_commands;
 
@@ -1191,6 +1193,11 @@ pub fn run() {
             review_commands::review_run_now,
             review_commands::review_settings_get,
             review_commands::review_settings_set,
+            // What Shodh says by itself (notices/)
+            notice_commands::notice_settings_get,
+            notice_commands::notice_settings_set,
+            notice_commands::notice_dismiss,
+            notice_commands::notice_ask_again,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

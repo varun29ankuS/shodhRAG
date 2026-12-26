@@ -634,6 +634,64 @@ pub struct DesktopControlPrefs {
     pub allowed_apps: Vec<AllowedApp>,
 }
 
+/// When the morning brief comes unless the user set another time.
+pub const DEFAULT_BRIEF_AT: &str = "08:30";
+/// How long before a meeting its papers come unless the user chose otherwise, in minutes.
+pub const DEFAULT_PREP_MINUTES: u32 = 15;
+/// The longest, in minutes.
+pub const MAX_PREP_MINUTES: u32 = 120;
+
+/// What Shodh says by itself ([`crate::notices`]): a switch for each kind, and the times.
+/// User-only ([`AGENT_DENIED`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NoticePrefs {
+    /// The morning brief, at `brief_at` (local time, `HH:MM`).
+    pub brief: bool,
+    pub brief_at: String,
+    /// What is related to a meeting, `prep_minutes` before it.
+    pub prep: bool,
+    pub prep_minutes: u32,
+    /// A meeting that newly overlaps a task or another meeting.
+    pub clashes: bool,
+    /// Mail that has waited for an answer.
+    pub mail: bool,
+    /// Automations suggested from what the user keeps asking.
+    pub suggestions: bool,
+    /// Automations whose results nobody opens.
+    pub unread: bool,
+}
+
+impl Default for NoticePrefs {
+    fn default() -> Self {
+        Self {
+            brief: true,
+            brief_at: DEFAULT_BRIEF_AT.to_string(),
+            prep: true,
+            prep_minutes: DEFAULT_PREP_MINUTES,
+            clashes: true,
+            mail: true,
+            suggestions: true,
+            unread: true,
+        }
+    }
+}
+
+impl NoticePrefs {
+    /// Why these cannot be saved, if they cannot.
+    pub fn validate(&self) -> Result<(), String> {
+        if chrono::NaiveTime::parse_from_str(&self.brief_at, "%H:%M").is_err() {
+            return Err("The brief needs a time like 08:30.".to_string());
+        }
+        if !(1..=MAX_PREP_MINUTES).contains(&self.prep_minutes) {
+            return Err(format!(
+                "Meeting prep comes 1 to {MAX_PREP_MINUTES} minutes before."
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Why a Code mode answer was refused while Code mode is off.
 pub const CODE_MODE_OFF: &str =
     "Code mode is off, so answers cannot change files or run commands. \
@@ -670,6 +728,8 @@ pub struct AppSettings {
     pub automations: AutomationPrefs,
     /// The daily review's model help (see [`ReviewPrefs`]). User-only.
     pub review: ReviewPrefs,
+    /// What Shodh says by itself (see [`NoticePrefs`]). User-only.
+    pub notices: NoticePrefs,
     /// The workspaces other AI apps on this computer may search, and whether they may
     /// ([`crate::library_share`]). User-only.
     pub library_sharing: crate::library_share::LibrarySharingPrefs,
@@ -859,7 +919,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 36] = [
+pub const AGENT_DENIED: [(&str, &str); 37] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -893,6 +953,7 @@ pub const AGENT_DENIED: [(&str, &str); 36] = [
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
     ("review", "The daily review's model help spends a model call every day; only the user turns it on."),
+    ("notices", "What Shodh says by itself, and when it interrupts, is the user's decision."),
     ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
     ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
     ("desktop_control", "Desktop control lets Shodh work in the user's other apps; only the user turns it on, chooses its mode or allows an app."),
@@ -1109,6 +1170,8 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::connectors::calendar::settings_changed(app, settings);
     crate::phone_link::settings_changed(app, settings);
     crate::library_share::settings_changed(app);
+    // A brief at another time, or a kind turned on.
+    crate::notices::look_soon(app);
     // Local-only mode switched on closes connections to MCP servers on other
     // computers and a preview that may reach the internet.
     crate::mcp_commands::settings_changed(app, settings);
@@ -2054,6 +2117,28 @@ mod tests {
         assert!(!recovered(saved).review.model_pass, "a recovered file");
         assert!(denied_reason("review").is_some());
         assert!(SettingKey::parse("review").is_none());
+    }
+
+    #[test]
+    fn notices_have_their_defaults_in_an_older_file_and_are_the_users_alone() {
+        let old: AppSettings = serde_json::from_str(r#"{"notices": {"prep": false}}"#).unwrap();
+        assert!(!old.notices.prep);
+        assert!(old.notices.brief && old.notices.suggestions);
+        assert_eq!(old.notices.brief_at, "08:30");
+        assert_eq!(old.notices.prep_minutes, 15);
+        assert!(old.notices.validate().is_ok());
+        for (brief_at, prep_minutes) in [("25:00", 15), ("soon", 15), ("08:30", 0), ("08:30", 121)]
+        {
+            let prefs = NoticePrefs {
+                brief_at: brief_at.to_string(),
+                prep_minutes,
+                ..NoticePrefs::default()
+            };
+            assert!(prefs.validate().is_err(), "{brief_at}, {prep_minutes}");
+        }
+        assert!(denied_reason("notices").is_some());
+        assert!(denied_reason("notices.brief").is_some());
+        assert!(SettingKey::parse("notices").is_none());
     }
 
     #[test]

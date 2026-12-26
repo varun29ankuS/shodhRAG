@@ -46,6 +46,9 @@ import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, Request
 import { repeatDecide, repeatGet, repeatSet } from '../tasks/repeatApi';
 import { whatsNewApi } from '../whatsNew/api';
 import { automationsApi } from '../automations/api';
+import { noticesApi } from '../notices/api';
+import { noticeOf, noticeWords } from '../notices/model';
+import { NoticeDetails } from '../notices/NoticeDetails';
 import { useWindowedList } from '../../hooks/useWindowedList';
 
 /** An item's height before it is measured, and the list's padding above and below (`p-1`). */
@@ -72,6 +75,11 @@ interface InboxButtonProps {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** The id a notice's item carries after its prefix (`notices/mod.rs::inbox_item`). */
+function noticeId(item: InboxItem): string {
+  return item.id.replace(/^notice:/, '');
 }
 
 function targetElement(target: EventTarget | null): Element | null {
@@ -332,10 +340,11 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     const suggestionId = item.kind === 'memory' ? str(item.data.suggestionId) : null;
     // A dismissed suggestion is still pending until the undo window ends: Settings →
     // Memory's batch accept leaves it out meanwhile (shared ids).
+    const notice = noticeOf(item);
     const rejection = suggestionId ? pendingRejections.around(suggestionId, () => rejectSuggestion(suggestionId)) : null;
     removeWithUndo({
       message: item.kind === 'memory' ? 'Suggestion dismissed' : 'Removed from the Inbox',
-      description: item.title,
+      description: notice ? noticeWords(notice.facts, Date.now()).title : item.title,
       hide: () => {
         hide(item.id, true);
         rejection?.hide();
@@ -346,6 +355,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       },
       commit: async () => {
         if (rejection) await rejection.commit();
+        else if (item.kind === 'notice') await noticesApi.dismiss(noticeId(item));
         else await invoke('inbox_dismiss', { id: item.id });
         await load();
         hide(item.id, false);
@@ -538,6 +548,8 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                   // An item with one-click answers opens from its row: the answers need the width.
                   const showOpen = item.link !== null && !actions.choices;
                   const review = isReviewWaiting(item);
+                  const notice = noticeOf(item);
+                  const { title, detail } = notice ? noticeWords(notice.facts, Date.now()) : item;
                   return (
                     <li
                       key={row.key}
@@ -561,14 +573,19 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                       >
                         <span className={cn('mt-1 w-2 h-2 rounded-full shrink-0', tone.dot)} aria-hidden="true" />
                         <span className="min-w-0 flex-1 flex flex-col gap-0.5">
-                          <span className="text-small font-medium text-shodh-text break-words">{item.title}</span>
+                          <span className="text-small font-medium text-shodh-text break-words">{title}</span>
                           <span className="text-caption text-shodh-text-muted break-words">
-                            <span className={tone.text}>{STATUS_LABEL[item.status]}</span>
-                            {item.detail ? ` · ${item.detail}` : ''}
+                            {notice ? detail : (
+                              <>
+                                <span className={tone.text}>{STATUS_LABEL[item.status]}</span>
+                                {detail ? ` · ${detail}` : ''}
+                              </>
+                            )}
                             {item.updatedAt ? ` · ${relativeTime(item.updatedAt)}` : ''}
                           </span>
                         </span>
                       </button>
+                      {notice && <NoticeDetails notice={notice} tabbable={isSelected} onOpen={link => openItem({ ...item, link })} />}
                       {(actions.primary || actions.secondary || actions.choices || showOpen) && (
                         <div className="flex flex-nowrap items-center gap-1.5 ps-4 min-w-0">
                           {actions.choices?.map((choice, i) => (

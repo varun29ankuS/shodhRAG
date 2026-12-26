@@ -6,6 +6,7 @@ import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
 import ReviewSettings from '../ReviewSettings';
+import NoticeSettings from '../../features/notices/NoticeSettings';
 import ScreenSettings from '../ScreenSettings';
 import { screenReadable } from '../../features/screen/screenSettingsModel';
 import { THIS_PLATFORM } from '../../lib/startupText';
@@ -235,6 +236,7 @@ export default function SettingsView({
                   <SendKeySettings />
                   <BackgroundSettings />
                   <ReviewSettings />
+                  <NoticeSettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
                   <DesktopControlSettings />
                 </div>

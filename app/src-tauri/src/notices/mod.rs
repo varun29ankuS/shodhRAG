@@ -51,11 +51,12 @@ use shodh_rag::inbox::{InboxItem, InboxKind, InboxLink, InboxStatus};
 use shodh_rag::whats_new::store::FeedKind;
 use tauri::{AppHandle, Manager};
 
-use crate::app_settings::{NoticePrefs, SettingsStore};
+use crate::app_settings::{NoticePrefs, PersonalityPrefs, SettingsStore};
 use crate::automation_agent::TauriEnv;
 use crate::automations::{AutomationEnv, Draft, RUNS_SHOWN};
 use crate::calendar_store::{CalendarData, CalendarStore};
 use crate::notifications::{About, Category, Open};
+use crate::personality;
 use crate::rag_commands::RagState;
 use crate::system_jobs::{SystemWork, WorkDone};
 use candidate::{Candidate, Evidence, EvidenceKind, Facts, NoticeKind};
@@ -107,6 +108,8 @@ pub(crate) struct Linked {
 pub(crate) trait NoticeHost: Send + Sync {
     /// The user's switches; `None` when the settings cannot be read, and nothing is said.
     fn prefs(&self) -> Option<NoticePrefs>;
+    /// How Shodh talks to the user; `None` when the settings cannot be read.
+    fn personality(&self) -> Option<PersonalityPrefs>;
     /// Tells it on the desktop; `item` is the notice's id in the Inbox.
     fn notify(&self, category: Category, item: String, title: &str, body: String);
     /// The notice `item` is over: what the desktop still shows of it goes.
@@ -154,6 +157,17 @@ impl NoticeHost for AppHost {
             Ok(settings) => Some(settings.notices),
             Err(e) => {
                 tracing::warn!(error = %e, "settings unreadable; no notice is given");
+                None
+            }
+        }
+    }
+
+    fn personality(&self) -> Option<PersonalityPrefs> {
+        let dir = crate::profile::app_data_dir(&self.app).ok()?;
+        match SettingsStore::in_dir(&dir).load() {
+            Ok(settings) => Some(settings.personality),
+            Err(e) => {
+                tracing::warn!(error = %e, "settings unreadable; the brief goes without a line");
                 None
             }
         }
@@ -508,7 +522,7 @@ impl Notices {
             next.push(self.prepare(&meetings, prefs).await?);
         }
         if prefs.brief {
-            next.push(self.brief(&calendar, &meetings, prefs).await?);
+            next.push(self.brief(&calendar, &meetings, whole, prefs).await?);
         }
         if prefs.clashes {
             let found = clash::clashes(&meetings, &calendar, now, &Local);
@@ -635,11 +649,12 @@ impl Notices {
     }
 
     /// The day's brief, worked out once a day: when there is nothing to say at its time,
-    /// nothing is said later.
+    /// nothing is said later. `whole` when every linked calendar could be read.
     async fn brief(
         &self,
         calendar: &CalendarData,
         meetings: &[Meeting],
+        whole: bool,
         prefs: &NoticePrefs,
     ) -> Result<Option<DateTime<Utc>>, String> {
         let at = NaiveTime::parse_from_str(&prefs.brief_at, "%H:%M")
@@ -658,13 +673,48 @@ impl Notices {
                 mail: self.mail_waiting(prefs).await?,
                 suggestions: self.host.review_open().await,
             };
-            if let Some(candidate) = brief::brief(&sources, now, &Local) {
+            if let Some(mut candidate) = brief::brief(&sources, now, &Local) {
+                self.add_line(&mut candidate, today, whole).await;
                 self.say(candidate, prefs).await?;
             }
             self.stored(|store, now| store.looked(BRIEF_LOOK, now))
                 .await?;
         }
         Ok(next)
+    }
+
+    /// Puts the day's line under a brief, when there is one ([`personality::pick()`]). A
+    /// brief whose earlier lines cannot be read goes without: it could repeat one.
+    async fn add_line(&self, brief: &mut Candidate, today: NaiveDate, whole: bool) {
+        let Facts::MorningBrief {
+            meetings,
+            due,
+            overdue,
+            mail,
+            line,
+            ..
+        } = &mut brief.facts
+        else {
+            return;
+        };
+        let Some(prefs) = self.host.personality() else {
+            return;
+        };
+        let day = personality::Day {
+            date: today,
+            meetings: *meetings,
+            due: *due,
+            overdue: *overdue,
+            mail: *mail,
+            whole,
+        };
+        *line = match self.stored(|store, _| store.brief_lines()).await {
+            Ok(shown) => personality::pick(&prefs, &day, &shown),
+            Err(e) => {
+                tracing::warn!(error = %e, "the brief goes without a line");
+                None
+            }
+        };
     }
 
     /// The mail about `meeting`; none when it cannot be looked for.

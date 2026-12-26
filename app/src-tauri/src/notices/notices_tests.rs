@@ -13,6 +13,7 @@ use crate::task_repeat::testing::{local, TestClock};
 /// A host that keeps what it was told, over what the test puts in it.
 pub(super) struct FakeHost {
     pub prefs: Mutex<Option<NoticePrefs>>,
+    pub personality: Mutex<Option<PersonalityPrefs>>,
     pub notified: Mutex<Vec<(Category, String, String)>>,
     /// The Inbox items told on the desktop, and those taken back.
     pub told: Mutex<Vec<String>>,
@@ -38,6 +39,7 @@ impl Default for FakeHost {
     fn default() -> Self {
         Self {
             prefs: Mutex::new(Some(NoticePrefs::default())),
+            personality: Mutex::new(Some(PersonalityPrefs::default())),
             notified: Mutex::default(),
             told: Mutex::default(),
             withdrawn: Mutex::default(),
@@ -61,6 +63,10 @@ impl Default for FakeHost {
 impl NoticeHost for FakeHost {
     fn prefs(&self) -> Option<NoticePrefs> {
         self.prefs.lock().unwrap().clone()
+    }
+
+    fn personality(&self) -> Option<PersonalityPrefs> {
+        self.personality.lock().unwrap().clone()
     }
 
     fn notify(&self, category: Category, item: String, title: &str, body: String) {

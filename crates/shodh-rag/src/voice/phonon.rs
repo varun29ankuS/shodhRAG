@@ -25,7 +25,7 @@ const SEED: u64 = 4_242_424_242_424_242;
 pub enum Weights {
     /// As in the file.
     EightBit,
-    /// Expanded when loaded: about 125 MB instead of 65.
+    /// Expanded when loaded, which takes more memory.
     Full,
 }
 

@@ -113,6 +113,14 @@ impl Speaking {
         self.replace(None);
     }
 
+    /// Ends sentence `id`, and no other: the page's stop may arrive after its next start.
+    fn stop(&self, id: u64) {
+        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(turn) = turn.take_if(|t| t.id == id) {
+            turn.cancel.cancel();
+        }
+    }
+
     /// The next sound of sentence `id`: waits for it, and takes what else is ready, up to a
     /// second. Empty once the sentence is over, or when another took its place.
     async fn next(&self, id: u64) -> Sound {
@@ -519,10 +527,10 @@ pub async fn next_speech(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// Goes quiet.
+/// Ends sentence `id`, if it is still the one being spoken.
 #[tauri::command]
-pub async fn stop_speech(state: State<'_, VoiceState>) -> Result<(), String> {
-    state.speaking.quiet();
+pub async fn stop_speech(state: State<'_, VoiceState>, id: u64) -> Result<(), String> {
+    state.speaking.stop(id);
     Ok(())
 }
 
@@ -602,6 +610,17 @@ mod tests {
         speaking.quiet();
         second_task.await.unwrap();
         assert!(speaking.next(second).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_late_stop_leaves_the_next_sentence_alone() {
+        let speaking = Speaking::default();
+        let (first, _, _first_sounds) = speaking.begin();
+        let (second, cancel, _sounds) = speaking.begin();
+        speaking.stop(first);
+        assert!(!cancel.is_cancelled());
+        speaking.stop(second);
+        assert!(cancel.is_cancelled());
     }
 
     #[tokio::test]

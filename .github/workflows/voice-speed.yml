@@ -1,0 +1,48 @@
+name: Voice speed (throwaway)
+on:
+  push:
+    branches: [spike/voice-speed]
+permissions:
+  contents: read
+jobs:
+  speed:
+    name: speed (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1
+      - run: cargo build --release --manifest-path bench/Cargo.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: voice_speed-${{ matrix.os }}
+          path: bench/target/release/voice_speed*
+      - name: Get the pinned files
+        run: |
+          set -euo pipefail
+          dir="models/phonon-31m-en"; mkdir -p "$dir/voices"
+          M=https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026
+          V=https://huggingface.co/gradium/phonon-voices/resolve/6eb682034a8b7ddf8b0cc14664975b93f1bcb403
+          for f in config.json tokenizer.json model.q8.gguf; do curl -fsSL --retry 4 -o "$dir/$f" "$M/$f"; done
+          for f in voices/jFWJL3QSYTW93PXP.safetensors voices/jVVCNYgum8HHwQ3e.safetensors; do curl -fsSL --retry 4 -o "$dir/$f" "$V/$f"; done
+          cd "$dir"
+          sum() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+          [ "$(sum config.json)" = b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85 ]
+          [ "$(sum tokenizer.json)" = 691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936 ]
+          [ "$(sum model.q8.gguf)" = a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae ]
+          [ "$(sum voices/jFWJL3QSYTW93PXP.safetensors)" = c2716c4eaafb40cb4746e655d9ca1b685314741920f78d708688a6a6e3e3ae89 ]
+          [ "$(sum voices/jVVCNYgum8HHwQ3e.safetensors)" = 6991094afbad4fbbe82237bbc348546add4808f6c5293163a9beab1754d8d910 ]
+      - run: bench/target/release/voice_speed models
+      - name: Speaks and stops
+        run: SHODH_VOICE_ROOT="$PWD/models" cargo test --release --manifest-path bench/Cargo.toml --lib -- --ignored --nocapture

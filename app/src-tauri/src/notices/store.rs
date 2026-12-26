@@ -5,6 +5,7 @@
 //! to a No, drops what is past its time and takes a place in the day's budget, all in one
 //! transaction, so neither a crash nor a second look can say more than was allowed.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, TimeZone, Utc};
@@ -154,7 +155,8 @@ impl NoticeStore {
             .map_err(db_error)
     }
 
-    /// Keeps `subject_key` from being said: it was there before Shodh began to look.
+    /// Keeps `subject_key` from being said, at least `until` then: there is nothing to say
+    /// of it, it was there before Shodh began to look, or it was said and is still so.
     pub fn hush(
         &self,
         kind: NoticeKind,
@@ -168,7 +170,8 @@ impl NoticeStore {
                     "INSERT INTO notice (id, kind, subject_key, state, evidence_json,
                          expires_at, created_at)
                      VALUES (?1, ?2, ?3, 'quiet', '[]', ?4, ?5)
-                     ON CONFLICT DO NOTHING",
+                     ON CONFLICT DO UPDATE SET expires_at = excluded.expires_at
+                      WHERE state <> 'open' AND expires_at < excluded.expires_at",
                     params![
                         notice_id(kind, subject_key),
                         kind.as_str(),
@@ -193,6 +196,38 @@ impl NoticeStore {
                     params![kind.as_str(), subject_key],
                     |r| r.get(0),
                 )
+            })
+            .map_err(db_error)
+    }
+
+    /// Ends the open notices of `kind` whose subject is not among `current`: what they say
+    /// is no longer so. True when there was one.
+    pub fn end_others(
+        &self,
+        kind: NoticeKind,
+        current: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<bool> {
+                let open: Vec<(String, String)> = tx
+                    .prepare(
+                        "SELECT id, subject_key FROM notice
+                          WHERE kind = ?1 AND state = 'open' AND expires_at > ?2",
+                    )?
+                    .query_map(params![kind.as_str(), timestamp(now)], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                let mut ended = false;
+                for (id, _) in open.iter().filter(|(_, key)| !current.contains(key)) {
+                    tx.execute(
+                        "UPDATE notice SET expires_at = ?2, decided_at = ?2 WHERE id = ?1",
+                        params![id, timestamp(now)],
+                    )?;
+                    ended = true;
+                }
+                Ok(ended)
             })
             .map_err(db_error)
     }

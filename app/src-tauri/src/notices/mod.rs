@@ -13,15 +13,20 @@
 //!   harmless.
 //! - **It stays shut** until the window is up and the search model's warm-up is over
 //!   ([`window_ready`]), and in a launch probe for good.
+//! - **What is new.** A clash is said when it arises, not when Shodh first sees a calendar;
+//!   each source's first look is kept in the store. Linked calendars are asked hourly, and
+//!   their services can take hours to pass a change on.
 //! - **Code finds.** No model is asked, and everything works with none installed.
 
 mod brief;
 mod candidate;
+mod clash;
 pub mod commands;
 mod meetings;
 mod prep;
 mod store;
 
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -64,6 +69,8 @@ const BRIEF_LOOK: &str = "brief";
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Linked {
     pub meetings: Vec<Meeting>,
+    /// The calendars' ids.
+    pub calendars: Vec<String>,
     /// There is a calendar that can be fetched again.
     pub fetched: bool,
 }
@@ -133,10 +140,11 @@ impl NoticeHost for AppHost {
         last: NaiveDate,
         now: DateTime<Utc>,
     ) -> Result<Linked, String> {
-        let (events, fetched) =
+        let (events, calendars, fetched) =
             crate::connectors::calendar::for_notices(&self.app, first, last, now).await?;
         Ok(Linked {
             meetings: events.iter().filter_map(Meeting::linked).collect(),
+            calendars,
             fetched,
         })
     }
@@ -282,12 +290,12 @@ impl Notices {
         Ok(next.into_iter().flatten().filter(|at| *at > now).min())
     }
 
-    /// The brief and the meetings. Returns when each has something to look at again.
+    /// The brief, the meetings and what clashes. Returns when each has something to look at again.
     async fn look_at_the_day(
         &self,
         prefs: &NoticePrefs,
     ) -> Result<Vec<Option<DateTime<Utc>>>, String> {
-        if !(prefs.brief || prefs.prep) {
+        if !(prefs.brief || prefs.prep || prefs.clashes) {
             return Ok(Vec::new());
         }
         let now = self.engine.now();
@@ -296,14 +304,15 @@ impl Notices {
         let last = first
             .checked_add_days(Days::new(DAYS_AHEAD))
             .unwrap_or(first);
-        let linked = self
-            .host
-            .linked(first, last, now)
-            .await
-            .unwrap_or_else(|e| {
+        let (linked, whole) = match self.host.linked(first, last, now).await {
+            Ok(linked) => (linked, true),
+            Err(e) => {
                 tracing::warn!(error = %e, "the notices go without the linked calendars");
-                Linked::default()
-            });
+                (Linked::default(), false)
+            }
+        };
+        let mut calendars: BTreeSet<String> = linked.calendars.into_iter().collect();
+        calendars.insert(clash::OWN.to_string());
         let own = calendar
             .events
             .iter()
@@ -312,6 +321,12 @@ impl Notices {
         let mut next = vec![linked
             .fetched
             .then(|| now + TimeDelta::minutes(LINKED_MINUTES))];
+        if whole {
+            // A meeting that was called off needs no papers.
+            let ahead = meetings.iter().filter(|m| m.start > now);
+            let keys = ahead.map(Meeting::key).collect();
+            self.end_others(NoticeKind::MeetingPrep, keys).await?;
+        }
         // What is about to begin comes before the day as a whole: the first to be said
         // has the places in the day's budget.
         if prefs.prep {
@@ -320,7 +335,71 @@ impl Notices {
         if prefs.brief {
             next.push(self.brief(&calendar, &meetings, prefs).await?);
         }
+        if prefs.clashes {
+            let found = clash::clashes(&meetings, &calendar, now, &Local);
+            if whole {
+                let keys = found.iter().map(|c| c.candidate.subject_key.clone());
+                self.end_others(NoticeKind::Clash, keys.collect()).await?;
+            }
+            self.clash(found, &calendars, prefs).await?;
+        }
         Ok(next)
+    }
+
+    /// Ends the open notices of `kind` that are about none of `current`.
+    async fn end_others(&self, kind: NoticeKind, current: HashSet<String>) -> Result<(), String> {
+        if self
+            .stored(move |store, now| store.end_others(kind, &current, now))
+            .await?
+        {
+            self.host.changed();
+        }
+        Ok(())
+    }
+
+    /// Says what newly clashes. What clashed when a calendar was first looked at is the
+    /// user's own doing, or older than Shodh's eye on it, and is kept quiet.
+    async fn clash(
+        &self,
+        found: Vec<clash::Clash>,
+        calendars: &BTreeSet<String>,
+        prefs: &NoticePrefs,
+    ) -> Result<(), String> {
+        let mark = |calendar: &String| format!("clashes:{calendar}");
+        let mut new = BTreeSet::new();
+        for calendar in calendars {
+            let source = mark(calendar);
+            if self
+                .stored(move |store, _| store.looked_at(&source))
+                .await?
+                .is_none()
+            {
+                new.insert(calendar.clone());
+            }
+        }
+        for clash::Clash {
+            candidate,
+            calendars,
+        } in found
+        {
+            let key = candidate.subject_key.clone();
+            let settled = self
+                .stored(move |store, _| store.is_settled(NoticeKind::Clash, &key))
+                .await?;
+            if settled || !calendars.is_disjoint(&new) {
+                let (key, until) = (candidate.subject_key, candidate.expires_at);
+                self.stored(move |store, now| store.hush(NoticeKind::Clash, &key, until, now))
+                    .await?;
+            } else {
+                self.say(candidate, prefs).await?;
+            }
+        }
+        for calendar in &new {
+            let source = mark(calendar);
+            self.stored(move |store, now| store.looked(&source, now))
+                .await?;
+        }
+        Ok(())
     }
 
     /// The meetings about to begin, each looked into once.

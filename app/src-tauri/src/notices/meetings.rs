@@ -19,7 +19,8 @@ pub(crate) struct Meeting {
     pub end: DateTime<Utc>,
     /// The person's time is taken (a linked calendar can say it is not).
     pub busy: bool,
-    pub repeats: bool,
+    /// For a repeating one, what is the same each time.
+    pub series: Option<String>,
 }
 
 impl Meeting {
@@ -42,7 +43,7 @@ impl Meeting {
             start,
             end,
             busy: true,
-            repeats: false,
+            series: None,
         })
     }
 
@@ -54,7 +55,10 @@ impl Meeting {
             start: event.span.0,
             end: event.span.1,
             busy: event.event.busy,
-            repeats: event.event.repeats,
+            series: event
+                .event
+                .repeats
+                .then(|| format!("series:{}", event.event.series)),
         })
     }
 
@@ -63,7 +67,7 @@ impl Meeting {
         self.start == other.start && self.end == other.end && self.title == other.title
     }
 
-    /// The meeting on its day: a repeating one is another subject each time.
+    /// The meeting at its time: a repeating one is another subject each time.
     pub fn key(&self) -> String {
         format!("{}@{}", self.id, self.start.timestamp())
     }

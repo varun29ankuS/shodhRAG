@@ -247,6 +247,7 @@ async fn linked_calendars_are_asked_again_within_the_hour_and_a_shared_meeting_c
     e.host.calendar.lock().unwrap().events = vec![own];
     *e.host.linked.lock().unwrap() = Linked {
         meetings: vec![shared],
+        calendars: vec!["work".to_string()],
         fetched: true,
     };
     let next = e.notices.look().await.next_due;
@@ -256,4 +257,111 @@ async fn linked_calendars_are_asked_again_within_the_hour_and_a_shared_meeting_c
         matches!(shown[..], [Facts::MorningBrief { meetings: 1, .. }]),
         "{shown:?}"
     );
+}
+
+#[tokio::test]
+async fn only_what_newly_clashes_is_said_and_it_goes_when_it_is_over() {
+    let mut e = env_at(local(2026, 12, 14, 12, 0));
+    let viva = event("e1", "Viva", "16:00", "17:00");
+    e.host.calendar.lock().unwrap().events =
+        vec![viva.clone(), event("e2", "Seminar", "16:30", "18:00")];
+    e.notices.look().await;
+    assert!(
+        facts(&e).await.is_empty(),
+        "it was so when Shodh first looked"
+    );
+
+    e.host
+        .calendar
+        .lock()
+        .unwrap()
+        .events
+        .push(event("e3", "Dentist", "16:45", "17:15"));
+    e.restart();
+    e.notices.look().await;
+    let said = facts(&e).await;
+    let start = local(2026, 12, 14, 16, 0).to_rfc3339();
+    assert_eq!(
+        said.len(),
+        2,
+        "with the viva and with the seminar: {said:?}"
+    );
+    assert!(said.contains(&Facts::Clash {
+        title: "Viva".to_string(),
+        starts_at: start,
+        with: candidate::ClashWith::Meeting,
+        other: "Dentist".to_string(),
+    }));
+    e.notices.look().await;
+    assert_eq!(e.interruptions(), 2);
+
+    // The dentist's moved: nothing clashes any more.
+    e.host.calendar.lock().unwrap().events[2] = event("e3", "Dentist", "19:00", "19:30");
+    e.notices.look().await;
+    assert!(facts(&e).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_task_due_at_a_time_clashes_and_one_due_on_a_day_does_not() {
+    let e = env_at(local(2026, 12, 14, 12, 0));
+    e.notices.look().await;
+    {
+        let mut calendar = e.host.calendar.lock().unwrap();
+        calendar.events = vec![event("e1", "Viva", "16:00", "17:00")];
+        calendar.tasks = vec![
+            task("t1", "Submit", "2026-12-14T16:30"),
+            task("t2", "Any time", "2026-12-14"),
+            task("t3", "Midnight", "2026-12-14T00:00"),
+            task("t4", "As it ends", "2026-12-14T17:00"),
+        ];
+    }
+    e.notices.look().await;
+    let said = facts(&e).await;
+    assert!(
+        matches!(&said[..], [Facts::Clash { with: candidate::ClashWith::Task, other, .. }] if other == "Submit"),
+        "{said:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_calendar_linked_later_brings_no_flood_and_a_weekly_clash_is_said_once() {
+    let e = env_at(local(2026, 12, 14, 12, 0));
+    e.host.calendar.lock().unwrap().events = vec![event("e1", "Viva", "16:00", "17:00")];
+    e.notices.look().await;
+    let linked = |id: &str, title: &str, series: Option<&str>, day: u32| Meeting {
+        id: id.to_string(),
+        calendar: Some("work".to_string()),
+        title: title.to_string(),
+        start: local(2026, 12, day, 16, 30),
+        end: local(2026, 12, day, 17, 30),
+        busy: true,
+        series: series.map(str::to_string),
+    };
+    let set = |meetings: Vec<Meeting>| {
+        *e.host.linked.lock().unwrap() = Linked {
+            meetings,
+            calendars: vec!["work".to_string()],
+            fetched: false,
+        };
+    };
+    set(vec![linked("a", "Stand-up", None, 14)]);
+    e.notices.look().await;
+    assert!(facts(&e).await.is_empty(), "the calendar is new");
+
+    let weekly = |id: &str, title: &str, series: &str| {
+        [15, 22].map(|day| linked(&format!("{id}{day}"), title, Some(series), day))
+    };
+    let mut all = Vec::new();
+    all.extend(weekly("b", "Reading group", "s1"));
+    all.extend(weekly("c", "Lab", "s2"));
+    set(all.clone());
+    e.notices.look().await;
+    assert_eq!(facts(&e).await.len(), 1);
+    // Free time is no clash.
+    let mut free = linked("d", "Office hours", None, 15);
+    free.busy = false;
+    all.push(free);
+    set(all);
+    e.notices.look().await;
+    assert_eq!(facts(&e).await.len(), 1);
 }

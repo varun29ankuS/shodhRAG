@@ -720,20 +720,21 @@ pub async fn system_plan(app: &AppHandle) -> WorkDone {
 }
 
 /// The linked events from `first` to `last` for the notices, after a short wait for copies
-/// no older than an hour. The flag says whether there is a calendar to fetch again later.
+/// no older than an hour; the ids of the calendars; and whether they can be fetched again.
 pub async fn for_notices(
     app: &AppHandle,
     first: NaiveDate,
     last: NaiveDate,
     now: DateTime<Utc>,
-) -> Result<(Vec<LinkedEvent>, bool), String> {
+) -> Result<(Vec<LinkedEvent>, Vec<String>, bool), String> {
     let Some(service) = service(app) else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Vec::new(), false));
     };
     let (calendars, local_only) = service.calendars().await?;
     if calendars.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), Vec::new(), false));
     }
+    let ids = calendars.into_iter().map(|c| c.id).collect();
     let (fetcher, window) = (service.clone(), app.clone());
     let fetch = tokio::spawn(async move {
         match fetcher.refresh(REMINDER_REFRESH, now, |_| true).await {
@@ -746,7 +747,8 @@ pub async fn for_notices(
     });
     // Late or failed, the copies held answer.
     let _ = tokio::time::timeout(ASSISTANT_WAIT, fetch).await;
-    Ok((service.agenda(first, last).await?.events, !local_only))
+    let events = service.agenda(first, last).await?.events;
+    Ok((events, ids, !local_only))
 }
 
 /// After a change: windows, the reminders and the status hear of it.

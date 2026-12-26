@@ -41,6 +41,8 @@ impl Moment {
 pub struct Occurrence {
     /// The same for the same occurrence each time the feed is read, even when it moves.
     pub id: String,
+    /// The same for every occurrence of a repeating event.
+    pub series: String,
     pub start: Moment,
     /// Exclusive: an event on one whole day ends on the next.
     pub end: Moment,
@@ -342,12 +344,17 @@ impl<V: TimeZone> Pass<'_, V> {
         }
         self.window.occurrences.push(Occurrence {
             id: self.id(original),
+            series: self.series_id(),
             start: first,
             end,
             details: details.clone(),
             repeats,
             zone_unknown: matches!(start, Start::At(_, Zone::Unknown)),
         });
+    }
+
+    fn series_id(&self) -> String {
+        hex::encode(&Sha256::digest(self.series.uid.as_bytes())[..12])
     }
 
     fn id(&self, original: &Start) -> String {

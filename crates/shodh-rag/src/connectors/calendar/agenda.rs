@@ -13,6 +13,9 @@ const LOCAL_TIME: &str = "%Y-%m-%dT%H:%M";
 #[serde(rename_all = "camelCase")]
 pub struct AgendaEvent {
     pub id: String,
+    /// The same for every occurrence of a repeating event; for this computer's own use.
+    #[serde(skip)]
+    pub series: String,
     pub title: String,
     /// `2026-06-01T09:00`, or `2026-06-01` for a whole day.
     pub start: String,
@@ -60,6 +63,7 @@ pub fn local<V: TimeZone>(occurrence: &Occurrence, viewer: &V) -> AgendaEvent {
     };
     AgendaEvent {
         id: occurrence.id.clone(),
+        series: occurrence.series.clone(),
         title: details.title.clone(),
         start,
         end,

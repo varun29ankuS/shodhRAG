@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
 import { AskMotion } from './askMotion';
 import { AskThoughts } from './AskThoughts';
+import { AskVoice } from './AskVoice';
 
 /** The elephant, whole, as in the sidebar. */
 export const ASK_LOGO = '/shodh_logo_nobackground.svg';
@@ -10,8 +11,8 @@ interface AskBodyProps {
   open: boolean;
   /** The view under it: another one may leave another corner free. */
   view: string;
-  /** Closed, one signal: thoughts rise (`thinking`), or its edge asks for the user (`asks`). */
-  signal: 'none' | 'thinking' | 'asks';
+  /** Closed, one signal: thoughts rise (`thinking`), sound leaves it (`speaking`), or its edge asks for the user (`asks`). */
+  signal: 'none' | 'thinking' | 'speaking' | 'asks';
   /** The open chat's size, where there is room. */
   width: number;
   height: number;
@@ -63,6 +64,7 @@ export function AskBody({ open, view, signal, width, height, face, panel }: AskB
         <span className={cn('ask-edge', !open && signal === 'asks' && 'ask-edge-asks')} aria-hidden="true" />
       </div>
       {!shown && signal === 'thinking' && <AskThoughts />}
+      {!shown && signal === 'speaking' && <AskVoice />}
     </div>
   );
 }

@@ -20,6 +20,8 @@ const SHOWS_THE_ANSWER = [
   'features/dock/useDockBridge.ts',
   'features/focus/FocusContext.tsx',
   'features/launch/LaunchProbeHost.tsx',
+  // Speaks it as it arrives; draws nothing.
+  'features/voice/VoiceHost.tsx',
 ];
 
 test('only what shows the running answer is drawn again while it arrives', () => {

@@ -554,6 +554,19 @@
   animation: ask-thought 2.3s linear infinite;
 }
 
+/* Speaking: arcs of sound over its head. */
+.ask-wave {
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  opacity: 0.25;
+  animation: ask-wave 1.6s ease-in-out infinite;
+}
+
+@keyframes ask-wave {
+  0%, 70%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
+}
+
 @keyframes ask-light {
   0% { opacity: 0.9; stroke-dashoffset: 20; }
   41% { opacity: 0.9; stroke-dashoffset: -30; }
@@ -570,8 +583,13 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ask-light,
-  .ask-thought {
+  .ask-thought,
+  .ask-wave {
     animation: none;
+  }
+
+  .ask-wave {
+    opacity: 1;
   }
 
   .ask-lit {

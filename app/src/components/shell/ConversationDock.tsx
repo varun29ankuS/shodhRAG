@@ -28,6 +28,7 @@ import { MailNotice } from '../../features/agent/MailNotice';
 import { mailWords } from '../../features/agent/mailOutcome';
 import { foremost } from '../../features/agent/outbox';
 import { useMails } from '../../features/agent/useOutbox';
+import { speech, useSpeech } from '../../features/voice/voice';
 
 function removeRetiredRecords() {
   try {
@@ -114,6 +115,7 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
   const modes = useConversationModes();
   const { model: modelLabel } = useDockModel(visible);
   const { sendKey } = useSendKey();
+  const speaking = useSpeech().phase === 'speaking';
   // Each visit starts minimised; an expand or collapse made on another view
   // does not carry over.
   const open = override !== null && override.tab === activeTab && override.open;
@@ -175,6 +177,7 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
     dictating: false,
     // The in-page chat offers no microphone (Ask does).
     voiceSupported: false,
+    speaking,
     open,
     unread,
     theme,
@@ -184,13 +187,14 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   const onAction = (action: DockAction) => {
     switch (action.kind) {
       case 'send': submitDraft(draft); break;
       case 'steer': submitSteer(); break;
       case 'cancel': cancel(); break;
+      case 'quiet': speech.quiet(); break;
       case 'approve': approve(action.id, action.allow, action.forConversation, action.reviewToken); break;
       case 'draft': setDraft(action.text); break;
       case 'open':

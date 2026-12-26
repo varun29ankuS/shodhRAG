@@ -100,7 +100,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panel
     if (el) el.scrollTop = el.scrollHeight;
   }, [transcript, snapshot.lastUser, snapshot.open]);
 
-  const state = assistantState(transcript);
+  const state = assistantState(transcript, snapshot.speaking);
   const mail = state.kind === 'asks' ? null : model.mail ?? null;
   const unread = snapshot.unread;
   // The elephant's place: in the page `AskBody` draws the one both share.
@@ -142,16 +142,17 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panel
   ];
 
   // Keyboard inside the chat: Esc denies a pending approval or interrupts the answer; with
-  // nothing running, Esc minimises it. It does not hold focus: Tab moves in and out freely.
+  // nothing running, Esc minimises it. While an answer is read aloud it goes quiet first. It does not hold focus: Tab moves in and out freely.
   const onPanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
+    onAction({ kind: 'quiet' });
     if (live) {
       if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
       else onAction({ kind: 'cancel' });
       return;
     }
-    onAction({ kind: 'open', open: false });
+    if (!snapshot.speaking) onAction({ kind: 'open', open: false });
   };
 
   const decide = (stepId: string, approved: boolean, forConversation?: boolean, reviewToken?: string) => {
@@ -295,7 +296,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panel
     <AskBody
       open={snapshot.open}
       view={view}
-      signal={state.kind === 'asks' || mail?.trouble ? 'asks' : state.kind === 'thinking' && mail === null ? 'thinking' : 'none'}
+      signal={state.kind === 'asks' || mail?.trouble ? 'asks' : state.kind !== 'idle' && mail === null ? state.kind : 'none'}
       width={PANEL_WIDTH}
       height={PANEL_HEIGHT}
       face={pill}

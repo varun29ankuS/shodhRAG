@@ -10,8 +10,8 @@ import { SEND_TOOL } from './mailOutcome.ts';
 import { stepKind } from './workSummary.ts';
 
 export interface AssistantState {
-  /** `asks`: it waits for the user. */
-  kind: 'idle' | 'thinking' | 'asks';
+  /** `asks`: it waits for the user. `speaking`: its voice is heard. */
+  kind: 'idle' | 'thinking' | 'asks' | 'speaking';
   words: string;
 }
 
@@ -36,10 +36,14 @@ function stepWords(step: Pick<TranscriptStep, 'tool' | 'approval'>): string {
   }
 }
 
-export function assistantState(transcript: TranscriptState | null): AssistantState {
-  if (transcript === null || !isLive(transcript)) return { kind: 'idle', words: tr('shell.sidebar.shodh') };
+/** `speaking`: an answer is being read aloud, which outlasts the writing of it. */
+export function assistantState(transcript: TranscriptState | null, speaking = false): AssistantState {
+  if (transcript === null || !isLive(transcript)) {
+    return speaking ? { kind: 'speaking', words: tr('ask.state.speaking') } : { kind: 'idle', words: tr('shell.sidebar.shodh') };
+  }
   if (transcript.interrupting) return { kind: 'thinking', words: tr('ask.state.stopping') };
   if (pendingApproval(transcript)) return { kind: 'asks', words: tr('ask.state.needsYou') };
+  if (speaking) return { kind: 'speaking', words: tr('ask.state.speaking') };
   if (transcript.status === 'starting') return { kind: 'thinking', words: tr('ask.state.starting') };
   if (transcript.checking) return { kind: 'thinking', words: tr('ask.state.checkingSources') };
   const step = currentStep(transcript);

@@ -45,6 +45,8 @@ import { UserText } from './UserText';
 import { useChatSession } from './ChatSessionContext';
 import { useDraft } from './useDraft';
 import { useVoiceInput } from './useVoiceInput';
+import { SpeakButton } from '../voice/SpeakButton';
+import { speechKey } from '../voice/voice';
 import { useSendOptions } from './useSendOptions';
 import { AttachmentChips, FileRefChip, useChatFileScope, useImageAttachments } from './AttachmentChips';
 import type { ConversationFile } from './fileQuestion';
@@ -640,6 +642,7 @@ function AssistantMessageView({
 
       {!running && (
         <div className="flex items-center gap-0.5 opacity-60 group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity duration-micro">
+          {message.content.trim().length > 0 && <SpeakButton speechKey={speechKey(message)} text={stripTextMarks(message.content)} />}
           {message.content.length > 0 && <CopyAnswerButton text={stripTextMarks(message.content)} />}
           {message.content.trim().length > 0 && <ExportPdfButton message={message} question={question} hits={hits} />}
           {(message.run || transcript) && (

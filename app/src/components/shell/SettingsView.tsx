@@ -15,6 +15,7 @@ import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
 import TableModelSettings from '../TableModelSettings';
+import VoiceSettings from '../../features/voice/VoiceSettings';
 import EvidenceTableSettings from '../EvidenceTableSettings';
 import ScanReaderSettings from '../ScanReaderSettings';
 import ToolsSettings from '../ToolsSettings';
@@ -62,7 +63,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   {
     id: 'general',
     label: 'General',
-    description: 'Which key sends, how Shodh runs when its window is closed, and the daily review.',
+    description: 'Which key sends, how Shodh runs when its window is closed, the daily review and the voice.',
   },
   {
     id: 'appearance',
@@ -236,6 +237,7 @@ export default function SettingsView({
                   <SendKeySettings />
                   <BackgroundSettings />
                   <ReviewSettings />
+                  <VoiceSettings />
                   <NoticeSettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
                   <DesktopControlSettings />

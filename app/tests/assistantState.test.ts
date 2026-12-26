@@ -57,3 +57,12 @@ test('waiting for the user comes first, and is never called sending', () => {
   assert.deepEqual(after(...waits), { kind: 'asks', words: 'Needs you' });
   assert.deepEqual(after(...waits, { type: 'local_approval', stepId: 'a', approved: true }), { kind: 'thinking', words: 'Sending email' });
 });
+
+test('reading an answer aloud is said, unless the user is needed or it is being stopped', () => {
+  const speaking = (...actions: object[]) => assistantState(reduceAll(initialTranscript(RUN, 0), actions as TranscriptAction[]), true);
+  const said = { kind: 'speaking', words: 'Speaking' };
+  assert.deepEqual(assistantState(null, true), said, 'also when the answer is finished');
+  assert.deepEqual(speaking(started, step('read_file')), said);
+  assert.equal(speaking(started, step('email_send'), asks('email_send')).kind, 'asks');
+  assert.equal(speaking(started, { type: 'local_interrupt_requested' }).words, 'Stopping');
+});

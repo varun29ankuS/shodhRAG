@@ -7,7 +7,7 @@ use chrono::{Datelike, Days, NaiveDate, Utc, Weekday};
 use super::festivals::{on_day, Tone, FESTIVALS, LAST_DAY, OWN_LISTS};
 use super::lines::{When, LINES};
 use super::pick::{says_boss, MAX_LINE_CHARS};
-use super::places::{find, PLACES};
+use super::places::{find, Place, PLACES};
 use super::*;
 use crate::app_settings::MAX_NAME_CHARS;
 use crate::desktop_control::tools::Origin;
@@ -48,6 +48,19 @@ fn told(prefs: &PersonalityPrefs, days: impl IntoIterator<Item = Day>) -> Vec<Sh
         }
     }
     shown
+}
+
+/// Whether a line of `when` may be about `place`, in some month.
+fn may_be_about(when: When, place: &Place) -> bool {
+    match when {
+        When::City(city, ..) => city == place.name,
+        When::Cities(cities, _) => cities.contains(&place.name),
+        _ => false,
+    }
+}
+
+fn is_a_citys(when: When) -> bool {
+    PLACES.iter().any(|place| may_be_about(when, place))
 }
 
 fn when_of(line: &BriefLine) -> When {
@@ -149,8 +162,16 @@ fn when_nothing_that_fits_is_left_nothing_is_said() {
 #[test]
 fn the_nearest_thing_to_the_day_is_spoken_of() {
     let monday = plain(date(2027, 6, 21));
+    // The day before had a line about the city: today is not its turn.
+    let shown = [Shown {
+        date: date(2027, 6, 20),
+        line: BriefLine {
+            id: "mumbai-local".to_string(),
+            text: String::new(),
+        },
+    }];
     let picked = |day: Day, city: &str| {
-        let line = pick(&light("", city), &day, &[]).unwrap();
+        let line = pick(&light("", city), &day, &shown).unwrap();
         when_of(&line)
     };
     let everything = Day {
@@ -181,7 +202,7 @@ fn the_nearest_thing_to_the_day_is_spoken_of() {
         ..few_meetings
     };
     assert_eq!(picked(little_due, "Mumbai"), When::MailWaits);
-    assert!(matches!(picked(monday, "Mumbai"), When::City("Mumbai", ..)));
+    assert_eq!(picked(monday, "Mumbai"), When::Monday);
     assert_eq!(picked(monday, "Reykjavik"), When::Monday);
     let easy = Day { due: 1, ..monday };
     assert_eq!(picked(easy, ""), When::LightDay);
@@ -195,7 +216,7 @@ fn the_nearest_thing_to_the_day_is_spoken_of() {
 #[test]
 fn a_season_and_a_citys_meetings_are_held_to() {
     let ids = |city: &str, day: Day| -> HashSet<String> {
-        let days = (0..3).map(|n| Day {
+        let days = (0..60).map(|n| Day {
             date: day.date + Days::new(n),
             ..day
         });
@@ -206,12 +227,81 @@ fn a_season_and_a_citys_meetings_are_held_to() {
         meetings: 2,
         ..plain(date)
     };
-    let june = date(2027, 6, 21);
+    let june = date(2027, 6, 1);
     let february = date(2027, 2, 15);
     assert!(ids("Mumbai", plain(june)).contains("mumbai-rains"));
     assert!(!ids("Mumbai", plain(february)).contains("mumbai-rains"));
     assert!(ids("Bangalore", busy(june)).contains("bengaluru-across"));
     assert!(!ids("Bengaluru", plain(june)).contains("bengaluru-across"));
+}
+
+/// The turn of the city: its line goes before the shape of the day, then rests for three.
+#[test]
+fn the_city_has_its_turn_and_then_rests() {
+    let start = date(2027, 6, 21);
+    for place in PLACES {
+        let days = (0..45).map(|n| Day {
+            overdue: 1,
+            ..plain(start + Days::new(n))
+        });
+        let shown = told(&light("Asha", place.name), days);
+        let about: Vec<usize> = (0..shown.len())
+            .filter(|i| is_a_citys(when_of(&shown[*i].line)))
+            .collect();
+        assert!(about.first().is_some_and(|i| *i < 4), "{}", place.name);
+        // The other lines (one overdue, the weekdays, any day) last for more than these.
+        for (one, next) in about.iter().zip(&about[1..]) {
+            if shown[*next].date < start + Days::new(24) {
+                assert!(next - one > 3, "{}: {one} and {next}", place.name);
+            }
+        }
+        for s in &shown {
+            let when = when_of(&s.line);
+            assert!(!is_a_citys(when) || may_be_about(when, place), "{s:?}");
+            assert!(!s.line.text.contains('{'), "{s:?}");
+        }
+    }
+}
+
+#[test]
+fn a_festival_goes_before_the_citys_turn() {
+    let line = pick(&light("", "Pune"), &plain(date(2027, 10, 29)), &[]).unwrap();
+    assert_eq!(when_of(&line), When::Today("diwali"));
+    let eve = pick(&light("", "Pune"), &plain(date(2027, 10, 28)), &[]).unwrap();
+    assert_eq!(when_of(&eve), When::Tomorrow("diwali"));
+}
+
+#[test]
+fn a_shared_line_names_the_users_city() {
+    let days = (0..60).map(|n| plain(date(2027, 5, 1) + Days::new(n)));
+    let shown = told(&light("Asha", "Vizag"), days);
+    let tide = shown.iter().find(|s| s.line.id == "sea-tide").unwrap();
+    assert!(tide.line.text.contains(" at Visakhapatnam "), "{tide:?}");
+}
+
+#[test]
+fn every_city_has_a_line_of_its_own_for_all_year() {
+    let own = |city: &str| {
+        let all_year = LINES.iter().filter(|line| match line.when {
+            When::City(of, [], _) => of == city,
+            _ => false,
+        });
+        all_year.count()
+    };
+    for place in PLACES {
+        assert!(own(place.name) >= 1, "{}", place.name);
+    }
+    for city in [
+        "Bengaluru",
+        "Mumbai",
+        "Delhi",
+        "Chennai",
+        "Kolkata",
+        "Hyderabad",
+        "Pune",
+    ] {
+        assert!(own(city) >= 4, "{city}");
+    }
 }
 
 #[test]
@@ -379,11 +469,12 @@ fn every_line_is_short_and_keeps_to_the_limits() {
     /// Words no line has: what Shodh does not know, what it does not joke about, Hindi.
     const NEVER: &str = "\
         weather traffic raining sunny mood tired stressed caste community religion god \
-        temple mosque church prayer politics minister party election vote man men woman \
+        temple mosque church shrine holy sacred pilgrim pilgrims prayer politics minister party election vote man men woman \
         women wife husband girl boy fat thin body money rupee rupees invoice pay loan \
         debt tax lazy failed failure forgot fault again should've gandhi chanakya kalam \
         buddha yaar jugaad chai arre accha bhai ji";
-    assert!((60..=90).contains(&LINES.len()), "{}", LINES.len());
+    let of_any_place = LINES.iter().filter(|l| !is_a_citys(l.when)).count();
+    assert!((60..=90).contains(&of_any_place), "{of_any_place}");
     let ids: HashSet<&str> = LINES.iter().map(|l| l.id).collect();
     assert_eq!(ids.len(), LINES.len(), "one id each");
     let longest_name = "W".repeat(MAX_NAME_CHARS);
@@ -401,6 +492,13 @@ fn every_line_is_short_and_keeps_to_the_limits() {
             .replace("{due}", "12")
             .replace("{overdue}", "12")
             .replace("{you}", &format!(", {longest_name}"));
+        let filled = match line.when {
+            When::Cities(cities, _) => {
+                let longest = cities.iter().max_by_key(|city| city.len()).unwrap();
+                filled.replace("{city}", longest)
+            }
+            _ => filled,
+        };
         assert!(!filled.contains(['{', '}', '\n']), "{filled}");
         assert!(filled.chars().count() <= MAX_LINE_CHARS, "{filled}");
         let lower = line.text.to_lowercase();
@@ -455,6 +553,13 @@ fn every_condition_names_something_there_is() {
             }
             When::City(city, months, _) => {
                 assert_eq!(find(city).map(|p| p.name), Some(city));
+                assert!(months.iter().all(|m| (1..=12).contains(m)));
+            }
+            When::Cities(cities, months) => {
+                assert!(!cities.is_empty(), "{}", line.id);
+                for city in cities {
+                    assert_eq!(find(city).map(|p| p.name), Some(*city));
+                }
                 assert!(months.iter().all(|m| (1..=12).contains(m)));
             }
             _ => {}

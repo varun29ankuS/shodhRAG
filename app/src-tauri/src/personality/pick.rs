@@ -15,6 +15,9 @@ const REST_DAYS: i64 = 60;
 const MANY: usize = 4;
 /// "boss" is in none of this many lines after one that has it: at most one line in four.
 const LINES_WITHOUT_BOSS: usize = 3;
+/// A line about the city comes first when none of this many lines before it was one; else
+/// only when nothing else is left.
+const LINES_BETWEEN_CITY_LINES: usize = 3;
 /// A line with a name in it that would be longer than this goes without the name.
 pub(crate) const MAX_LINE_CHARS: usize = 89;
 
@@ -51,18 +54,35 @@ pub(crate) fn pick(prefs: &PersonalityPrefs, day: &Day, shown: &[Shown]) -> Opti
         .checked_add_days(Days::new(1))
         .and_then(festival_on)
         .filter(|f| f.tone == Tone::Joyful);
-    groups(day, place, today, tomorrow)
+    let citys_turn = !latest(shown, LINES_BETWEEN_CITY_LINES).any(|s| is_about_a_city(&s.line.id));
+    groups(day, place, citys_turn, today, tomorrow)
         .into_iter()
-        .find_map(|(group, festival)| from_group(&group, festival, prefs, day, shown))
+        .find_map(|(group, festival)| from_group(&group, festival, prefs, day, place, shown))
+}
+
+/// The `count` latest of the lines shown.
+fn latest(shown: &[Shown], count: usize) -> impl Iterator<Item = &Shown> {
+    let mut latest: Vec<&Shown> = shown.iter().collect();
+    latest.sort_by_key(|s| std::cmp::Reverse(s.date));
+    latest.into_iter().take(count)
+}
+
+/// Whether the line `id` is about a city. One no longer in the file is not.
+fn is_about_a_city(id: &str) -> bool {
+    LINES
+        .iter()
+        .any(|line| line.id == id && matches!(line.when, When::City(..) | When::Cities(..)))
 }
 
 type Group = (Vec<When>, Option<&'static Festival>);
 
-/// The groups of lines that fit the day, the nearest to it first. On a solemn day there is
+/// The groups of lines that fit the day, the nearest to it first; the city's stands before
+/// the shape of the day on its turn, and last on other days. On a solemn day there is
 /// only its own: no other line stands beside its name.
 fn groups(
     day: &Day,
     place: Option<&'static Place>,
+    citys_turn: bool,
     today: Option<&'static Festival>,
     tomorrow: Option<&'static Festival>,
 ) -> Vec<Group> {
@@ -81,6 +101,10 @@ fn groups(
         groups.push((vec![When::Tomorrow(festival.id)], tomorrow));
         groups.push((vec![When::JoyfulTomorrow], tomorrow));
     }
+    let city = place.map(|place| (of_the_city(place, day), None));
+    if citys_turn {
+        groups.extend(city.clone());
+    }
     let light = day.whole && day.meetings <= 1 && day.due <= 1 && day.overdue == 0 && day.mail == 0;
     let shapes = [
         (day.overdue == 1, When::OneOverdue),
@@ -92,9 +116,6 @@ fn groups(
     ];
     let fitting = shapes.into_iter().filter(|(fits, _)| *fits);
     groups.extend(fitting.map(|(_, when)| (vec![when], None)));
-    if let Some(place) = place {
-        groups.push((of_the_city(place, day), None));
-    }
     let weekday = match day.date.weekday() {
         Weekday::Mon => When::Monday,
         Weekday::Tue | Weekday::Wed | Weekday::Thu => When::Midweek,
@@ -103,20 +124,23 @@ fn groups(
     };
     groups.push((vec![weekday], None));
     groups.push((vec![When::AnyDay], None));
+    if !citys_turn {
+        groups.extend(city);
+    }
     groups
 }
 
 /// The conditions of the lines about `place` that hold on `day`.
 fn of_the_city(place: &Place, day: &Day) -> Vec<When> {
+    let now = |months: &[u32]| months.is_empty() || months.contains(&day.date.month());
     LINES
         .iter()
         .map(|line| line.when)
         .filter(|when| match when {
             When::City(city, months, meetings) => {
-                *city == place.name
-                    && (months.is_empty() || months.contains(&day.date.month()))
-                    && day.meetings >= *meetings
+                *city == place.name && now(months) && day.meetings >= *meetings
             }
+            When::Cities(cities, months) => cities.contains(&place.name) && now(months),
             _ => false,
         })
         .collect()
@@ -138,6 +162,7 @@ fn from_group(
     festival: Option<&'static Festival>,
     prefs: &PersonalityPrefs,
     day: &Day,
+    place: Option<&Place>,
     shown: &[Shown],
 ) -> Option<BriefLine> {
     let last_shown = |id: &str| {
@@ -169,10 +194,11 @@ fn from_group(
             );
         }
     }
+    let written = line.text.replace("{city}", place.map_or("", |p| p.name));
     let address = address(prefs, festival.is_some(), shown);
-    let text = filled(line.text, day, festival, &address);
+    let text = filled(&written, day, festival, &address);
     let text = if text.chars().count() > MAX_LINE_CHARS {
-        filled(line.text, day, festival, "")
+        filled(&written, day, festival, "")
     } else {
         text
     };
@@ -183,12 +209,7 @@ fn from_group(
 /// whenever there is one.
 fn address(prefs: &PersonalityPrefs, greeting: bool, shown: &[Shown]) -> String {
     let name = prefs.name();
-    let mut latest: Vec<&Shown> = shown.iter().collect();
-    latest.sort_by_key(|s| std::cmp::Reverse(s.date));
-    let boss_rested = !latest
-        .iter()
-        .take(LINES_WITHOUT_BOSS)
-        .any(|s| says_boss(&s.line.text));
+    let boss_rested = !latest(shown, LINES_WITHOUT_BOSS).any(|s| says_boss(&s.line.text));
     let playful = prefs.level == PersonalityLevel::Playful && !greeting;
     if boss_rested && (name.is_empty() || playful) {
         format!(", {ADDRESS_BOSS}")

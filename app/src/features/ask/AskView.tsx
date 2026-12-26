@@ -83,6 +83,7 @@ import { useConversationModes } from './useConversationModes';
 import { useSearchAll } from './searchAllStore';
 import { useSendKey } from '../../hooks/useSendKey';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
+import { MailNotice } from '../agent/MailNotice';
 import { onlyInItsPrompt } from '../agent/emailPreview';
 import { showSampleApproval, useSampleApproval } from '../agent/sampleApproval';
 import { ControlBar } from './ControlBar';
@@ -1407,7 +1408,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
           />
         ) : sampleApproval ? (
           <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
-        ) : null}
+        ) : <MailNotice conversationId={conversationId} />}
         voice={voice}
         modeControl={(
           <ModePicker

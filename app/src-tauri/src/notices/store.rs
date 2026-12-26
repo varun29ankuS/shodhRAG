@@ -69,7 +69,7 @@ pub(crate) struct Notice {
 }
 
 /// The id of what is said of a subject: the same each time.
-fn notice_id(kind: NoticeKind, subject_key: &str) -> String {
+pub(super) fn notice_id(kind: NoticeKind, subject_key: &str) -> String {
     let mut id = sha_hex(&format!("{}/{subject_key}", kind.as_str()));
     id.truncate(16);
     id
@@ -200,16 +200,35 @@ impl NoticeStore {
             .map_err(db_error)
     }
 
+    /// The subjects of the open notices of `kind`.
+    pub fn open_subjects(
+        &self,
+        kind: NoticeKind,
+        now: DateTime<Utc>,
+    ) -> Result<HashSet<String>, String> {
+        self.conn
+            .read()
+            .and_then(|conn| {
+                conn.prepare(
+                    "SELECT subject_key FROM notice
+                      WHERE kind = ?1 AND state = 'open' AND expires_at > ?2",
+                )?
+                .query_map(params![kind.as_str(), timestamp(now)], |r| r.get(0))?
+                .collect::<Result<_, _>>()
+            })
+            .map_err(db_error)
+    }
+
     /// Ends the open notices of `kind` whose subject is not among `current`: what they say
-    /// is no longer so. True when there was one.
+    /// is no longer so. Returns their ids.
     pub fn end_others(
         &self,
         kind: NoticeKind,
         current: &HashSet<String>,
         now: DateTime<Utc>,
-    ) -> Result<bool, String> {
+    ) -> Result<Vec<String>, String> {
         self.conn
-            .write(|tx| -> rusqlite::Result<bool> {
+            .write(|tx| -> rusqlite::Result<Vec<String>> {
                 let open: Vec<(String, String)> = tx
                     .prepare(
                         "SELECT id, subject_key FROM notice
@@ -219,13 +238,13 @@ impl NoticeStore {
                         Ok((r.get(0)?, r.get(1)?))
                     })?
                     .collect::<Result<_, _>>()?;
-                let mut ended = false;
-                for (id, _) in open.iter().filter(|(_, key)| !current.contains(key)) {
+                let mut ended = Vec::new();
+                for (id, _) in open.into_iter().filter(|(_, key)| !current.contains(key)) {
                     tx.execute(
                         "UPDATE notice SET expires_at = ?2, decided_at = ?2 WHERE id = ?1",
                         params![id, timestamp(now)],
                     )?;
-                    ended = true;
+                    ended.push(id);
                 }
                 Ok(ended)
             })
@@ -377,21 +396,64 @@ impl NoticeStore {
             .map_err(db_error)
     }
 
-    /// Marks the open notices whose time is over as ended, and forgets the oldest; a No is
-    /// never forgotten. True when an open one ended since the last call.
-    pub fn sweep(&self, now: DateTime<Utc>) -> Result<bool, String> {
+    /// Whether the user is known to have sent mail to `address` from `mailbox`.
+    pub fn is_written_to(&self, mailbox: &str, address: &str) -> Result<bool, String> {
         self.conn
-            .write(|tx| -> rusqlite::Result<bool> {
-                let ended = tx.execute(
-                    "UPDATE notice SET decided_at = ?1
-                      WHERE state = 'open' AND expires_at <= ?1 AND decided_at IS NULL",
-                    params![timestamp(now)],
+            .read()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM notice_written_to
+                                    WHERE mailbox = ?1 AND address = ?2)",
+                    params![mailbox, address],
+                    |r| r.get(0),
+                )
+            })
+            .map_err(db_error)
+    }
+
+    pub fn keep_written_to(&self, mailbox: &str, address: &str) -> Result<(), String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "INSERT OR IGNORE INTO notice_written_to (mailbox, address) VALUES (?1, ?2)",
+                    params![mailbox, address],
                 )?;
+                Ok(())
+            })
+            .map_err(db_error)
+    }
+
+    /// Forgets the addresses of every mailbox but `mailbox`; of all with `None`.
+    pub fn forget_written_to(&self, mailbox: Option<&str>) -> Result<(), String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "DELETE FROM notice_written_to WHERE ?1 IS NULL OR mailbox != ?1",
+                    params![mailbox],
+                )?;
+                Ok(())
+            })
+            .map_err(db_error)
+    }
+
+    /// Marks the open notices whose time is over as ended, and forgets the oldest; a No is
+    /// never forgotten. Returns the ids of the open ones that ended since the last call.
+    pub fn sweep(&self, now: DateTime<Utc>) -> Result<Vec<String>, String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<Vec<String>> {
+                let ended = tx
+                    .prepare(
+                        "UPDATE notice SET decided_at = ?1
+                          WHERE state = 'open' AND expires_at <= ?1 AND decided_at IS NULL
+                          RETURNING id",
+                    )?
+                    .query_map(params![timestamp(now)], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
                 tx.execute(
                     "DELETE FROM notice WHERE expires_at < ?1",
                     params![timestamp(now - TimeDelta::days(KEPT_DAYS))],
                 )?;
-                Ok(ended > 0)
+                Ok(ended)
             })
             .map_err(db_error)
     }

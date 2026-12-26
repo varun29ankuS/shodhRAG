@@ -32,6 +32,9 @@ export interface EmailStatus {
   appPasswordPage: string | null;
   twoStepPage: string | null;
   drafts: number;
+  /** Shodh looks for waiting mail by itself, and whether a refused sign-in stopped that. */
+  watch: boolean;
+  watchStopped: boolean;
 }
 
 /** What the setup found for an address; no password is involved yet. */
@@ -261,6 +264,7 @@ export interface EmailActivityItem {
 }
 
 const ACTIVITY: Record<string, [done: () => string, failed: () => string]> = {
+  look: [() => tr('connectors.emailActivity.look'), () => tr('connectors.emailActivity.lookFailed')],
   search: [() => tr('connectors.emailActivity.search'), () => tr('connectors.emailActivity.searchFailed')],
   read: [() => tr('connectors.emailActivity.read'), () => tr('connectors.emailActivity.readFailed')],
   send: [() => tr('connectors.emailActivity.send'), () => tr('connectors.emailActivity.sendFailed')],

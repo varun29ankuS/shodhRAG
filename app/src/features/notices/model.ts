@@ -15,7 +15,8 @@ export type NoticeFacts =
   | { kind: 'morning_brief'; meetings: number; due: number; overdue: number; mail: number; suggestions: number }
   | { kind: 'meeting_prep'; title: string; startsAt: string; documents: number; mail: number }
   | { kind: 'clash'; title: string; startsAt: string; with: 'task' | 'meeting'; other: string }
-  | { kind: 'mail_waiting'; since: string }
+  /** `from` is read from the mailbox while Shodh runs, never kept; null before it was. */
+  | { kind: 'mail_waiting'; since: string; from: string | null }
   | { kind: 'suggested_automation'; name: string; instruction: string; schedule: Schedule | null; trigger: EventTrigger | null; source: string | null; workspaceId: string | null; workspace: string | null; days: number }
   | { kind: 'unread_automation'; automationId: string; name: string; results: number };
 
@@ -66,7 +67,7 @@ function parseFacts(value: unknown): NoticeFacts | null {
     }
     case 'mail_waiting': {
       const since = text(value.since);
-      return since ? { kind: 'mail_waiting', since } : null;
+      return since ? { kind: 'mail_waiting', since, from: null } : null;
     }
     case 'suggested_automation': {
       const [name, instruction] = [text(value.name), text(value.instruction)];
@@ -100,7 +101,12 @@ export function noticeOf(item: { kind: string; data: Record<string, unknown> }):
   const [readId, read] = [text(id), parseFacts(facts)];
   if (!readId || !read) return null;
   const runsOn = RUNS_ON.find(r => r === item.data.runsOn) ?? null;
-  return { id: readId, facts: read, runsOn, evidence: Array.isArray(evidence) ? evidence.map(parseEvidence).filter((e): e is Evidence => e !== null) : [] };
+  const rests = Array.isArray(evidence) ? evidence.map(parseEvidence).filter((e): e is Evidence => e !== null) : [];
+  if (read.kind === 'mail_waiting' && isRecord(item.data.mail)) {
+    const { from, subject } = item.data.mail;
+    return { id: readId, facts: { ...read, from: text(from) }, runsOn, evidence: rests.map(e => ({ ...e, label: text(subject) ?? '' })) };
+  }
+  return { id: readId, facts: read, runsOn, evidence: rests };
 }
 
 function moment(iso: string, now: number): string {
@@ -132,7 +138,7 @@ export function noticeWords(facts: NoticeFacts, now: number): { title: string; d
     case 'clash':
       return { title: tr('shell.notices.atOnce'), detail: line([moment(facts.startsAt, now), facts.title, facts.other]) };
     case 'mail_waiting':
-      return { title: tr('shell.notices.emailWaiting'), detail: tr('shell.notices.since', { time: moment(facts.since, now) }) };
+      return { title: tr('shell.notices.emailWaiting'), detail: line([facts.from, tr('shell.notices.since', { time: moment(facts.since, now) })]) };
     case 'suggested_automation':
       return { title: tr('shell.notices.makeAutomation'), detail: tr('shell.notices.daysAsked', { count: facts.days }) };
     case 'unread_automation':

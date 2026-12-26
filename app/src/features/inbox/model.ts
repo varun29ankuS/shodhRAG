@@ -23,7 +23,7 @@ export type InboxKind =
   | 'whats_new'
   /** The daily review: one item, updated by each run. */
   | 'review'
-  /** Something Shodh says by itself; its card is `features/notices/NoticeCard.tsx`. */
+  /** Something Shodh says by itself; its card is `features/notices/NoticeDetails.tsx`. */
   | 'notice';
 
 export interface InboxLink {
@@ -52,21 +52,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A link as the backend sends it; its view and target are checked where it is opened. */
+export function parseLink(value: unknown): InboxLink | null {
+  return isRecord(value) && typeof value.view === 'string' ? { view: value.view, target: value.target ?? null } : null;
+}
+
+/** A kind this build knows. */
+export function parseKind(value: unknown): InboxKind | null {
+  return KINDS.includes(value as InboxKind) ? (value as InboxKind) : null;
+}
+
 function parseItem(value: unknown): InboxItem | null {
   if (!isRecord(value)) return null;
   const { id, kind, status, title } = value;
   if (typeof id !== 'string' || typeof title !== 'string') return null;
   if (!KINDS.includes(kind as InboxKind) || !STATUSES.includes(status as InboxStatus)) return null;
-  const link = isRecord(value.link) && typeof value.link.view === 'string'
-    ? { view: value.link.view, target: value.link.target ?? null }
-    : null;
   return {
     id,
     kind: kind as InboxKind,
     status: status as InboxStatus,
     title,
     detail: typeof value.detail === 'string' ? value.detail : null,
-    link,
+    link: parseLink(value.link),
     data: isRecord(value.data) ? value.data : {},
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',

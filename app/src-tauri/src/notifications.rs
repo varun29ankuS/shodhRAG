@@ -37,36 +37,76 @@
 //! folder, a paper, a conversation title) and counts; never document text,
 //! answer text, memory text or error messages, which can quote either.
 //!
-//! **Delivery** (tauri-plugin-notification 2.3 on desktop): title and body
-//! only. A click does not reach the app, so no notification offers an
-//! action. The plugin hands the notification to the system on a background
-//! task and drops that task's result: a failure it reports synchronously is
-//! logged at warn; a toast the system blocks is not seen by the app, which is
-//! why Settings has a test button and a link to the system's settings.
+//! **Clicks**: a sender says what a notification is about ([`About`]): a
+//! stable subject, where a click leads and which buttons it has. A click
+//! brings the window forward, also from the tray, and opens what the Inbox
+//! item's Open would. A reminder has Done and Snooze; what waits for approval
+//! has only Review, which opens it. Nothing is approved, sent, paid or
+//! deleted from a notification. The rules are in [`center`].
 //!
-//! **Automations** (and any later sender) call [`notify`] with a category,
-//! a title and a body; the gating above applies.
+//! **Withdrawing**: a newer notification of a subject replaces the older one,
+//! and [`withdraw`] takes it back once it was handled (the Inbox item went,
+//! the task was done, the conversation goes on). All are taken back when
+//! Shodh quits ([`shutdown`]): only the running program knows what a click is
+//! about, and the Inbox keeps what still waits.
+//!
+//! **Delivery** ([`Deliver`]), decided once per run by [`open_outlet`]:
+//! - Windows ([`win_toast`]): toasts with buttons; clicks also reach Shodh
+//!   from the notification centre. Only the installed app: one run from a
+//!   build folder has no identity the system knows.
+//! - macOS ([`mac_center`]): UNUserNotificationCenter with buttons, for an
+//!   app bundle the system lets use it.
+//! - Linux ([`linux_bus`]): `org.freedesktop.Notifications`, with buttons
+//!   and clicks only where the desktop says it has them.
+//! - Anything else, and a separate profile on Windows and macOS (one identity
+//!   there is one app to the system, so two would answer each other's
+//!   clicks): [`Plain`], title and body only through
+//!   tauri-plugin-notification. A click does not reach Shodh and no button is
+//!   shown.
+//!
+//! A toast the system blocks is not seen by the app, so Settings says when
+//! the system reports them off ([`notification_status`]), and has a test
+//! button and a link to the system's settings. Do Not Disturb and Focus are
+//! the system's: Shodh hands every notification over and never works around
+//! them.
+//!
+//! **Any later sender** calls [`notify`] with a category, what it is about, a
+//! title and a body; the gating above applies.
+
+mod center;
+#[cfg(target_os = "linux")]
+mod linux_bus;
+#[cfg(target_os = "macos")]
+mod mac_center;
+#[cfg(any(windows, test))]
+mod toast_xml;
+#[cfg(windows)]
+mod win_toast;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::json;
 use shodh_rag::audit::{AuditEventType, AuditRecord};
 use shodh_rag::harness::{AgentEvent, RunStatus};
-use shodh_rag::inbox::{InboxKind, InboxStatus, NewInboxItem};
+use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 use shodh_rag::indexing::IndexingResult;
 use shodh_rag::research::tables::fill::{LimitWindow, MODEL_TIMEOUT, SEARCH_FAILED};
 use shodh_rag::research::tables::jobs::{
     JobOutcome, PauseReason, FILL_PANICKED, MAX_FAILING_PAPERS,
 };
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::app_settings::{broadcast, AppSettings, NotificationPrefs, SettingsStore};
 use crate::audit_commands::AuditState;
 use crate::conversation_commands::ConversationStore;
+
+pub use center::{About, Action, Offer, Open};
+use center::{Center, Effect, Ticket};
 
 /// What a notification is about; each has its switch in Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,6 +245,8 @@ pub struct WorkDone {
     pub notice: Notice,
     /// Names it in a batch ("Papers is indexed").
     pub summary: String,
+    /// Where a click leads.
+    pub open: Open,
 }
 
 /// What to do with finished work now.
@@ -216,6 +258,18 @@ pub enum WorkDecision {
     /// batch after that long (once per batch).
     Hold { flush_in: Option<Duration> },
 }
+
+/// The batch shown at the end of a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flushed {
+    pub about: About,
+    pub notice: Notice,
+    /// The work it names; their own older notifications are out of date.
+    pub sources: Vec<String>,
+}
+
+/// Subject of a batch of finished work: a newer batch replaces the older.
+const BATCH_SUBJECT: &str = "work:batch";
 
 /// The pacing of work-finished notifications. Shows happen only when no
 /// notification was shown in the last [`WORK_WINDOW`] (at once) or at the
@@ -250,13 +304,27 @@ impl WorkBatch {
 
     /// The batch to show at the end of the window, if anything waits. A new
     /// window starts with it.
-    pub fn flush(&mut self, now: Instant) -> Option<Notice> {
+    pub fn flush(&mut self, now: Instant) -> Option<Flushed> {
         if self.pending.is_empty() {
             return None;
         }
         let items = std::mem::take(&mut self.pending);
         self.window_until = Some(now + WORK_WINDOW);
-        Some(batch_notice(items))
+        let sources: Vec<String> = items.iter().map(|item| item.source.clone()).collect();
+        let about = match items.as_slice() {
+            [one] => About::new(one.source.clone(), one.open.clone()),
+            many => About::new(BATCH_SUBJECT, Open::shared(many.iter().map(|i| &i.open))),
+        };
+        Some(Flushed {
+            about,
+            notice: batch_notice(items),
+            sources,
+        })
+    }
+
+    /// `source` was handled before its batch was shown: it is not named in it.
+    pub fn withdraw(&mut self, source: &str) {
+        self.pending.retain(|item| item.source != source);
     }
 }
 
@@ -322,14 +390,29 @@ impl ProblemGate {
 
 // ── State and delivery ───────────────────────────────────────────
 
+/// Emitted (no payload) when a click asks the window to show something; the
+/// page takes it with [`take_notification_open`].
+pub const NOTIFICATION_OPEN_EVENT: &str = "notification-open";
+
 /// Managed state: the settings (kept here, so a sender never reads the
-/// settings file, which can be locked by the code that reports a problem)
-/// and the pacing.
+/// settings file, which can be locked by the code that reports a problem),
+/// the pacing, and what is shown.
 pub struct NotificationState {
     prefs: Mutex<NotificationPrefs>,
     work: Mutex<WorkBatch>,
     problems: Mutex<ProblemGate>,
     indexing: Mutex<IndexingMemory>,
+    center: Mutex<Center>,
+    /// Held while the system is asked to show or take back a notification, so
+    /// one that is withdrawn while it is being shown is taken back after.
+    sending: Mutex<()>,
+    outlet: OnceLock<Box<dyn Deliver + Send + Sync>>,
+    /// What the last click asked the page to show, until the page takes it.
+    opened: Mutex<Option<Open>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl NotificationState {
@@ -339,7 +422,17 @@ impl NotificationState {
             work: Mutex::new(WorkBatch::default()),
             problems: Mutex::new(ProblemGate::default()),
             indexing: Mutex::new(IndexingMemory::default()),
+            center: Mutex::new(Center::new(uuid::Uuid::new_v4().to_string())),
+            sending: Mutex::new(()),
+            outlet: OnceLock::new(),
+            opened: Mutex::new(None),
         }
+    }
+
+    /// Where notifications go, opened on first use. May wait for the system:
+    /// never on the main thread.
+    fn outlet(&self, app: &AppHandle) -> &(dyn Deliver + Send + Sync) {
+        self.outlet.get_or_init(|| open_outlet(app)).as_ref()
     }
 
     /// State with the saved settings of `data_dir` (the defaults when they
@@ -371,33 +464,138 @@ pub fn settings_changed(app: &AppHandle, prefs: &NotificationPrefs) {
     }
 }
 
+/// One notification as the system is asked to show it.
+#[derive(Debug, Clone, Copy)]
+pub struct Toast<'a> {
+    /// Names it to the system: the same key replaces the notification shown.
+    pub key: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// Empty unless [`Deliver::buttons`].
+    pub actions: &'a [Action],
+}
+
+/// Whether the system shows Shodh's notifications, as far as it says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+// No Linux desktop says whether the user turned them off.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub enum Allowed {
+    On,
+    Off,
+    #[default]
+    Unknown,
+}
+
 /// Where notifications go: the system's notification centre, or a recorder
 /// in tests.
 pub trait Deliver {
-    fn show(&self, title: &str, body: &str) -> Result<(), String>;
+    fn show(&self, toast: &Toast<'_>) -> Result<(), String>;
+
+    /// Whether a button works here now. Without it none is shown.
+    fn buttons(&self) -> bool {
+        false
+    }
+
+    /// Takes back the notifications of `keys`, where the system can.
+    fn withdraw(&self, _keys: &[String]) {}
+
+    fn allowed(&self) -> Allowed {
+        Allowed::Unknown
+    }
 }
 
-/// The desktop, through tauri-plugin-notification.
-struct Desktop<'a>(&'a AppHandle);
+/// Title and body only, through tauri-plugin-notification. The plugin hands
+/// the notification to the system on a background task and drops that task's
+/// result: only a failure it reports synchronously is seen.
+struct Plain(AppHandle);
 
-impl Deliver for Desktop<'_> {
-    fn show(&self, title: &str, body: &str) -> Result<(), String> {
+impl Deliver for Plain {
+    fn show(&self, toast: &Toast<'_>) -> Result<(), String> {
         self.0
             .notification()
             .builder()
-            .title(title)
-            .body(body)
+            .title(toast.title)
+            .body(toast.body)
             .show()
             .map_err(|e| e.to_string())
     }
 }
 
-/// Hands `notice` to `sink`; a failure is logged at warn and returned.
-fn deliver(sink: &dyn Deliver, label: &str, notice: &Notice) -> Result<(), String> {
-    sink.show(&notice.title, &notice.body).map_err(|e| {
+/// The best this system offers this build (see the module docs).
+#[cfg(windows)]
+fn open_outlet(app: &AppHandle) -> Box<dyn Deliver + Send + Sync> {
+    if !crate::profile::active().is_separate() && win_toast::installed() {
+        match win_toast::Toasts::start(app) {
+            Ok(toasts) => return Box::new(toasts),
+            Err(e) => {
+                tracing::warn!(target: "shodh::notify", error = %e, "clicks on notifications cannot reach Shodh; they show text only")
+            }
+        }
+    }
+    Box::new(Plain(app.clone()))
+}
+
+#[cfg(target_os = "macos")]
+fn open_outlet(app: &AppHandle) -> Box<dyn Deliver + Send + Sync> {
+    if !crate::profile::active().is_separate() && mac_center::bundled(&app.config().identifier) {
+        return Box::new(mac_center::Banners::start(app));
+    }
+    Box::new(Plain(app.clone()))
+}
+
+#[cfg(target_os = "linux")]
+fn open_outlet(app: &AppHandle) -> Box<dyn Deliver + Send + Sync> {
+    Box::new(linux_bus::Bus::new(app))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn open_outlet(app: &AppHandle) -> Box<dyn Deliver + Send + Sync> {
+    Box::new(Plain(app.clone()))
+}
+
+/// Shows `notice` through `sink` unless `ticket` was given up meanwhile; the
+/// buttons only where they work. A failure is logged at warn and returned.
+fn deliver(
+    center: &Mutex<Center>,
+    sink: &dyn Deliver,
+    label: &str,
+    ticket: Ticket,
+    mut about: About,
+    notice: &Notice,
+) -> Result<(), String> {
+    if !sink.buttons() {
+        about.offer = Offer::Nothing;
+    }
+    let actions = about.offer.actions();
+    let Some(key) = lock(center).admit(ticket, about) else {
+        return Ok(());
+    };
+    sink.show(&Toast {
+        key: &key,
+        title: &notice.title,
+        body: &notice.body,
+        actions,
+    })
+    .map_err(|e| {
+        lock(center).gone(&key);
         tracing::warn!(target: "shodh::notify", category = label, error = %e, "desktop notification not shown");
         e
     })
+}
+
+/// [`deliver`] to the desktop.
+fn hand_over(
+    app: &AppHandle,
+    state: &NotificationState,
+    ticket: Ticket,
+    label: &str,
+    about: About,
+    notice: &Notice,
+) -> Result<(), String> {
+    let outlet = state.outlet(app);
+    let _sending = lock(&state.sending);
+    deliver(&state.center, outlet, label, ticket, about, notice)
 }
 
 /// Runs `job` off the async runtime's workers and off the caller's locks:
@@ -408,12 +606,180 @@ fn in_background(app: &AppHandle, job: impl FnOnce(&AppHandle) + Send + 'static)
     tauri::async_runtime::spawn_blocking(move || job(&app));
 }
 
+/// Runs `job` for a notification about `subject` [`in_background`]. Its place
+/// is taken now, so one withdrawn or asked for again meanwhile is not shown.
+fn send_later(
+    app: &AppHandle,
+    subject: &str,
+    job: impl FnOnce(&AppHandle, &NotificationState, Ticket) + Send + 'static,
+) {
+    let Some(state) = app.try_state::<NotificationState>() else {
+        tracing::debug!(target: "shodh::notify", "notifications not ready; not shown");
+        return;
+    };
+    let ticket = lock(&state.center).ticket(subject);
+    in_background(app, move |app| {
+        let state = app.state::<NotificationState>();
+        job(app, &state, ticket);
+        lock(&state.center).forget(ticket);
+    });
+}
+
+/// Opens the way to the system's notifications, and there takes back what a
+/// run that crashed left. Call once, after [`NotificationState`] is managed.
+pub fn start(app: &AppHandle) {
+    in_background(app, |app| {
+        app.state::<NotificationState>().outlet(app);
+    });
+}
+
+/// Longest wait for the system to take the notifications back when Shodh quits.
+const WITHDRAW_WAIT: Duration = Duration::from_secs(1);
+
+/// Shodh quits: takes back every notification it shows, and shows no more.
+pub fn shutdown(app: &AppHandle) {
+    let Some(state) = app.try_state::<NotificationState>() else {
+        return;
+    };
+    let keys = lock(&state.center).close();
+    if keys.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let (done, waiting) = std::sync::mpsc::channel();
+    // On a thread of its own: the system may take its time, and quitting does not wait.
+    let spawned = std::thread::Builder::new()
+        .name("notifications-end".to_string())
+        .spawn(move || {
+            let state = app.state::<NotificationState>();
+            let _sending = lock(&state.sending);
+            if let Some(outlet) = state.outlet.get() {
+                outlet.withdraw(&keys);
+            }
+            // Nobody listens any more after the wait.
+            let _ = done.send(());
+        });
+    if spawned.is_err() || waiting.recv_timeout(WITHDRAW_WAIT).is_err() {
+        tracing::warn!(target: "shodh::notify", "some notifications may stay after quitting");
+    }
+}
+
+/// `subject` was handled or is out of date: its notification is taken back,
+/// or not shown if it was still on its way.
+pub fn withdraw(app: &AppHandle, subject: &str) {
+    let Some(state) = app.try_state::<NotificationState>() else {
+        return;
+    };
+    lock(&state.work).withdraw(subject);
+    let key = lock(&state.center).withdraw(subject);
+    take_back(app, key.into_iter().collect());
+}
+
+/// [`withdraw`] for every subject that starts with `prefix`.
+pub fn withdraw_prefixed(app: &AppHandle, prefix: &str) {
+    let Some(state) = app.try_state::<NotificationState>() else {
+        return;
+    };
+    let keys = lock(&state.center).withdraw_prefixed(prefix);
+    take_back(app, keys);
+}
+
+fn take_back(app: &AppHandle, mut keys: Vec<String>) {
+    if keys.is_empty() {
+        return;
+    }
+    in_background(app, move |app| {
+        let state = app.state::<NotificationState>();
+        let _sending = lock(&state.sending);
+        {
+            // Shown again meanwhile: that one stays.
+            let center = lock(&state.center);
+            keys.retain(|key| !center.is_live(key));
+        }
+        if let Some(outlet) = state.outlet.get() {
+            outlet.withdraw(&keys);
+        }
+    });
+}
+
+/// The notification `key` was not shown after all.
+#[cfg(target_os = "macos")]
+fn closed(app: &AppHandle, key: &str) {
+    if let Some(state) = app.try_state::<NotificationState>() {
+        lock(&state.center).gone(key);
+    }
+}
+
+/// Runs `show` if the notification `key` is still wanted: macOS can wait for
+/// the user's permission before it answers.
+#[cfg(target_os = "macos")]
+fn if_wanted(app: &AppHandle, key: &str, show: impl FnOnce()) {
+    let Some(state) = app.try_state::<NotificationState>() else {
+        return;
+    };
+    let _sending = lock(&state.sending);
+    let wanted = lock(&state.center).is_live(key);
+    if wanted {
+        show();
+    }
+}
+
+/// The user clicked a notification: `text` is what the system handed back
+/// ([`center::payload`]), which any program could send. Returns at once.
+fn pressed(app: &AppHandle, text: &str) {
+    let text = text.to_string();
+    in_background(app, move |app| {
+        let Some(state) = app.try_state::<NotificationState>() else {
+            return;
+        };
+        let effect = lock(&state.center).press(&text);
+        match effect {
+            Some(effect) => carry_out(app, effect),
+            None => {
+                tracing::warn!(target: "shodh::notify", "a click Shodh does not know was ignored")
+            }
+        }
+    });
+}
+
+fn carry_out(app: &AppHandle, effect: Effect) {
+    let (task_id, answer, open) = match effect {
+        Effect::Open(open) => return show(app, open),
+        Effect::Done { task_id, open } => (task_id, crate::reminders::Answer::Done, open),
+        Effect::Snooze { task_id, open } => (task_id, crate::reminders::Answer::Snooze, open),
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::reminders::answer(&app, &task_id, answer).await {
+            // The reminder still waits: the task is shown, where it can be answered.
+            tracing::warn!(target: "shodh::notify", error = %e, "a reminder could not be answered from its notification");
+            show(&app, open);
+        }
+    });
+}
+
+/// Brings the window forward and has the page show `open`.
+fn show(app: &AppHandle, open: Open) {
+    crate::background::show_main(app);
+    if open == Open::Window {
+        return;
+    }
+    if let Some(state) = app.try_state::<NotificationState>() {
+        *lock(&state.opened) = Some(open);
+    }
+    if let Err(e) = app.emit(NOTIFICATION_OPEN_EVENT, ()) {
+        tracing::warn!(target: "shodh::notify", error = %e, "the window was not told what to open");
+    }
+}
+
 /// Shows `title` / `body` as a notification of `category` if the user's
-/// settings allow it and the main window is not focused. The entry point for
-/// every sender, automations included; returns at once.
+/// settings allow it and the main window is not focused; otherwise an older
+/// one about the same thing is out of date and goes. The entry point for
+/// every sender; returns at once.
 pub fn notify(
     app: &AppHandle,
     category: Category,
+    about: About,
     title: impl Into<String>,
     body: impl Into<String>,
 ) {
@@ -421,13 +787,12 @@ pub fn notify(
         title: title.into(),
         body: body.into(),
     };
-    in_background(app, move |app| {
-        let Some(state) = app.try_state::<NotificationState>() else {
-            tracing::debug!(target: "shodh::notify", "notifications not ready; not shown");
-            return;
-        };
+    let subject = about.subject.clone();
+    send_later(app, &subject, move |app, state, ticket| {
         if should_alert(&state.prefs(), category, window_state(app)) {
-            let _ = deliver(&Desktop(app), category.as_str(), &notice);
+            let _ = hand_over(app, state, ticket, category.as_str(), about, &notice);
+        } else {
+            withdraw(app, &about.subject);
         }
     });
 }
@@ -437,6 +802,7 @@ pub fn notify(
 pub fn problem(
     app: &AppHandle,
     source: impl Into<String>,
+    about: About,
     title: impl Into<String>,
     body: impl Into<String>,
 ) {
@@ -445,45 +811,49 @@ pub fn problem(
         title: title.into(),
         body: body.into(),
     };
-    in_background(app, move |app| {
-        let Some(state) = app.try_state::<NotificationState>() else {
-            return;
-        };
-        let window = window_state(app);
-        if !should_alert(&state.prefs(), Category::Problems, window) {
+    let subject = about.subject.clone();
+    send_later(app, &subject, move |app, state, ticket| {
+        if !should_alert(&state.prefs(), Category::Problems, window_state(app)) {
             return;
         }
-        let admitted = state
-            .problems
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .admit(Instant::now(), &source);
-        if admitted {
-            let _ = deliver(&Desktop(app), Category::Problems.as_str(), &notice);
+        if lock(&state.problems).admit(Instant::now(), &source) {
+            let _ = hand_over(
+                app,
+                state,
+                ticket,
+                Category::Problems.as_str(),
+                about,
+                &notice,
+            );
         }
     });
 }
 
 /// Finished work: shown as [`Category::WorkFinished`], paced by [`WorkBatch`].
 pub fn work_finished(app: &AppHandle, done: WorkDone) {
-    in_background(app, move |app| submit_work(app, done));
+    let source = done.source.clone();
+    send_later(app, &source, move |app, state, ticket| {
+        submit_work(app, state, ticket, done)
+    });
 }
 
-fn submit_work(app: &AppHandle, done: WorkDone) {
-    let Some(state) = app.try_state::<NotificationState>() else {
-        return;
-    };
+fn submit_work(app: &AppHandle, state: &NotificationState, ticket: Ticket, done: WorkDone) {
     if !should_alert(&state.prefs(), Category::WorkFinished, window_state(app)) {
+        withdraw(app, &done.source);
         return;
     }
-    let decision = state
-        .work
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .add(Instant::now(), done);
+    let about = About::new(done.source.clone(), done.open.clone());
+    let decision = lock(&state.work).add(Instant::now(), done);
     match decision {
         WorkDecision::Show(notice) => {
-            let _ = deliver(&Desktop(app), Category::WorkFinished.as_str(), &notice);
+            let _ = hand_over(
+                app,
+                state,
+                ticket,
+                Category::WorkFinished.as_str(),
+                about,
+                &notice,
+            );
         }
         WorkDecision::Hold {
             flush_in: Some(delay),
@@ -505,27 +875,45 @@ fn flush_work(app: &AppHandle) {
         return;
     };
     let window = window_state(app);
-    let batch = state
-        .work
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .flush(Instant::now());
-    let Some(notice) = batch else {
+    let batch = lock(&state.work).flush(Instant::now());
+    let Some(Flushed {
+        about,
+        notice,
+        sources,
+    }) = batch
+    else {
         return;
     };
-    if should_alert(&state.prefs(), Category::WorkFinished, window) {
-        let _ = deliver(&Desktop(app), Category::WorkFinished.as_str(), &notice);
+    if !should_alert(&state.prefs(), Category::WorkFinished, window) {
+        return;
     }
+    for source in sources.iter().filter(|source| **source != about.subject) {
+        withdraw(app, source);
+    }
+    let ticket = lock(&state.center).ticket(&about.subject);
+    let _ = hand_over(
+        app,
+        &state,
+        ticket,
+        Category::WorkFinished.as_str(),
+        about,
+        &notice,
+    );
 }
 
 /// A notice about the app itself that belongs to no category (where the
-/// window went when it was closed to the tray): shown once, as asked.
+/// window went when it was closed to the tray): shown once, as asked. A click
+/// brings the window back.
 pub fn app_notice(app: &AppHandle, title: &str, body: &str) {
     let notice = Notice {
         title: title.to_string(),
         body: body.to_string(),
     };
-    let _ = deliver(&Desktop(app), "app", &notice);
+    let about = About::new("app:notice", Open::Window);
+    let subject = about.subject.clone();
+    send_later(app, &subject, move |app, state, ticket| {
+        let _ = hand_over(app, state, ticket, "app", about, &notice);
+    });
 }
 
 // ── Senders' outcomes ────────────────────────────────────────────
@@ -558,6 +946,7 @@ pub fn inbox_outcome(item: &NewInboxItem) -> Option<Outcome> {
                     body,
                 },
                 summary,
+                open: Open::of_item(item),
             }))
         }
         InboxStatus::Failed => {
@@ -583,6 +972,8 @@ pub fn inbox_outcome(item: &NewInboxItem) -> Option<Outcome> {
                     title: "Indexing problem".to_string(),
                     body,
                 },
+                // Where its text says the details are.
+                open: Open::Inbox,
             })
         }
         InboxStatus::Working | InboxStatus::NeedsYou => None,
@@ -728,6 +1119,7 @@ pub fn indexing_result_outcome(
         .file_name()
         .map(|n| one_line(&n.to_string_lossy()))
         .unwrap_or_else(|| one_line(path));
+    let open = indexed_link(&source, path);
     match result {
         Ok(done) if done.stopped => Outcome::Finished(WorkDone {
             source,
@@ -743,6 +1135,7 @@ pub fn indexing_result_outcome(
                 ),
             },
             summary: name,
+            open,
         }),
         Ok(done) if done.failures.is_empty() => {
             let count = match done.files_processed {
@@ -757,6 +1150,7 @@ pub fn indexing_result_outcome(
                     body: format!("{name} · {count}"),
                 },
                 summary: name,
+                open,
             })
         }
         Ok(done) => Outcome::Problem {
@@ -769,6 +1163,7 @@ pub fn indexing_result_outcome(
                     done.failures.len()
                 ),
             },
+            open,
         },
         Err(_) => Outcome::Problem {
             source,
@@ -776,22 +1171,43 @@ pub fn indexing_result_outcome(
                 title: "Indexing problem".to_string(),
                 body: format!("{name} was not indexed."),
             },
+            open,
         },
     }
+}
+
+/// Where indexing outside the Inbox leads: a folder source to its place in the
+/// Library (as its sync's Inbox item does), a file to itself.
+fn indexed_link(source: &str, path: &str) -> Open {
+    Open::link(match source.strip_prefix("indexing:") {
+        Some(id) => InboxLink::new("library", Some(json!({ "kind": "source", "sourceId": id }))),
+        None => crate::inbox_commands::document_link(path),
+    })
 }
 
 /// What a sender's result announces.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Finished(WorkDone),
-    Problem { source: String, notice: Notice },
+    Problem {
+        source: String,
+        notice: Notice,
+        open: Open,
+    },
 }
 
 /// Announces `outcome`.
 pub fn announce(app: &AppHandle, outcome: Outcome) {
     match outcome {
         Outcome::Finished(done) => work_finished(app, done),
-        Outcome::Problem { source, notice } => problem(app, source, notice.title, notice.body),
+        Outcome::Problem {
+            source,
+            notice,
+            open,
+        } => {
+            let about = About::new(source.clone(), open);
+            problem(app, source, about, notice.title, notice.body)
+        }
     }
 }
 
@@ -833,14 +1249,24 @@ pub fn answer_outcome(
         RunStatus::Aborted => return None,
     };
     Some(WorkDone {
-        source: format!("answer:{conversation_id}"),
+        source: answer_subject(conversation_id),
         kind: WorkKind::Answer,
         notice: Notice {
             title: heading.to_string(),
             body,
         },
         summary: name,
+        open: Open::link(crate::inbox_commands::conversation_link(conversation_id)),
     })
+}
+
+fn answer_subject(conversation_id: &str) -> String {
+    format!("answer:{conversation_id}")
+}
+
+/// The assistant works on `conversation_id` again: its last answer is no news.
+pub fn answer_started(app: &AppHandle, conversation_id: &str) {
+    withdraw(app, &answer_subject(conversation_id));
 }
 
 /// A run of a main conversation (not a side thread) finished.
@@ -853,10 +1279,8 @@ pub fn answer_finished(app: &AppHandle, conversation_id: &str, event: &AgentEven
     }
     let status = *status;
     let conversation_id = conversation_id.to_string();
-    in_background(app, move |app| {
-        let Some(state) = app.try_state::<NotificationState>() else {
-            return;
-        };
+    let subject = answer_subject(&conversation_id);
+    send_later(app, &subject, move |app, state, ticket| {
         // Checked before reading the conversations, which is only needed for
         // a notification that will be shown.
         if !should_alert(&state.prefs(), Category::WorkFinished, window_state(app)) {
@@ -864,27 +1288,34 @@ pub fn answer_finished(app: &AppHandle, conversation_id: &str, event: &AgentEven
         }
         let title = conversation_title(app, &conversation_id);
         if let Some(done) = answer_outcome(&conversation_id, status, title.as_deref()) {
-            submit_work(app, done);
+            submit_work(app, state, ticket, done);
         }
     });
 }
 
-/// The assistant of `conversation_id` waits for an approval. Named by the
-/// conversation's title, never by the action's label, which the model writes
-/// and which can quote a command line or a file's text.
-pub fn approval_requested(app: &AppHandle, conversation_id: &str) {
+/// The assistant of `conversation_id` waits for the approval with Inbox id
+/// `approval_id`. Named by the conversation's title, never by the action's
+/// label, which the model writes and which can quote a command line or a
+/// file's text. Its button only opens the conversation: approving takes a
+/// click where all of it is shown.
+pub fn approval_requested(app: &AppHandle, conversation_id: &str, approval_id: &str) {
     let conversation_id = conversation_id.to_string();
-    in_background(app, move |app| {
-        let Some(state) = app.try_state::<NotificationState>() else {
-            return;
-        };
+    let about = About::new(
+        approval_id,
+        Open::link(crate::inbox_commands::conversation_link(&conversation_id)),
+    )
+    .offering(Offer::Review);
+    send_later(app, approval_id, move |app, state, ticket| {
         if !should_alert(&state.prefs(), Category::NeedsYou, window_state(app)) {
             return;
         }
         let title = conversation_title(app, &conversation_id);
-        let _ = deliver(
-            &Desktop(app),
+        let _ = hand_over(
+            app,
+            state,
+            ticket,
             Category::NeedsYou.as_str(),
+            about,
             &approval_notice(title.as_deref()),
         );
     });
@@ -920,6 +1351,7 @@ fn conversation_title(app: &AppHandle, conversation_id: &str) -> Option<String> 
 pub fn results_outcome(file_path: &str, file_name: &str, added: Option<usize>) -> Outcome {
     let name = one_line(file_name);
     let source = format!("results:{file_path}");
+    let open = Open::link(crate::inbox_commands::document_link(file_path));
     match added {
         Some(added) => Outcome::Finished(WorkDone {
             source,
@@ -933,6 +1365,7 @@ pub fn results_outcome(file_path: &str, file_name: &str, added: Option<usize>) -
                 },
             },
             summary: name,
+            open,
         }),
         None => Outcome::Problem {
             source,
@@ -940,6 +1373,7 @@ pub fn results_outcome(file_path: &str, file_name: &str, added: Option<usize>) -
                 title: "Results were not extracted".to_string(),
                 body: format!("{name}. Open the paper in Shodh to see why."),
             },
+            open,
         },
     }
 }
@@ -1055,6 +1489,7 @@ pub fn table_outcome(
                 body: name.clone(),
             },
             summary: name,
+            open: Open::link(InboxLink::new("workspaces", None)),
         })),
         JobOutcome::Failed { error } => {
             let body = if error.starts_with(SEARCH_FAILED) {
@@ -1132,13 +1567,50 @@ pub fn table_outcome(
     }
 }
 
-/// Announces a table fill's run end ([`table_outcome`]).
-pub fn announce_table(app: &AppHandle, notice: TableNotice) {
+/// The tables of the workspace `workspace_id`.
+fn tables_link(workspace_id: &str) -> Open {
+    Open::link(InboxLink::new(
+        "workspaces",
+        Some(json!({ "kind": "workspace", "workspaceId": workspace_id, "tab": "tables" })),
+    ))
+}
+
+fn table_subject(table_id: &str) -> String {
+    format!("table:{table_id}")
+}
+
+/// The user started table `table_id`'s fill again or cancelled it: what was
+/// told about it is out of date.
+pub fn table_answered(app: &AppHandle, table_id: &str) {
+    withdraw(app, &table_subject(table_id));
+}
+
+/// Announces the end of a run of table `table_id`'s fill ([`table_outcome`]);
+/// a click shows the tables of its workspace.
+pub fn announce_table(app: &AppHandle, table_id: &str, workspace_id: &str, notice: TableNotice) {
+    let about = About::new(table_subject(table_id), tables_link(workspace_id));
     match notice {
-        TableNotice::Finished(done) => work_finished(app, done),
-        TableNotice::NeedsYou(notice) => notify(app, Category::NeedsYou, notice.title, notice.body),
-        TableNotice::Problem { source, notice } => problem(app, source, notice.title, notice.body),
+        TableNotice::Finished(done) => work_finished(
+            app,
+            WorkDone {
+                open: about.open,
+                ..done
+            },
+        ),
+        TableNotice::NeedsYou(notice) => {
+            notify(app, Category::NeedsYou, about, notice.title, notice.body)
+        }
+        TableNotice::Problem { source, notice } => {
+            problem(app, source, about, notice.title, notice.body)
+        }
     }
+}
+
+const SUGGESTIONS_SUBJECT: &str = "memory:suggestions";
+
+/// No memory suggestion waits any more.
+pub fn memory_suggestions_answered(app: &AppHandle) {
+    withdraw(app, SUGGESTIONS_SUBJECT);
 }
 
 /// `waiting` new memory suggestions wait for the user.
@@ -1151,7 +1623,13 @@ pub fn memory_suggestions(app: &AppHandle, waiting: usize) {
     } else {
         format!("{waiting} new suggestions wait for you in the Inbox.")
     };
-    notify(app, Category::MemorySuggestions, "Memory suggestions", body);
+    notify(
+        app,
+        Category::MemorySuggestions,
+        About::new(SUGGESTIONS_SUBJECT, Open::Inbox),
+        "Memory suggestions",
+        body,
+    );
 }
 
 /// The learning model could not be used for the app's own work (learning
@@ -1160,6 +1638,13 @@ pub fn learning_failed(app: &AppHandle) {
     problem(
         app,
         "memory-learning",
+        About::new(
+            "memory-learning",
+            Open::Link {
+                link: InboxLink::new("settings", None),
+                kind: Some(InboxKind::Memory),
+            },
+        ),
         "Learning memories failed",
         "The learning model could not be reached. Shodh tries again later.",
     );
@@ -1173,10 +1658,15 @@ pub const TEST_BODY: &str =
 
 /// Shows the test notification through `sink`, regardless of the settings
 /// and of the window being focused (the user just clicked the button).
-pub fn send_test(sink: &dyn Deliver) -> Result<(), String> {
+fn send_test(center: &Mutex<Center>, sink: &dyn Deliver) -> Result<(), String> {
+    let about = About::new("app:test", Open::Window);
+    let ticket = lock(center).ticket(&about.subject);
     deliver(
+        center,
         sink,
         "test",
+        ticket,
+        about,
         &Notice {
             title: TEST_TITLE.to_string(),
             body: TEST_BODY.to_string(),
@@ -1191,21 +1681,54 @@ pub fn send_test(sink: &dyn Deliver) -> Result<(), String> {
 /// delay is the same on every platform.
 pub const TEST_DELAY: Duration = Duration::from_secs(5);
 
-/// Waits for `wait`, then sends the test through `sink`. Resolves once the
-/// notification was handed to the system (or refused).
-pub async fn send_test_after<D: Deliver>(
+/// Waits for `wait`, then runs `send`. Resolves once the notification was
+/// handed to the system (or refused).
+async fn send_test_after(
     wait: impl std::future::Future<Output = ()>,
-    sink: &D,
+    send: impl std::future::Future<Output = Result<(), String>>,
 ) -> Result<(), String> {
     wait.await;
-    send_test(sink)
+    send.await
+}
+
+/// Runs `ask` with the state and the outlet on the blocking pool.
+async fn with_outlet<T: Send + 'static>(
+    app: AppHandle,
+    ask: impl FnOnce(&NotificationState, &(dyn Deliver + Send + Sync)) -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<NotificationState>();
+        ask(&state, state.outlet(&app))
+    })
+    .await
+    .map_err(|e| format!("The system's notifications did not answer: {e}"))
 }
 
 /// Settings → Notifications → "Send a test notification": sent
 /// [`TEST_DELAY`] after the click; returns once it was handed to the system.
 #[tauri::command]
 pub async fn send_test_notification(app: AppHandle) -> Result<(), String> {
-    send_test_after(tokio::time::sleep(TEST_DELAY), &Desktop(&app)).await
+    let send = async {
+        with_outlet(app, |state, outlet| {
+            let _sending = lock(&state.sending);
+            send_test(&state.center, outlet)
+        })
+        .await?
+    };
+    send_test_after(tokio::time::sleep(TEST_DELAY), send).await
+}
+
+/// Whether the system shows Shodh's notifications, for Settings →
+/// Notifications.
+#[tauri::command]
+pub async fn notification_status(app: AppHandle) -> Result<Allowed, String> {
+    with_outlet(app, |_, outlet| outlet.allowed()).await
+}
+
+/// What the last click on a notification asked to show, once.
+#[tauri::command]
+pub fn take_notification_open(state: State<'_, NotificationState>) -> Option<Open> {
+    lock(&state.opened).take()
 }
 
 /// The system's notification settings page.
@@ -1355,6 +1878,7 @@ mod tests {
                 body: format!("{summary} body"),
             },
             summary: summary.to_string(),
+            open: Open::Inbox,
         }
     }
 
@@ -1394,7 +1918,7 @@ mod tests {
             ),
             WorkDecision::Hold { flush_in: None }
         );
-        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap();
+        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap().notice;
         assert_eq!(flushed.title, "3 folders finished indexing");
         assert_eq!(flushed.body, "Notes · Code · Thesis");
         assert_eq!(batch.flush(t0 + WORK_WINDOW), None, "nothing left");
@@ -1421,7 +1945,7 @@ mod tests {
             batch.add(t0 + Duration::from_secs(6), third),
             WorkDecision::Hold { flush_in: None }
         );
-        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap();
+        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap().notice;
         assert_eq!(flushed.body, "third", "a batch of one is shown as itself");
         // Ten seconds after that batch: held for the end of its window.
         let later = t0 + WORK_WINDOW + Duration::from_secs(10);
@@ -1455,7 +1979,7 @@ mod tests {
             batch.add(t0 + WORK_WINDOW, done("c", WorkKind::Answer, "C")),
             WorkDecision::Hold { flush_in: None }
         );
-        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap();
+        let flushed = batch.flush(t0 + WORK_WINDOW).unwrap().notice;
         assert_eq!(
             flushed.title,
             "1 folder finished indexing, 1 answer finished"
@@ -1518,7 +2042,7 @@ mod tests {
             Some("C:\\Users\\me\\secret.pdf: permission denied"),
         ));
         let (source, notice) = match failed {
-            Some(Outcome::Problem { source, notice }) => (source, notice),
+            Some(Outcome::Problem { source, notice, .. }) => (source, notice),
             other => panic!("a problem: {other:?}"),
         };
         assert_eq!(source, "indexing:src-1");
@@ -1793,24 +2317,161 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         shown: RefCell<Vec<(String, String)>>,
+        /// The key and buttons of each, as shown.
+        toasts: RefCell<Vec<(String, Vec<Action>)>>,
         fail: Option<String>,
+        buttons: bool,
     }
 
     impl Deliver for Recorder {
-        fn show(&self, title: &str, body: &str) -> Result<(), String> {
+        fn show(&self, toast: &Toast<'_>) -> Result<(), String> {
             if let Some(e) = &self.fail {
                 return Err(e.clone());
             }
             self.shown
                 .borrow_mut()
-                .push((title.to_string(), body.to_string()));
+                .push((toast.title.to_string(), toast.body.to_string()));
+            self.toasts
+                .borrow_mut()
+                .push((toast.key.to_string(), toast.actions.to_vec()));
             Ok(())
         }
+
+        fn buttons(&self) -> bool {
+            self.buttons
+        }
+    }
+
+    fn new_center() -> Mutex<Center> {
+        Mutex::new(Center::new("test"))
+    }
+
+    fn reminder() -> About {
+        About::new("reminder:t1", Open::Inbox).offering(Offer::Task {
+            task_id: "t1".into(),
+        })
+    }
+
+    fn send(center: &Mutex<Center>, sink: &Recorder, about: About) -> Result<(), String> {
+        let ticket = lock(center).ticket(&about.subject);
+        let notice = Notice {
+            title: "Reminder".into(),
+            body: "Call the bank".into(),
+        };
+        deliver(center, sink, "reminders", ticket, about, &notice)
+    }
+
+    #[test]
+    fn buttons_are_shown_only_where_they_work() {
+        let center = new_center();
+        let plain = Recorder::default();
+        send(&center, &plain, reminder()).unwrap();
+        let (key, actions) = plain.toasts.borrow()[0].clone();
+        assert!(actions.is_empty(), "text only");
+        // And a button it was never shown with is refused.
+        let done = center::payload(&key, Some(Action::Done.id()));
+        assert_eq!(lock(&center).press(&done), None);
+        assert_eq!(
+            lock(&center).press(&key),
+            Some(Effect::Open(Open::Inbox)),
+            "a click still opens it"
+        );
+
+        let full = Recorder {
+            buttons: true,
+            ..Recorder::default()
+        };
+        send(&center, &full, reminder()).unwrap();
+        let (key, actions) = full.toasts.borrow()[0].clone();
+        assert_eq!(actions, [Action::Done, Action::Snooze]);
+        let snooze = center::payload(&key, Some(Action::Snooze.id()));
+        assert!(matches!(
+            lock(&center).press(&snooze),
+            Some(Effect::Snooze { task_id, .. }) if task_id == "t1"
+        ));
+    }
+
+    #[test]
+    fn snooze_says_how_long() {
+        let minutes = crate::reminders::DEFAULT_SNOOZE_MINUTES;
+        assert_eq!(Action::Snooze.label(), format!("Snooze {minutes} min"));
+    }
+
+    #[test]
+    fn a_withdrawn_or_refused_notification_is_not_kept() {
+        let center = new_center();
+        let sink = Recorder::default();
+        let ticket = lock(&center).ticket("reminder:t1");
+        lock(&center).withdraw("reminder:t1");
+        let notice = approval_notice(None);
+        deliver(&center, &sink, "reminders", ticket, reminder(), &notice).unwrap();
+        assert!(
+            sink.shown.borrow().is_empty(),
+            "handled before it was shown"
+        );
+
+        let refusing = Recorder {
+            fail: Some("no bus".into()),
+            ..Recorder::default()
+        };
+        assert!(send(&center, &refusing, reminder()).is_err());
+        assert_eq!(lock(&center).withdraw("reminder:t1"), None);
+    }
+
+    #[test]
+    fn a_batch_leads_to_what_its_work_shares() {
+        let t0 = Instant::now();
+        let answer = |id: &str| answer_outcome(id, RunStatus::Completed, None).unwrap();
+        let mut batch = WorkBatch::default();
+        batch.add(t0, answer("c0"));
+        batch.add(t0, answer("c1"));
+        let one = batch.flush(t0 + WORK_WINDOW).unwrap();
+        assert_eq!(one.about.subject, "answer:c1");
+        assert_eq!(one.about.open, answer("c1").open);
+
+        batch.add(t0 + WORK_WINDOW, answer("c1"));
+        batch.add(t0 + WORK_WINDOW, answer("c2"));
+        batch.add(t0 + WORK_WINDOW, answer("c3"));
+        batch.withdraw("answer:c3");
+        let two = batch.flush(t0 + WORK_WINDOW * 2).unwrap();
+        assert_eq!(two.about.subject, BATCH_SUBJECT);
+        assert_eq!(two.about.open, Open::link(InboxLink::new("ask", None)));
+        assert_eq!(two.sources, ["answer:c1", "answer:c2"]);
+        assert_eq!(two.notice.title, "2 answers finished");
+    }
+
+    #[test]
+    fn outcomes_open_what_they_are_about() {
+        let link = |outcome: Outcome| match outcome {
+            Outcome::Finished(WorkDone { open, .. }) | Outcome::Problem { open, .. } => open,
+        };
+        assert_eq!(
+            link(results_outcome("C:/p/a.pdf", "a.pdf", Some(1))),
+            Open::link(crate::inbox_commands::document_link("C:/p/a.pdf"))
+        );
+        let failed = Err("x".to_string());
+        assert_eq!(
+            link(indexing_result_outcome(
+                "indexing:s".into(),
+                "C:/d",
+                &failed
+            )),
+            Open::link(InboxLink::new(
+                "library",
+                Some(json!({ "kind": "source", "sourceId": "s" }))
+            ))
+        );
+        let file = "indexing-file:C:/d/a.pdf".to_string();
+        assert_eq!(
+            link(indexing_result_outcome(file, "C:/d/a.pdf", &failed)),
+            Open::link(crate::inbox_commands::document_link("C:/d/a.pdf"))
+        );
     }
 
     #[tokio::test]
     async fn the_test_notification_is_sent_only_after_the_wait() {
         assert_eq!(TEST_DELAY, Duration::from_secs(5));
+        let center = new_center();
         let recorder = Recorder::default();
         let waited = std::cell::Cell::new(false);
         let wait = async {
@@ -1820,7 +2481,9 @@ mod tests {
             );
             waited.set(true);
         };
-        send_test_after(wait, &recorder).await.unwrap();
+        send_test_after(wait, async { send_test(&center, &recorder) })
+            .await
+            .unwrap();
         assert!(waited.get());
         assert_eq!(
             recorder.shown.borrow().as_slice(),
@@ -1830,14 +2493,17 @@ mod tests {
             fail: Some("no executable path".into()),
             ..Recorder::default()
         };
-        let error = send_test_after(async {}, &refusing).await.unwrap_err();
+        let error = send_test_after(async {}, async { send_test(&center, &refusing) })
+            .await
+            .unwrap_err();
         assert!(error.contains("did not accept"), "{error}");
     }
 
     #[test]
     fn the_test_notification_is_sent_as_is_and_a_refusal_is_reported() {
+        let center = new_center();
         let recorder = Recorder::default();
-        send_test(&recorder).unwrap();
+        send_test(&center, &recorder).unwrap();
         assert_eq!(
             recorder.shown.borrow().as_slice(),
             &[(TEST_TITLE.to_string(), TEST_BODY.to_string())]
@@ -1846,7 +2512,7 @@ mod tests {
             fail: Some("no executable path".into()),
             ..Recorder::default()
         };
-        let error = send_test(&refusing).unwrap_err();
+        let error = send_test(&center, &refusing).unwrap_err();
         assert!(error.contains("did not accept"), "{error}");
         assert!(error.contains("no executable path"), "{error}");
     }

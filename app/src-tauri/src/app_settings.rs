@@ -979,7 +979,8 @@ pub fn denied_reason(key: &str) -> Option<&'static str> {
 /// Library sharing is off for the same reason, until the user turns it on again.
 /// Desktop control is off with no app allowed and its mode back to Ask, as the
 /// missing change may have narrowed it. The daily review's model help is off, and
-/// the automations Shodh suggested run with a model on this computer.
+/// the automations Shodh suggested run with a model on this computer. Shodh does not look in
+/// the mailbox by itself until the user turns that on again.
 /// Keys found in the environment are not copied into the credential store
 /// again: a key the user removed stays removed.
 fn recovered(mut settings: AppSettings) -> AppSettings {
@@ -989,6 +990,9 @@ fn recovered(mut settings: AppSettings) -> AppSettings {
     settings.desktop_control = DesktopControlPrefs::default();
     settings.review = ReviewPrefs::default();
     settings.notices.cloud_model = false;
+    if let Some(account) = &mut settings.connectors.email.account {
+        account.watch = false;
+    }
     settings
 }
 
@@ -1177,7 +1181,7 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::phone_link::settings_changed(app, settings);
     crate::library_share::settings_changed(app);
     // A brief at another time, or a kind turned on.
-    crate::notices::look_soon(app);
+    crate::notices::settings_changed(app);
     // Local-only mode switched on closes connections to MCP servers on other
     // computers and a preview that may reach the internet.
     crate::mcp_commands::settings_changed(app, settings);

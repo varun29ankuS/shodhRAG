@@ -22,9 +22,9 @@ export const QUIET = cn(BUTTON, 'bg-shodh-raised text-shodh-text-secondary hover
 export const PRIMARY = cn(BUTTON, 'bg-shodh-accent text-shodh-on-accent font-semibold hover:bg-shodh-accent-hover');
 export const FIELD = cn('rounded-lg bg-shodh-raised px-3 text-body text-shodh-text placeholder:text-shodh-text-muted', FOCUS_RING);
 
-/** The row's columns. The line needs room: in a narrow window it goes, and the name has it. */
-export const NAME_COLUMN = 'min-w-0 flex-1 [@media(min-width:860px)]:flex-none [@media(min-width:860px)]:w-52 [@media(min-width:1100px)]:w-60';
-export const LINE_COLUMN = 'hidden [@media(min-width:860px)]:block flex-1 min-w-0';
+/** The row's columns. The line needs room for its days' names: in a narrow window it goes, and the name has it. */
+export const NAME_COLUMN = 'min-w-0 flex-1 [@media(min-width:1000px)]:flex-none [@media(min-width:1000px)]:w-44 [@media(min-width:1100px)]:w-60';
+export const LINE_COLUMN = 'hidden [@media(min-width:1000px)]:block flex-1 min-w-0';
 export const STATUS_COLUMN = 'w-32 shrink-0';
 export const SWITCH_COLUMN = 'w-9 shrink-0';
 export const ROW_GAP = 'gap-5';

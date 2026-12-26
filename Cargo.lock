@@ -8048,6 +8048,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -10673,6 +10675,7 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "objc2-user-notifications",
  "pulldown-cmark",
  "qrcode",
  "regex",
@@ -10707,7 +10710,9 @@ dependencies = [
  "walkdir",
  "webview2-com",
  "windows 0.58.0",
+ "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-registry",
  "zbus 5.14.0",
  "zip",
 ]

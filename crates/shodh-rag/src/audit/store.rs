@@ -1066,8 +1066,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
         // notification: the day's budget is counted from them. A `quiet` row was there
         // before Shodh began to look, and is never shown. `notice_no` keeps the user's No
         // by kind and subject, apart from the notices, which are pruned. `notice_look`
-        // says when each source was last looked at. The kinds are checked by the app, so
-        // a new one needs no rebuilt table.
+        // says when each source was last looked at. `notice_written_to` has the addresses the
+        // user has sent mail to, as looked up in the mailbox (named by a hash) for a letter
+        // that waits: addresses only. The kinds are checked by the app, so a new one needs
+        // no rebuilt table.
         // Created only if absent, so the step can be applied again safely.
         "CREATE TABLE IF NOT EXISTS notice (
             id TEXT PRIMARY KEY,
@@ -1096,6 +1098,11 @@ const MIGRATIONS: &[(i64, &str)] = &[
         CREATE TABLE IF NOT EXISTS notice_look (
             source TEXT PRIMARY KEY,
             looked_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notice_written_to (
+            mailbox TEXT NOT NULL,
+            address TEXT NOT NULL,
+            PRIMARY KEY (mailbox, address)
         );",
     ),
 ];
@@ -3115,13 +3122,19 @@ mod tests {
         conn.execute_batch(
             "INSERT INTO notice_no (kind, subject_key, said_at) VALUES ('clash', 'c', 's');
              INSERT INTO notice_look (source, looked_at) VALUES ('clash', 'l');
+             INSERT INTO notice_written_to (mailbox, address) VALUES ('m', 'a');
              DELETE FROM schema_version WHERE version >= 28;",
         )
         .unwrap();
         drop(conn);
         drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
         let conn = raw(&dir);
-        for (table, wanted) in [("notice", 2), ("notice_no", 1), ("notice_look", 1)] {
+        for (table, wanted) in [
+            ("notice", 2),
+            ("notice_no", 1),
+            ("notice_look", 1),
+            ("notice_written_to", 1),
+        ] {
             let rows: i64 = conn
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap();

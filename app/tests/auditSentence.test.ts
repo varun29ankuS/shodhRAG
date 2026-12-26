@@ -236,6 +236,8 @@ const ENTRIES: readonly DescribedEvent[] = [
   })),
   // The email connector: what went out and to whom, never the words
   { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], cc: [], bcc: ['meera@example.com'], files: 1, ok: true } },
+  { eventType: 'email', payload: { action: 'look', ok: true, error: null } },
+  { eventType: 'email', payload: { action: 'look', ok: false, error: 'wrong_password' } },
   { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], ok: false, error: 'offline' } },
   { eventType: 'email', payload: { action: 'sent_copy', ok: false, error: 'timeout' } },
   { eventType: 'email', payload: { action: 'save_draft', to: ['ravi@example.com'], ok: true } },

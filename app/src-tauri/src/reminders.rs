@@ -24,13 +24,15 @@
 //!   reminder [`LATE_AFTER_MINUTES`] late, they are told the same way, in one
 //!   notification ([`after_sleep`]); one late reminder rings as usual.
 //!
-//! Notifications go through [`crate::notifications`] (category: reminders).
-//! What Windows supports (tauri-plugin-notification 2.3, desktop): a title
-//! and a body. The plugin's action types and click callbacks are mobile
-//! only, so a toast cannot carry Snooze / Mark done buttons and clicking it
-//! does not reach the app. Those actions live in the in-app reminder toast
-//! ([`REMINDER_FIRED_EVENT`]), which waits until the window is shown again.
+//! Notifications go through [`crate::notifications`] (category: reminders). A
+//! click opens the task; where the system has buttons, a reminder that rings
+//! has Done and Snooze ([`answer`]). The in-app reminder toast
+//! ([`REMINDER_FIRED_EVENT`]) has the same answers and waits until the window
+//! is shown again. Whichever is used, or when the task is done, moved or
+//! deleted anywhere else, the next plan takes the notification back and tells
+//! the window ([`REMINDER_SETTLED_EVENT`]).
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -47,6 +49,7 @@ use crate::calendar_commands::CALENDAR_CHANGED_EVENT;
 use crate::calendar_store::{
     parse_reminder, CalendarData, CalendarError, CalendarStore, REMINDER_FORMAT,
 };
+use crate::notifications::{About, Category, Offer, Open};
 use crate::system_jobs::{SystemWork, WorkDone};
 
 /// Snooze length when the UI does not say.
@@ -56,6 +59,9 @@ pub const MAX_SNOOZE_MINUTES: u32 = 24 * 60;
 
 /// Emitted with a [`DueReminder`] when a reminder rings.
 pub const REMINDER_FIRED_EVENT: &str = "reminder-fired";
+/// Emitted with the id of a task whose reminder rang and waits no more: it was
+/// answered, or the task was done, moved or deleted.
+pub const REMINDER_SETTLED_EVENT: &str = "reminder-settled";
 /// Emitted with the list of [`DueReminder`]s missed while the app was closed.
 pub const REMINDERS_MISSED_EVENT: &str = "reminders-missed";
 
@@ -227,6 +233,8 @@ pub struct ReminderState {
     planner: tokio::sync::Mutex<Planner>,
     missed: Mutex<Vec<DueReminder>>,
     launch: Mutex<LaunchMissed>,
+    /// Tasks whose reminder rang in this run and still waits for an answer.
+    ringing: Mutex<HashSet<String>>,
 }
 
 /// What the plans of this launch carry from one to the next.
@@ -252,6 +260,7 @@ impl Default for ReminderState {
             }),
             missed: Mutex::new(Vec::new()),
             launch: Mutex::new(LaunchMissed::default()),
+            ringing: Mutex::new(HashSet::new()),
         }
     }
 }
@@ -304,8 +313,25 @@ async fn mark_fired(store: &CalendarStore, reminder: &DueReminder) -> bool {
 /// A desktop notification of the reminders category: shown while the window is not
 /// in front (the in-app reminder toast covers it otherwise) and the user has not
 /// turned reminders off in Settings → Notifications.
-fn notify(app: &AppHandle, title: &str, body: &str) {
-    crate::notifications::notify(app, crate::notifications::Category::Reminders, title, body);
+fn notify(app: &AppHandle, about: About, title: &str, body: &str) {
+    crate::notifications::notify(app, Category::Reminders, about, title, body);
+}
+
+/// Inbox id of a task's reminder, and what its notification is about.
+pub fn item_id(task_id: &str) -> String {
+    format!("reminder:{task_id}")
+}
+
+/// Open shows the task.
+pub fn task_link(task_id: &str) -> InboxLink {
+    InboxLink::new(
+        "tasks",
+        Some(serde_json::json!({ "kind": "calendar", "taskId": task_id })),
+    )
+}
+
+fn about_task(task_id: &str) -> About {
+    About::new(item_id(task_id), Open::link(task_link(task_id)))
 }
 
 fn due_text(reminder: &DueReminder) -> String {
@@ -319,7 +345,7 @@ fn due_text(reminder: &DueReminder) -> String {
 /// it waits for the user until dismissed; Open shows the task.
 pub fn inbox_item(reminder: &DueReminder, missed: bool) -> NewInboxItem {
     NewInboxItem {
-        id: format!("reminder:{}", reminder.task_id),
+        id: item_id(&reminder.task_id),
         kind: InboxKind::Reminder,
         status: InboxStatus::NeedsYou,
         title: reminder.title.clone(),
@@ -329,11 +355,45 @@ pub fn inbox_item(reminder: &DueReminder, missed: bool) -> NewInboxItem {
             (false, Some(due)) => format!("Reminder, due {}", due.replace('T', " ")),
             (false, None) => "Reminder".to_string(),
         }),
-        link: Some(InboxLink::new(
-            "tasks",
-            Some(serde_json::json!({ "kind": "calendar", "taskId": reminder.task_id })),
-        )),
+        link: Some(task_link(&reminder.task_id)),
         data: serde_json::json!({ "taskId": reminder.task_id }),
+    }
+}
+
+fn now_ringing(app: &AppHandle, task_id: &str) {
+    if let Some(state) = app.try_state::<ReminderState>() {
+        state
+            .ringing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.to_string());
+    }
+}
+
+/// Whether the reminder of `task_id` rang and still waits: the task is open and
+/// its reminder was not snoozed or moved since.
+fn still_rings(data: &CalendarData, task_id: &str) -> bool {
+    data.tasks.iter().any(|t| {
+        t.id == task_id
+            && !crate::calendar_store::is_closed(&t.status)
+            && t.reminder_fired_at.is_some()
+    })
+}
+
+/// Takes back what is shown for the reminders that wait no more in `data`.
+fn settle(app: &AppHandle, state: &ReminderState, data: &CalendarData) {
+    let settled: Vec<String> = {
+        let mut ringing = state.ringing.lock().unwrap_or_else(|e| e.into_inner());
+        let (kept, settled): (HashSet<String>, HashSet<String>) =
+            ringing.drain().partition(|id| still_rings(data, id));
+        *ringing = kept;
+        settled.into_iter().collect()
+    };
+    for task_id in settled {
+        crate::notifications::withdraw(app, &item_id(&task_id));
+        if let Err(e) = app.emit(REMINDER_SETTLED_EVENT, &task_id) {
+            tracing::warn!(error = %e, "could not emit {}", REMINDER_SETTLED_EVENT);
+        }
     }
 }
 
@@ -341,7 +401,15 @@ async fn ring(app: &AppHandle, store: &CalendarStore, reminder: DueReminder) {
     if !mark_fired(store, &reminder).await {
         return;
     }
-    notify(app, "Reminder", &due_text(&reminder));
+    now_ringing(app, &reminder.task_id);
+    notify(
+        app,
+        about_task(&reminder.task_id).offering(Offer::Task {
+            task_id: reminder.task_id.clone(),
+        }),
+        "Reminder",
+        &due_text(&reminder),
+    );
     crate::inbox_commands::post(app, inbox_item(&reminder, false)).await;
     if let Err(e) = app.emit(REMINDER_FIRED_EVENT, &reminder) {
         tracing::warn!(error = %e, "could not emit {}", REMINDER_FIRED_EVENT);
@@ -402,6 +470,9 @@ pub fn report_launch(app: &AppHandle, part: LaunchPart, list: Vec<DueReminder>) 
     announce_missed(app, &state, "Missed while Shodh was closed", recorded);
 }
 
+/// What the notification of several missed reminders is about.
+const MISSED_SUBJECT: &str = "reminders:missed";
+
 /// One desktop notification titled `title` for every reminder of `recorded`, which join
 /// the in-app list of missed reminders.
 fn announce_missed(
@@ -420,7 +491,15 @@ fn announce_missed(
         },
         many => format!("{} reminders. Open Shodh to see them.", many.len()),
     };
-    notify(app, title, &body);
+    let about = match recorded.as_slice() {
+        [one] if one.repeat.is_none() => {
+            now_ringing(app, &one.task_id);
+            about_task(&one.task_id)
+        }
+        [one] => About::new(MISSED_SUBJECT, Open::link(task_link(&one.task_id))),
+        _ => About::new(MISSED_SUBJECT, Open::Inbox),
+    };
+    notify(app, about, title, &body);
     let list = {
         let mut kept = state.missed.lock().unwrap_or_else(|e| e.into_inner());
         kept.extend(recorded);
@@ -494,6 +573,7 @@ pub async fn system_plan(app: &AppHandle) -> WorkDone {
     match data {
         Ok(data) => {
             planner.failures = 0;
+            settle(app, &state, &data);
             let now = Utc::now();
             let plan = plan(
                 pending(&data, &chrono::Local),
@@ -557,12 +637,13 @@ pub fn list_missed_reminders(state: State<'_, ReminderState>) -> Vec<DueReminder
 
 /// The user has seen the missed reminders.
 #[tauri::command]
-pub fn dismiss_missed_reminders(state: State<'_, ReminderState>) {
-    state
-        .missed
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+pub fn dismiss_missed_reminders(app: AppHandle, state: State<'_, ReminderState>) {
+    crate::notifications::withdraw(&app, MISSED_SUBJECT);
+    let missed = std::mem::take(&mut *state.missed.lock().unwrap_or_else(|e| e.into_inner()));
+    // A single one was announced as its task's own.
+    for reminder in missed {
+        crate::notifications::withdraw(&app, &item_id(&reminder.task_id));
+    }
 }
 
 /// Ring a task's reminder again in `minutes` (default 10, at most a day).
@@ -591,6 +672,47 @@ pub async fn snooze_reminder(
     }
     wake(&app);
     Ok(task)
+}
+
+/// How a reminder was answered from its notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Done,
+    Snooze,
+}
+
+/// Answers the reminder of `task_id` as the in-app toast does: Done completes the task
+/// as the user's change, Snooze rings again in [`DEFAULT_SNOOZE_MINUTES`]. Nothing
+/// happens when the reminder waits no more (the task was done, moved or deleted since
+/// the notification was shown).
+pub async fn answer(app: &AppHandle, task_id: &str, answer: Answer) -> Result<(), String> {
+    let dir = crate::profile::app_data_dir(app)
+        .map_err(|e| format!("Failed to get app data directory: {e}"))?;
+    let data = load(&CalendarStore::in_dir(&dir))
+        .await
+        .map_err(|e| e.to_string())?;
+    if !still_rings(&data, task_id) {
+        return Ok(());
+    }
+    match answer {
+        Answer::Done => {
+            crate::calendar_commands::update_task_as(
+                app,
+                &app.state::<crate::workspace_commands::WorkspaceState>(),
+                &crate::task_db::Actor::user(),
+                task_id,
+                &crate::calendar_store::TaskPatch {
+                    status: Some("completed".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+        Answer::Snooze => {
+            snooze_reminder(app.clone(), task_id.to_string(), None).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -624,6 +746,28 @@ mod tests {
             .unwrap();
         }
         data
+    }
+
+    #[test]
+    fn a_reminder_waits_until_its_task_is_done_moved_or_deleted() {
+        let mut data = data_with(&[("Call the bank", Some("2026-10-22T09:00"))]);
+        let id = data.tasks[0].id.clone();
+        assert!(!still_rings(&data, &id), "it did not ring yet");
+        let rang = |data: &mut CalendarData| {
+            data.tasks[0].reminder_fired_at = Some("2026-10-22T09:00:00Z".into());
+        };
+        rang(&mut data);
+        assert!(still_rings(&data, &id));
+        data.snooze_reminder(&id, local(2026, 10, 22, 9, 10))
+            .unwrap();
+        assert!(!still_rings(&data, &id), "snoozed");
+        rang(&mut data);
+        for closed in ["completed", "canceled"] {
+            data.tasks[0].status = closed.into();
+            assert!(!still_rings(&data, &id), "{closed}");
+        }
+        data.tasks.clear();
+        assert!(!still_rings(&data, &id), "deleted");
     }
 
     #[test]

@@ -734,6 +734,8 @@ function emailEvent(p: Record<string, unknown>): EventSentence {
   const why = reason ? [text(humanize(reason).toLowerCase())] : [];
   const whom = to.length > 0 ? [strong(clip(to.join(', '), 120))] : [];
   switch (p.action) {
+    case 'look':
+      return sentence('connector', ok ? 'Looked in the mailbox' : 'Could not look in the mailbox', join([why]));
     case 'send':
       return sentence('connector', ok ? 'Sent an email' : 'Email not sent', join([whom, why]));
     case 'sent_copy':

@@ -8,9 +8,10 @@
 //! [`inbox_list`] reads them where they are kept and merges them in. Every change is broadcast as [`INBOX_CHANGED_EVENT`].
 //!
 //! Desktop notifications go through [`crate::notifications`]: the agent event forwarder
-//! announces an approval there (title and body only; Approve / Deny live in the Inbox
-//! and in the chat), and [`post`] hands it every item, so a folder's indexing or sync
-//! that ended is announced as finished work or a problem.
+//! announces an approval there (its one button, Review, opens the conversation; Approve /
+//! Deny live in the Inbox and in the chat), and [`post`] hands it every item, so a folder's
+//! indexing or sync that ended is announced as finished work or a problem. A notification
+//! is about the same id as its item, so an item that goes takes it back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,6 +117,7 @@ pub async fn post(app: &AppHandle, item: NewInboxItem) {
 
 /// Removes an item (it was answered elsewhere) and tells the Inbox.
 pub async fn resolve(app: &AppHandle, id: String) {
+    crate::notifications::withdraw(app, &id);
     let state = app.state::<InboxState>().inner().clone();
     match state.run(move |store| store.remove(&id)).await {
         Ok(true) => broadcast(app),
@@ -127,6 +129,7 @@ pub async fn resolve(app: &AppHandle, id: String) {
 /// Removes the items of `kind` whose id starts with `prefix`, and tells the Inbox
 /// when any went.
 pub async fn resolve_prefixed(app: &AppHandle, kind: InboxKind, prefix: String) {
+    crate::notifications::withdraw_prefixed(app, &prefix);
     let state = app.state::<InboxState>().inner().clone();
     match state
         .run(move |store| store.remove_prefixed(kind, &prefix))
@@ -142,6 +145,7 @@ pub async fn resolve_prefixed(app: &AppHandle, kind: InboxKind, prefix: String) 
 pub async fn resolve_session_approvals(app: &AppHandle, session_id: &str) {
     let state = app.state::<InboxState>().inner().clone();
     let prefix = approval_prefix(session_id);
+    crate::notifications::withdraw_prefixed(app, &prefix);
     match state
         .run(move |store| store.remove_prefixed(InboxKind::Approval, &prefix))
         .await
@@ -443,6 +447,7 @@ pub async fn inbox_dismiss(
     app: AppHandle,
     inbox: State<'_, InboxState>,
 ) -> Result<bool, String> {
+    crate::notifications::withdraw(&app, &id);
     let removed = inbox.run(move |store| store.remove(&id)).await?;
     if removed {
         broadcast(&app);

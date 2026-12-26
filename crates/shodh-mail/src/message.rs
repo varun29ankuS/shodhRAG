@@ -156,6 +156,30 @@ pub fn headers(raw: &[u8]) -> Headers {
     with_parsed(raw, true, headers_of).unwrap_or_default()
 }
 
+/// Whether the message's headers say that it went to a list or that no person sent it. One
+/// that cannot be parsed counts as such: nobody is asked to answer it.
+pub fn is_automatic(raw: &[u8]) -> bool {
+    with_parsed(raw, true, |parsed| {
+        // By name alone: a list's own name may be in any charset.
+        let of_a_list = parsed.headers().iter().any(|header| {
+            let name = header.name.as_str();
+            name.eq_ignore_ascii_case("List-Id") || name.eq_ignore_ascii_case("List-Unsubscribe")
+        });
+        of_a_list
+            || parsed.headers_raw().any(|(name, value)| {
+                // The value's first word, without what may follow it: `auto-replied; owner=...`.
+                let value = value.trim().to_ascii_lowercase();
+                let word = value.split([';', ' ', '\t', '(']).next().unwrap_or("");
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "precedence" => matches!(word, "bulk" | "list" | "junk"),
+                    "auto-submitted" => word != "no",
+                    _ => false,
+                }
+            })
+    })
+    .unwrap_or(true)
+}
+
 /// Read a message. `complete` is false when `raw` is only its beginning. A message no parser
 /// can read is an empty one, never an error: broken mail is ordinary.
 pub fn read(raw: &[u8], complete: bool) -> Message {
@@ -384,6 +408,40 @@ mod tests {
         assert_eq!(m.body, "कल मिलता हूँ");
         assert!(!m.cut && m.hidden == 0);
         assert_eq!(headers(&raw), m.headers);
+    }
+
+    #[test]
+    fn mail_of_a_list_or_a_machine_says_so_in_its_headers() {
+        let with = |header: &str| {
+            msg(&format!(
+                "From: a@example.com\n{header}Subject: Hi\n\nHello\n"
+            ))
+        };
+        for header in [
+            "List-Unsubscribe: <mailto:off@example.com>\n",
+            "LIST-ID: Readers <readers.example.com>\n",
+            "Precedence: bulk\n",
+            "Precedence: List\n",
+            "Auto-Submitted: auto-generated\n",
+            "auto-submitted: auto-replied; owner-email=\"a@example.com\"\n",
+        ] {
+            assert!(is_automatic(&with(header)), "{header}");
+        }
+        for header in [
+            "",
+            "Auto-Submitted: no\n",
+            "Auto-Submitted: No (a person)\n",
+            "Precedence: first-class\n",
+            "X-Note: List-Id\n",
+        ] {
+            assert!(!is_automatic(&with(header)), "{header}");
+        }
+        let mut latin = msg("From: a@example.com\nList-Id: Caf");
+        latin.extend(b"\xe9 <cafe.example.com>\r\n\r\nHello\r\n");
+        assert!(is_automatic(&latin), "a name in an old charset");
+        let said = msg("From: a@example.com\n\nList-Id: <in.the.text>\n");
+        assert!(!is_automatic(&said), "what the text says is no header");
+        assert!(is_automatic(b""), "what cannot be read");
     }
 
     #[test]

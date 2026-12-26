@@ -5,6 +5,7 @@ import { notify } from '../../lib/notify';
 import { formatDate } from '../../i18n/format';
 import { tr } from '../../i18n/tr';
 import { StaleNotice } from '../../components/ui/StaleNotice';
+import { SwitchRow } from '../../components/PrivacySettings';
 import { emailApi } from './emailApi';
 import {
   GMAIL_IMAP_PAGE,
@@ -194,11 +195,32 @@ function OverviewTab({ status, onStatus }: { status: EmailStatus; onStatus: (s: 
         )}
       </Section>
 
+      <Section title={tr('connectors.emailPage.byItself')}>
+        <SwitchRow
+          label={tr('connectors.emailPage.watch')}
+          checked={status.watch}
+          disabled={busy || status.state === 'local_only'}
+          onChange={on => void run(() => emailApi.setWatch(on), tr('connectors.emailPage.watchFailed'))}
+        />
+        {status.watchStopped && (
+          <div role="status" className="flex flex-wrap items-center gap-2 text-small text-shodh-warning">
+            {tr('connectors.emailPage.watchStopped')}
+            {/* With a problem on the page, its card has the way on. */}
+            {!problem && status.state !== 'local_only' && (
+              <button type="button" className={OUTLINE_BUTTON} disabled={busy} onClick={() => void run(() => emailApi.retry(), tr('connectors.emailPage.retryFailed'))}>
+                {tr('connectors.emailAction.retry')}
+              </button>
+            )}
+          </div>
+        )}
+      </Section>
+
       <Section title={tr('connectors.emailPage.rules')}>
         <ul className="m-0 ps-5 list-disc flex flex-col gap-1 text-small text-shodh-text-secondary max-w-[70ch]">
           <li>{tr('connectors.emailPage.ruleSend')}</li>
           <li>{tr('connectors.emailPage.ruleChange')}</li>
           <li>{tr('connectors.emailPage.ruleCopy')}</li>
+          <li>{tr('connectors.emailPage.ruleWatch')}</li>
           <li>{tr('connectors.emailPage.cloudModel')}</li>
         </ul>
       </Section>

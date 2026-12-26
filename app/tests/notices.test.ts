@@ -66,6 +66,18 @@ test('what this build cannot read is not a notice', () => {
   assert.deepEqual(kept?.evidence, [{ kind: 'mail', id: 'm1', parent: null, label: '', at: null }]);
 });
 
+test('a waiting mail shows who wrote and the subject when they are known', () => {
+  const item = itemOf({ kind: 'mail_waiting', since: AT }, [{ kind: 'mail', id: '1.7.INBOX', label: '', at: AT }]);
+  const since = `Since ${momentWords(Date.parse(AT), NOW)}`;
+  const before = noticeOf(item);
+  assert.ok(before);
+  assert.equal(noticeWords(before.facts, NOW).detail, since, 'not looked at since the start');
+  const known = noticeOf({ ...item, data: { ...item.data, mail: { from: 'Asha Rao', subject: 'Draft' } } });
+  assert.ok(known);
+  assert.equal(noticeWords(known.facts, NOW).detail, `Asha Rao · ${since}`);
+  assert.equal(evidenceWords(known.evidence[0], NOW), 'Draft');
+});
+
 test('evidence opens where it is, by a target the app knows', () => {
   const of = (kind: Evidence['kind'], parent: string | null = null): Evidence => ({ kind, id: 'x', parent, label: 'L', at: AT });
   for (const evidence of [of('task'), of('event'), of('file'), of('chat', 'c1'), of('run', 'a1')]) {

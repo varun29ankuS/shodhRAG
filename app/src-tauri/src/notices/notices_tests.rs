@@ -14,6 +14,9 @@ use crate::task_repeat::testing::{local, TestClock};
 pub(super) struct FakeHost {
     pub prefs: Mutex<Option<NoticePrefs>>,
     pub notified: Mutex<Vec<(Category, String, String)>>,
+    /// The Inbox items told on the desktop, and those taken back.
+    pub told: Mutex<Vec<String>>,
+    pub withdrawn: Mutex<Vec<String>>,
     pub calendar: Mutex<CalendarData>,
     pub linked: Mutex<Linked>,
     pub library: Mutex<Vec<Hit>>,
@@ -26,6 +29,9 @@ pub(super) struct FakeHost {
     pub made: Mutex<Vec<Draft>>,
     pub turned_off: Mutex<Vec<String>>,
     pub fails: Mutex<bool>,
+    /// The mailbox to look in, gone once a sign-in was refused; and what came of the looks.
+    pub mailbox: Mutex<Option<Mailbox>>,
+    pub looks: Mutex<Vec<Result<(), MailError>>>,
 }
 
 impl Default for FakeHost {
@@ -33,6 +39,8 @@ impl Default for FakeHost {
         Self {
             prefs: Mutex::new(Some(NoticePrefs::default())),
             notified: Mutex::default(),
+            told: Mutex::default(),
+            withdrawn: Mutex::default(),
             calendar: Mutex::default(),
             linked: Mutex::default(),
             library: Mutex::default(),
@@ -43,6 +51,8 @@ impl Default for FakeHost {
             made: Mutex::default(),
             turned_off: Mutex::default(),
             fails: Mutex::default(),
+            mailbox: Mutex::default(),
+            looks: Mutex::default(),
         }
     }
 }
@@ -53,9 +63,14 @@ impl NoticeHost for FakeHost {
         self.prefs.lock().unwrap().clone()
     }
 
-    fn notify(&self, category: Category, title: &str, body: String) {
+    fn notify(&self, category: Category, item: String, title: &str, body: String) {
         let told = (category, title.to_string(), body);
         self.notified.lock().unwrap().push(told);
+        self.told.lock().unwrap().push(item);
+    }
+
+    fn withdraw(&self, item: &str) {
+        self.withdrawn.lock().unwrap().push(item.to_string());
     }
 
     fn changed(&self) {}
@@ -101,6 +116,17 @@ impl NoticeHost for FakeHost {
     async fn turn_off(&self, automation: &str) -> Result<(), String> {
         self.turned_off.lock().unwrap().push(automation.to_string());
         Ok(())
+    }
+
+    async fn mailbox(&self) -> Result<Option<Mailbox>, String> {
+        Ok(self.mailbox.lock().unwrap().clone())
+    }
+
+    async fn mail_looked(&self, result: Result<(), MailError>) {
+        if result.as_ref().is_err_and(MailError::needs_sign_in) {
+            *self.mailbox.lock().unwrap() = None;
+        }
+        self.looks.lock().unwrap().push(result);
     }
 }
 
@@ -289,6 +315,36 @@ async fn a_no_is_final_until_it_is_taken_back() {
     assert_eq!(e.notices.say(again, &prefs).await, Ok(INBOX_ONLY));
 }
 
+/// What is over is not left on the desktop, however it ended.
+#[tokio::test]
+async fn a_notice_that_is_over_is_taken_back_from_the_desktop() {
+    let e = env_at(local(2026, 12, 14, 9, 0));
+    let prefs = NoticePrefs::default();
+    let soon = local(2026, 12, 14, 10, 0);
+    for subject in ["refused", "ended", "over"] {
+        e.notices.say(clash(subject, soon), &prefs).await.unwrap();
+    }
+    let told = e.host.told.lock().unwrap().clone();
+    let shown = e.notices.shown().await.unwrap();
+    let listed: HashSet<String> = shown
+        .into_iter()
+        .map(|n| inbox_item(n, None, None).id)
+        .collect();
+    let about: HashSet<String> = told.iter().cloned().collect();
+    assert_eq!(listed, about, "the Inbox's own items");
+    let id = told[0].strip_prefix("notice:").unwrap().to_string();
+    assert!(e.notices.refuse(id).await.unwrap());
+    let current = HashSet::from(["over".to_string()]);
+    e.notices
+        .end_others(NoticeKind::Clash, current)
+        .await
+        .unwrap();
+    assert_eq!(*e.host.withdrawn.lock().unwrap(), told[..2]);
+    e.clock.set(soon);
+    e.notices.look().await;
+    assert_eq!(*e.host.withdrawn.lock().unwrap(), told, "each once");
+}
+
 #[tokio::test]
 async fn a_kind_that_is_off_says_nothing_and_shows_nothing() {
     let e = env_at(local(2026, 12, 14, 9, 0));
@@ -338,7 +394,7 @@ async fn a_notice_is_an_inbox_item_that_carries_its_facts() {
     let later = local(2026, 12, 20, 9, 0);
     let prefs = NoticePrefs::default();
     e.notices.say(clash("Viva", later), &prefs).await.unwrap();
-    let item = inbox_item(e.notices.shown().await.unwrap().remove(0), None);
+    let item = inbox_item(e.notices.shown().await.unwrap().remove(0), None, None);
     assert_eq!(item.kind, InboxKind::Notice);
     assert_eq!(item.status, InboxStatus::NeedsYou);
     assert_eq!(item.detail.as_deref(), Some("Viva · Stand-up"));

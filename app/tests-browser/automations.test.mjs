@@ -141,8 +141,15 @@ async function open(t, given = {}, context = {}) {
   return { page, problems, calls, say, shot, row, head };
 }
 
-/** Text cut off without its whole text in a title, by the launch test's own measure. */
-const cut = page => page.evaluate(async () => (await import('/src/features/launch/textFit.ts')).clippedText(document));
+/**
+ * Text cut off without its whole text in a title, by the launch test's own measure. A view
+ * slides up a few pixels as it opens, which counts as overflow: what ends is waited for.
+ */
+const cut = page => page.evaluate(async () => {
+  const ends = document.getAnimations().filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime));
+  await Promise.allSettled(ends.map(a => a.finished));
+  return (await import('/src/features/launch/textFit.ts')).clippedText(document);
+});
 
 for (const theme of ['dark', 'light']) {
   test(`every state, in the ${theme} theme`, async t => {

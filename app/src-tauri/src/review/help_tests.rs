@@ -406,10 +406,15 @@ async fn another_review_of_the_day_keeps_the_models_words_and_suggestions() {
 
 #[test]
 fn titles_leave_this_computer_unless_the_model_is_on_it() {
-    let own = |url, name| sent_to(ProviderId::Custom, Some((url, name)));
-    assert_eq!(sent_to(ProviderId::BuiltIn, None), None);
-    assert_eq!(sent_to(ProviderId::Ollama, None), None);
-    assert_eq!(sent_to(ProviderId::Google, None).as_deref(), Some("Google"));
+    let own = |url, name| sent_to(&ModelRef::new(ProviderId::Custom, "m"), Some((url, name)));
+    let of = |provider, model: &str| sent_to(&ModelRef::new(provider, model), None);
+    assert_eq!(of(ProviderId::BuiltIn, "m"), None);
+    assert_eq!(of(ProviderId::Ollama, "qwen3:4b"), None);
+    assert_eq!(
+        of(ProviderId::Ollama, "glm-4.6:cloud").as_deref(),
+        Some("Ollama")
+    );
+    assert_eq!(of(ProviderId::Google, "m").as_deref(), Some("Google"));
     assert_eq!(own("http://127.0.0.1:8000/v1", Some("Here")), None);
     assert_eq!(
         own("http://192.168.1.20:8000/v1", Some("Lab vLLM")).as_deref(),

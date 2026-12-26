@@ -290,6 +290,14 @@ pub fn is_stealth(model: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether an Ollama model runs in Ollama's cloud. The local server answers for it at the
+/// same address as for the models on this computer, and passes the prompts on: only the
+/// name tells (`gpt-oss:120b-cloud`, `glm-4.6:cloud`).
+pub fn in_ollamas_cloud(model: &str) -> bool {
+    let model = model.trim().to_lowercase();
+    model.ends_with("-cloud") || model.ends_with(":cloud")
+}
+
 /// Resolve the omp model for the configured LLM mode.
 ///
 /// `fallback_key` supplies a key from the app's key store when the mode
@@ -362,7 +370,7 @@ pub fn select_model_with(
         ProviderAuth::OllamaHost => {
             let host = env_value("OLLAMA_HOST").unwrap_or_else(|| OLLAMA_DEFAULT_HOST.to_string());
             env.push(("OLLAMA_HOST".to_string(), EnvValue::Plain(host)));
-            (true, false)
+            (!in_ollamas_cloud(model), false)
         }
         ProviderAuth::LmStudioUrl => {
             let url = env_value(LM_STUDIO_URL_VAR)
@@ -460,6 +468,21 @@ mod tests {
         assert_eq!(selected.model_arg, "ollama/qwen3:4b");
         assert_eq!(selected.env[0].0, "OLLAMA_HOST");
         assert!(selected.is_local);
+    }
+
+    #[test]
+    fn a_model_in_ollamas_cloud_is_not_on_this_computer() {
+        for (model, local) in [
+            ("gpt-oss:120b-cloud", false),
+            ("glm-4.6:cloud", false),
+            ("GLM-4.6:Cloud", false),
+            ("gpt-oss:20b", true),
+            ("cloudy:7b", true),
+        ] {
+            let selected =
+                select_model(&external(ApiProvider::Ollama, "", model), |_| None).unwrap();
+            assert_eq!(selected.is_local, local, "{model}");
+        }
     }
 
     #[test]

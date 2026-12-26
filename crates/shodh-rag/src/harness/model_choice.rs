@@ -462,7 +462,8 @@ pub fn check_selection(
     session_override: bool,
 ) -> Result<(ModelRef, Selection), SelectionError> {
     let model = model.validated()?;
-    if ctx.local_only && !ctx.prefs.is_on_device(model.provider) {
+    let on_device = ctx.prefs.is_on_device(model.provider) && !model.in_ollamas_cloud();
+    if ctx.local_only && !on_device {
         return Err(SelectionError::LocalOnly(model.describe()));
     }
     if !model.provider.works_with_agent() {
@@ -649,6 +650,15 @@ mod tests {
         assert!(matches!(
             check_selection(
                 ModelRef::new(ProviderId::ClaudeSub, "claude-opus-5-5"),
+                &local,
+                false,
+                false
+            ),
+            Err(SelectionError::LocalOnly(_))
+        ));
+        assert!(matches!(
+            check_selection(
+                ModelRef::new(ProviderId::Ollama, "gpt-oss:120b-cloud"),
                 &local,
                 false,
                 false

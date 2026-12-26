@@ -360,6 +360,11 @@ impl ModelRef {
         self.provider == ProviderId::OpenRouter && is_stealth(&self.model)
     }
 
+    /// Its provider is on this computer, but the model is in Ollama's cloud.
+    pub fn in_ollamas_cloud(&self) -> bool {
+        self.provider == ProviderId::Ollama && super::model::in_ollamas_cloud(&self.model)
+    }
+
     /// "OpenRouter · nvidia/nemotron…" for logs and audit payloads.
     pub fn describe(&self) -> String {
         format!("{} · {}", self.provider.label(), self.model)
@@ -728,10 +733,11 @@ impl FallbackContext<'_> {
     /// Prompts to `candidate` stay on this computer: a local provider, or a model the
     /// catalog lists as on-device (the person's own server at a loopback address).
     fn on_device(&self, candidate: &ModelRef) -> bool {
-        candidate.provider.is_local()
-            || self
-                .in_catalog(candidate)
-                .is_some_and(|m| m.privacy == PrivacyNote::OnDevice)
+        !candidate.in_ollamas_cloud()
+            && (candidate.provider.is_local()
+                || self
+                    .in_catalog(candidate)
+                    .is_some_and(|m| m.privacy == PrivacyNote::OnDevice))
     }
 }
 

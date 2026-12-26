@@ -96,9 +96,8 @@ pub(crate) fn with_found(prefs: &PersonalityPrefs, found: &Automatic) -> Persona
 /// on after it checked the server's address. A model of Ollama's cloud answers at the same
 /// address as the ones on this computer, and is known by its name (`gpt-oss:120b-cloud`).
 pub(crate) fn may_say_found(chat: Chat, on_device: bool, model: &str) -> bool {
-    let model = model.trim().to_lowercase();
-    let in_ollamas_cloud = model.ends_with("-cloud") || model.ends_with(":cloud");
-    chat.origin == Origin::Desktop && is_own_chat(chat) && on_device && !in_ollamas_cloud
+    let here = on_device && !shodh_rag::harness::model::in_ollamas_cloud(model);
+    chat.origin == Origin::Desktop && is_own_chat(chat) && here
 }
 
 /// What the prompt of an own chat says about how to talk; none with the personality off.

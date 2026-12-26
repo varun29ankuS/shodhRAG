@@ -114,7 +114,7 @@ impl AppHelp {
         view.model = Some(source.name_of(&target));
         view.shares_chat = model.shares_chat;
         view.sent_to = sent_to(
-            target.provider,
+            &target,
             source
                 .prefs()
                 .endpoint(target.provider)
@@ -124,10 +124,10 @@ impl AppHelp {
     }
 }
 
-/// Who receives what a model of `provider` is asked, or `None` when it stays on this
-/// computer. `endpoint` is the address and name of the person's own server.
-fn sent_to(provider: ProviderId, endpoint: Option<(&str, Option<&str>)>) -> Option<String> {
-    if provider.is_local() {
+/// Who receives what `model` is asked, or `None` when it stays on this computer. `endpoint` is the address and name of the person's own server.
+fn sent_to(model: &ModelRef, endpoint: Option<(&str, Option<&str>)>) -> Option<String> {
+    let provider = model.provider;
+    if provider.is_local() && !model.in_ollamas_cloud() {
         return None;
     }
     match endpoint {

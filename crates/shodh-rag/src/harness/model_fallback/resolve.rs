@@ -184,6 +184,7 @@ impl ResolveInputs<'_> {
 
     fn privacy_of(&self, model: &ModelRef) -> PrivacyNote {
         match self.listed(model) {
+            _ if model.in_ollamas_cloud() => PrivacyNote::ProviderTerms,
             Some(m) => m.privacy,
             None if model.provider.is_local() => PrivacyNote::OnDevice,
             None if is_free_id(model) || model.is_stealth() => PrivacyNote::MayLogPrompts,
@@ -239,7 +240,10 @@ impl ResolveInputs<'_> {
     /// and LM Studio may be started after the last check), so the call fails honestly
     /// when the server is down instead of being passed over.
     fn requested_reachable(&self, model: &ModelRef) -> bool {
-        if self.needs.caller == Caller::Direct && model.provider.is_local() {
+        if self.needs.caller == Caller::Direct
+            && model.provider.is_local()
+            && !(self.local_only && model.in_ollamas_cloud())
+        {
             return is_valid_model_id(&model.model) && self.stealth_ok(model);
         }
         self.reachable(model)

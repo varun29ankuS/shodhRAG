@@ -38,6 +38,7 @@ mod notices;
 mod notifications;
 mod paper_alerts;
 mod pdf_export;
+mod personality;
 mod phone_link;
 mod profile;
 mod proposal_commands;
@@ -99,6 +100,7 @@ use connectors::{calendar, email, github, slack, slack_index, tally, telegram, z
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
 use notices::commands as notice_commands;
+use personality::commands as personality_commands;
 use review::commands as review_commands;
 use screen_context::commands as screen_commands;
 
@@ -1204,6 +1206,9 @@ pub fn run() {
             notice_commands::notice_accept,
             notice_commands::notice_result_opened,
             notice_commands::notice_ask_again,
+            // How Shodh talks to the user (personality/)
+            personality_commands::personality_get,
+            personality_commands::personality_set,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

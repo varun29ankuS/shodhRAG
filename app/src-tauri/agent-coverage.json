@@ -63,6 +63,8 @@
     "review_settings_get": { "excluded": "Shows the daily review's model help in Settings → General; a user-only setting about spending." },
     "notice_settings_get": { "excluded": "Shows Settings → General's Notices; when Shodh speaks by itself is a user-only setting." },
     "notice_settings_set": { "excluded": "What Shodh says by itself, and when it interrupts, is the user's decision." },
+    "personality_get": { "excluded": "Shows Settings → General's Personality; how Shodh talks to the user is a user-only setting." },
+    "personality_set": { "excluded": "How Shodh talks to the user, and what it calls them, is the user's decision." },
     "notice_dismiss": { "excluded": "The user's No to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_accept": { "excluded": "The user's Yes to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_result_opened": { "excluded": "Records that the user has an automation's result before them; the assistant reading one is not that." },

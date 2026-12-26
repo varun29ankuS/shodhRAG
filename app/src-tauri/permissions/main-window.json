@@ -248,6 +248,8 @@
           "paper_objects",
           "papers_find",
           "pause_indexing",
+          "personality_get",
+          "personality_set",
           "phone_device_remove",
           "phone_devices",
           "phone_pairing_start",

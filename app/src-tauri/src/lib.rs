@@ -68,6 +68,7 @@ mod today_brief;
 mod ui_state_commands;
 mod updater;
 mod visual_commands;
+mod voice_commands;
 mod whats_new;
 mod workspace_commands;
 
@@ -234,6 +235,7 @@ pub fn run() {
             // The Artifacts preview window: its place, its end, and closing with Shodh.
             creations::preview_window::on_window_event(window, event);
             background::on_window_event(window, event);
+            voice_commands::on_window_event(window, event);
         })
         // Each page load (the first, and any reload) is drawn at the saved text size.
         .on_page_load(|webview, payload| {
@@ -246,6 +248,8 @@ pub fn run() {
                 // Nothing reports the Artifacts pane for the page before it:
                 // the embedded preview hides until the new page does.
                 creations::preview_embed::main_reloaded(webview.app_handle());
+                // Nobody listens to what the page before it had begun to say.
+                voice_commands::hush(webview.app_handle());
                 if let Some(maps) = webview.app_handle().try_state::<code_map_commands::CodeMapState>() {
                     let released = maps.release_all();
                     if released > 0 {
@@ -359,6 +363,24 @@ pub fn run() {
                     ),
                     Ok(Err(e)) => tracing::warn!("{e}"),
                     Err(e) => tracing::warn!("Answer checking model load task failed: {e}"),
+                }
+            });
+
+            // The optional voice, made available the same way.
+            app.manage(voice_commands::VoiceState::new(model_dir.clone()));
+            let voice_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let loaded = tokio::task::spawn_blocking(move || {
+                    voice_handle
+                        .state::<voice_commands::VoiceState>()
+                        .load_if_installed()
+                })
+                .await;
+                match loaded {
+                    Ok(Ok(true)) => tracing::info!("Voice available"),
+                    Ok(Ok(false)) => tracing::info!("Voice not installed"),
+                    Ok(Err(e)) => tracing::warn!("Voice not loaded: {e}"),
+                    Err(e) => tracing::warn!("Voice load task failed: {e}"),
                 }
             });
 
@@ -551,8 +573,8 @@ pub fn run() {
             app.manage(screen_context::store::ReadStore::default());
             // Desktop control: no task yet; the system is asked for nothing until one starts.
             app.manage(desktop_control::session::DesktopControl::default());
-            // The embedding, reranker, OCR, answer checking and table models load on
-            // first use; unload them when idle.
+            // The embedding, reranker, OCR, answer checking and table models, and the voice,
+            // load on first use; unload them when idle.
             if let Some(idle) = shodh_rag::lazy_model::idle_period() {
                 let models: Vec<Arc<dyn shodh_rag::lazy_model::IdleUnload>> = vec![
                     default_rag.embedder_handle(),
@@ -564,6 +586,7 @@ pub fn run() {
                     app.state::<table_model_commands::TableModelState>()
                         .model
                         .clone(),
+                    app.state::<voice_commands::VoiceState>().engine.clone(),
                 ];
                 tauri::async_runtime::spawn(shodh_rag::lazy_model::unload_idle_models(
                     models, idle,
@@ -815,6 +838,14 @@ pub fn run() {
             builtin_model_commands::builtin_model_add_file,
             table_model_commands::table_model_status,
             table_model_commands::install_table_model,
+            voice_commands::voice_status,
+            voice_commands::install_voice,
+            voice_commands::stop_voice_install,
+            voice_commands::remove_voice,
+            voice_commands::set_voice_preferences,
+            voice_commands::start_speech,
+            voice_commands::next_speech,
+            voice_commands::stop_speech,
             // Enhanced RAG commands
             enhanced_rag_commands::link_folder_enhanced,
             enhanced_rag_commands::index_single_file,

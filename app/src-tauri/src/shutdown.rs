@@ -98,6 +98,8 @@ async fn wait_ready(answer: oneshot::Receiver<()>, limit: Duration) -> bool {
 /// they are written, at most [`SAVE_WAIT`]. Returns at once without a main
 /// window.
 pub async fn flush_frontend(app: &AppHandle) {
+    // Quitting is quiet at once, not after the saves.
+    crate::voice_commands::hush(app);
     if crate::background::main_webview(app).is_none() {
         return;
     }
@@ -147,6 +149,8 @@ pub fn release_everything(app: &AppHandle, reason: &'static str) {
     if !app.state::<ShutdownState>().first_release() {
         return;
     }
+    // The voice stops with what it is saying.
+    crate::voice_commands::hush(app);
     // Evidence table fills held by this process go back to the queue, so the next
     // start takes them up at once.
     crate::table_commands::release_on_exit(app);

@@ -280,6 +280,8 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let Err(e) = window.hide() {
         tracing::warn!(error = %e, "could not hide the main window");
     }
+    // Shodh does not speak from the tray.
+    crate::voice_commands::hush(app);
     // An owned window stays up when its owner hides, so the preview goes too.
     crate::creations::preview_window::hide_with_main(app);
     if !settings.background.close_to_tray_explained {

@@ -236,3 +236,22 @@ Licensed under these terms:
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
   DEALINGS IN THE SOFTWARE.
+
+Phonon 31M English (gradium/phonon-31m-en) and two Phonon voices
+https://huggingface.co/gradium/phonon-31m-en, commit a924866d9e6e2ad91fc3c797d3ef28587f021026
+https://huggingface.co/gradium/phonon-voices, commit 6eb682034a8b7ddf8b0cc14664975b93f1bcb403
+By Gradium, licensed under the Apache License, Version 2.0. Not part of the
+installer: Shodh downloads the model and the voices Priya (jFWJL3QSYTW93PXP)
+and Aditya (jVVCNYgum8HHwQ3e) unchanged when the user asks for the voice
+(crates/shodh-rag/src/voice/mod.rs). The model's page credits Pocket TTS and
+the Mimi codec, both by Kyutai, which it builds on.
+
+ptts and xn (the runtime of the voice)
+https://github.com/gradium-ai/xn-ptts, ptts 0.10.2; xn 0.2.16
+Licensed under the MIT License or the Apache License, Version 2.0; used here
+under Apache-2.0, unchanged. Compiled into the app.
+
+xn-gemm (matrix products for xn)
+https://crates.io/crates/xn-gemm, version 0.20.2, a fork of gemm by sarah
+Licensed under the MIT License, whose terms are those given under OfficeOxide
+above. Compiled into the app, unchanged.

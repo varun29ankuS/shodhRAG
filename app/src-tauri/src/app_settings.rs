@@ -743,6 +743,9 @@ pub struct AppSettings {
     /// Desktop control: on or off, its mode, the apps always allowed (see
     /// [`DesktopControlPrefs`]). User-only.
     pub desktop_control: DesktopControlPrefs,
+    /// Speaking: whether answers are spoken, and by whom
+    /// ([`crate::voice_commands::VoicePrefs`]). User-only.
+    pub voice: crate::voice_commands::VoicePrefs,
     /// The UI has copied its earlier local-storage preferences here.
     pub seeded: bool,
     /// Learning from conversations was moved, once, from Ask (the earlier default) to
@@ -923,7 +926,7 @@ pub const AGENT_WRITABLE: [SettingKey; 2] = [SettingKey::Theme, SettingKey::Sear
 /// these by name (in addition to its schema only listing [`AGENT_WRITABLE`]),
 /// so a prompt-injected request gets a clear refusal rather than a
 /// best-effort match.
-pub const AGENT_DENIED: [(&str, &str); 37] = [
+pub const AGENT_DENIED: [(&str, &str); 38] = [
     ("api_keys", "API keys are secrets; a manipulated agent could leak or replace them."),
     ("provider", "Switching the model provider changes who receives the user's documents."),
     ("model", "Switching the model changes who receives the user's documents and what it costs."),
@@ -961,6 +964,7 @@ pub const AGENT_DENIED: [(&str, &str); 37] = [
     ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
     ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
     ("desktop_control", "Desktop control lets Shodh work in the user's other apps; only the user turns it on, chooses its mode or allows an app."),
+    ("voice", "Whether Shodh speaks aloud, and in which voice, is the call of whoever is in the room."),
 ];
 
 /// Why `key` is withheld from the agent, if it is.
@@ -2127,6 +2131,15 @@ mod tests {
         assert!(!recovered(saved).review.model_pass, "a recovered file");
         assert!(denied_reason("review").is_some());
         assert!(SettingKey::parse("review").is_none());
+    }
+
+    #[test]
+    fn the_voice_is_the_users_alone() {
+        assert!(denied_reason("voice").is_some());
+        assert!(denied_reason("voice.speakAnswers").is_some());
+        assert!(SettingKey::parse("voice").is_none());
+        let old: AppSettings = serde_json::from_str(r#"{"seeded": true}"#).unwrap();
+        assert!(!old.voice.speak_answers, "a file from before the voice");
     }
 
     #[test]

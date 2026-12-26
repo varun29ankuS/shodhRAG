@@ -84,6 +84,22 @@ opt-level = 3
 [profile.dev.package.tokenizers]
 opt-level = 3
 
+# The voice computes speech in plain Rust; unoptimized it is far slower than real time.
+[profile.dev.package.ptts]
+opt-level = 3
+
+[profile.dev.package.xn]
+opt-level = 3
+
+[profile.dev.package.xn-gemm]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-common]
+opt-level = 3
+
+[profile.dev.package.xn-gemm-f32]
+opt-level = 3
+
 # Release builds are what users run: smaller and faster code, no symbols.
 # panic stays "unwind": PDF parsing and the table model catch parser panics
 # (catch_unwind) so one malformed file never takes the app down.

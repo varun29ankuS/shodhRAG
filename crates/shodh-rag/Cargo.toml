@@ -25,6 +25,13 @@ ort = "2.0.0-rc.13"
 # tokenizer.json pre-tokenizers/normalizers.
 tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
 
+# The voice (voice/): Phonon text to speech in plain Rust, no C code and no network with the
+# default features (MIT OR Apache-2.0; xn-gemm MIT). Pinned together: `ptts`'s tokenizer trait
+# speaks in `xn`'s types, and the engine makes `xn`'s thread pool and clears xn-gemm's cache.
+ptts = { version = "=0.10.2", default-features = false }
+xn = { version = "=0.2.16", default-features = false }
+xn-gemm = "=0.20.2"
+
 # Core
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

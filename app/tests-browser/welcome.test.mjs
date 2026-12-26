@@ -74,6 +74,16 @@ test('"Not now" leaves the usual start screen, also after a restart', async t =>
   await start.getByRole('heading', { name: 'Ask anything about your files' }).waitFor();
 });
 
+test('what is due today shows under the welcome', async t => {
+  const { page, start } = await open(t);
+  await page.evaluate(() => {
+    window.shodh.commands.today_brief = () => [{ kind: 'tasks', count: 3, due: 2, overdue: 1 }];
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await start.locator('[data-today-row="tasks"]').waitFor();
+  assert.equal(await start.getByRole('button', { name: 'Show me around' }).count(), 1);
+});
+
 test('no name is said with the personality off', async t => {
   const { start } = await open(t, { level: 'off' });
   await start.getByRole('heading', { name: 'Good morning', exact: true }).waitFor();

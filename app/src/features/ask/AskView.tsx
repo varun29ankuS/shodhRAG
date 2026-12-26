@@ -62,6 +62,7 @@ import { MessageContentRenderer } from './MessageContentRenderer';
 import { RunChip } from './RunChip';
 import { SourcePreview } from './SourcePreview';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
+import { firstUseStore } from '../../lib/firstUse';
 import { useFirstUse } from '../../lib/useFirstUse';
 import { WelcomeCard } from '../welcome/WelcomeCard';
 import { appRecordKind, citedNumbers, documentHit, fileExtensionOf, formatLocation, groupSources, shownPath, sourceLabel, toSearchHits, webHost } from './searchResults';
@@ -1120,6 +1121,8 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         { attachedContext: attachedContextOf(attached) },
       );
       if (!accepted) return false;
+      // Whoever asks has found the way: the welcome is not offered again.
+      firstUseStore().dismiss('welcome');
       composerDrafts.set(conversationId, '');
       composerAttachments.consume(conversationId, attached);
       // The chat stays about the file (its chip and the conversation keep it).
@@ -1679,8 +1682,9 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   // element, at the same place at the bottom, before and after the first message (UI
   // structure audit, rule 3): nothing the user just used moves when they send.
   const empty = messages.length === 0;
-  // Known to be a new chat, not one whose messages are still being read.
-  const startScreen = empty && session.conversationsLoaded && (activeConversation?.messages.length ?? 0) === 0 && !welcome;
+  // Known to be a new chat, not one whose messages are still being read. What Today has to say
+  // shows under the welcome too; its offer to watch a folder waits, as the welcome has its own.
+  const startScreen = empty && session.conversationsLoaded && (activeConversation?.messages.length ?? 0) === 0;
   const emptyChat = (
     // Placed from the top, by the window's height: what arrives below (Today) grows downward
     // and moves nothing already drawn.
@@ -1732,7 +1736,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         )}
         {startScreen && (
           <Suspense fallback={null}>
-            <TodayBlock hasFolder={sources.length > 0} canGoOn={canRetry} onAct={actOnToday} onAddFolder={onAddFolder} />
+            <TodayBlock hasFolder={sources.length > 0 || welcome} canGoOn={canRetry} onAct={actOnToday} onAddFolder={onAddFolder} />
           </Suspense>
         )}
       </div>

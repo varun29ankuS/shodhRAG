@@ -147,7 +147,9 @@ const cut = page => page.evaluate(async () => (await import('/src/features/launc
 for (const theme of ['dark', 'light']) {
   test(`every state, in the ${theme} theme`, async t => {
     const { page, problems, shot, row, head } = await open(t, everyState());
-    await page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
+    // The app starts dark. Its own switch also gives the parts drawn from code their colours.
+    if (theme === 'light') await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
     await head('Morning brief').waitFor();
     for (const [name, words] of [['Morning brief', /Mon 8:00/], ['Evening summary', /Off/], ['Find new datasets', /Running/], ['Long literature scan', /Paused/], ['Compare baselines', /On hold/], ['Check for retractions of everything I cite in the thesis', /Last run failed/]]) {
       assert.match(await head(name).innerText(), words, name);

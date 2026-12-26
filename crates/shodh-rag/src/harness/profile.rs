@@ -13,6 +13,8 @@ pub mod app_tools {
     pub const CREATE_EVENT: &str = "create_event";
     pub const LIST_TASKS: &str = "list_tasks";
     pub const LIST_EVENTS: &str = "list_events";
+    /// A paper of the user's Zotero as a reference.
+    pub const ZOTERO_REFERENCE: &str = "zotero_reference";
     pub const UPDATE_TASK: &str = "update_task";
     pub const COMPLETE_TASK: &str = "complete_task";
     pub const UPDATE_EVENT: &str = "update_event";
@@ -116,6 +118,7 @@ pub mod app_tools {
         CREATE_EVENT,
         LIST_TASKS,
         LIST_EVENTS,
+        ZOTERO_REFERENCE,
         UPDATE_TASK,
         COMPLETE_TASK,
         UPDATE_EVENT,

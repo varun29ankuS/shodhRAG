@@ -1070,7 +1070,7 @@ impl AlertEnv for TauriAlertEnv {
 }
 
 /// The stored scans' JSON and the indexed files, read on this computer.
-async fn library_sources(app: &tauri::AppHandle) -> (Vec<String>, Vec<String>) {
+pub(crate) async fn library_sources(app: &tauri::AppHandle) -> (Vec<String>, Vec<String>) {
     use tauri::Manager;
     let scans = match app.state::<crate::audit_commands::AuditState>().database() {
         Some((path, key)) => tokio::task::spawn_blocking(move || {

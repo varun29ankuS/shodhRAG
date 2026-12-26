@@ -82,6 +82,11 @@ chardetng = "0.1"
 jsonschema = { version = "0.46", default-features = false }
 # Agent harness: omp sidecar (JSONL framing, pinned-binary verification)
 tokio-util = { version = "0.7", features = ["codec"] }
+# Linked calendars (connectors/calendar): reading iCalendar files (Apache-2.0 OR MIT), stepping
+# through repeat rules (MIT OR Apache-2.0), and the zones events are written in.
+calcard = { version = "0.3.14", default-features = false }
+rrule = "0.14"
+chrono-tz = "0.10"
 # Slack Socket Mode (connectors/slack): a WebSocket over the native TLS stack reqwest
 # already uses (SChannel / Security.framework / OpenSSL), so no second TLS stack is built.
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
@@ -168,9 +173,6 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
-# Real time zones (daylight saving gaps and overlaps) for the schedule tests; already in
-# the dependency tree through the app.
-chrono-tz = "0.10"
 # Writes legacy Word and PowerPoint (compound file) fixtures for the .doc and .ppt
 # reader tests (MIT; already in the dependency tree).
 cfb = "0.7"

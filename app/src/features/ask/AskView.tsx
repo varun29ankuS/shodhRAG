@@ -202,7 +202,7 @@ function FileBadge({ path }: { path: string }) {
   const record = appRecordKind(path);
   const ext = record ?? fileExtensionOf(path);
   if (!ext) return null;
-  const badge = record === 'calendar' ? 'cal' : record ?? ext.slice(0, 4);
+  const badge = record === 'calendar' ? 'cal' : record === 'zotero' ? 'zot' : record ?? ext.slice(0, 4);
   return (
     <span
       className={cn(

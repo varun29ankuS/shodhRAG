@@ -22,6 +22,8 @@ export const VIEW_CACHE_KEYS = {
   telegramStatus: 'connectors.telegram.status',
   githubStatus: 'connectors.github.status',
   emailStatus: 'connectors.email.status',
+  calendarStatus: 'connectors.calendar.status',
+  zoteroStatus: 'connectors.zotero.status',
   tasksSnapshot: 'tasks.snapshot',
   tasksReview: 'tasks.review',
   auditStats: 'activity.audit.stats',

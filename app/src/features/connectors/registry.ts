@@ -4,7 +4,7 @@
  * Pure, so `node --test` loads it directly.
  */
 
-export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email';
+export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email' | 'calendar' | 'zotero';
 
 export interface ConnectorInfo {
   id: ConnectorId;
@@ -38,5 +38,15 @@ export const CONNECTORS: readonly ConnectorInfo[] = [
     id: 'email',
     name: 'Other email',
     summary: 'Yahoo, iCloud, Zoho or your own domain. Nothing is sent without your yes.',
+  },
+  {
+    id: 'calendar',
+    name: 'Calendar',
+    summary: 'Google Calendar and others beside your own, read-only. Works with Outlook.com, iCloud and Zoho.',
+  },
+  {
+    id: 'zotero',
+    name: 'Zotero',
+    summary: 'Your papers, notes and highlights in the Library, read from the Zotero app on this computer.',
   },
 ];

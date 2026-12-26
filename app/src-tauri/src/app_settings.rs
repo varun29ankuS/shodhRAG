@@ -1106,6 +1106,7 @@ pub fn broadcast(app: &AppHandle, settings: &AppSettings) {
     crate::connectors::telegram::settings_changed(app, settings);
     crate::connectors::github::settings_changed(app, settings);
     crate::connectors::email::settings_changed(app, settings);
+    crate::connectors::calendar::settings_changed(app, settings);
     crate::phone_link::settings_changed(app, settings);
     crate::library_share::settings_changed(app);
     // Local-only mode switched on closes connections to MCP servers on other

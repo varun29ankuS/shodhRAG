@@ -294,6 +294,20 @@ impl HostEffects for TauriEffects {
         }
     }
 
+    async fn linked_calendars(
+        &self,
+    ) -> Option<std::sync::Arc<crate::connectors::calendar::Service>> {
+        crate::connectors::calendar::service(&self.app)
+    }
+
+    fn zotero(&self) -> Option<std::sync::Arc<crate::connectors::zotero::Service>> {
+        crate::connectors::zotero::service(&self.app)
+    }
+
+    fn open_in_zotero(&self, link: &str) -> Result<(), String> {
+        crate::connectors::zotero::open(&self.app, link)
+    }
+
     async fn whats_new(&self) -> Option<std::sync::Arc<crate::whats_new::WhatsNew>> {
         crate::engine_commands::whats_new(&self.app).await
     }

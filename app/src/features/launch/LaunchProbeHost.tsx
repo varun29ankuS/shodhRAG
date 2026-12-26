@@ -73,9 +73,11 @@ import { useWorkspaces } from '../workspaces/WorkspaceContext';
 import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
 import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
 import { showSampleStatus } from '../builtinModel/builtinApi';
+import { rememberConnectorPage, requestConnectorPage } from '../connectors/navigation';
+import type { ConnectorId } from '../connectors/registry';
+import { showSampleStatuses } from '../connectors/useConnectorStatus';
 import type { BuiltInStatus } from '../builtinModel/builtinCard';
 import { showTodayAsNew } from '../ask/todayApi';
-import { requestConnectorPage } from '../connectors/navigation';
 import { showSampleEmail, type EmailSample } from '../connectors/useEmailStatus';
 import { showSampleApproval } from '../agent/sampleApproval';
 import type { StepApproval } from '../agent/reducer';
@@ -159,6 +161,16 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
  * step, from the sample status the probe sends.
  */
 const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed']);
+
+/** The connector scenes (`launch_probe::CONNECTOR_SCENES`) and the page each opens, on the sample status the probe sends. */
+const CONNECTOR_SCENES = new Map<string, ConnectorId>([
+  ['connector-calendar-setup', 'calendar'],
+  ['connector-calendar', 'calendar'],
+  ['connector-calendar-error', 'calendar'],
+  ['connector-zotero-setup', 'zotero'],
+  ['connector-zotero', 'zotero'],
+  ['connector-zotero-error', 'zotero'],
+]);
 
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
@@ -419,6 +431,11 @@ export function LaunchProbeHost(): null {
         showSampleEmail(email && isRecord(email.status) ? (email as unknown as EmailSample) : null);
         showSampleApproval(email && isRecord(email.approval) ? (email.approval as unknown as StepApproval) : null);
       }
+      // The same for a connector's page; the view after it opens at the gallery again.
+      if (payload.kind === 'show') {
+        showSampleStatuses(isRecord(payload.connectors) ? payload.connectors : {});
+        rememberConnectorPage(null);
+      }
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -603,8 +620,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
-        // Settings → Model's sign-ins or built-in model, or the Inbox on the removed sign-ins' notice or the daily review.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || CONNECTOR_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, a connector's page, or the Inbox on the removed sign-ins' notice or the daily review.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -620,6 +637,9 @@ export function LaunchProbeHost(): null {
         } else if (payload.view === INBOX_REVIEW_SCENE) {
           // A panel left open was closed above, so it opens on Attention.
           window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (CONNECTOR_SCENES.has(payload.view)) {
+          requestConnectorPage({ connector: CONNECTOR_SCENES.get(payload.view), tab: null });
+          window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
         } else if (BUILT_IN_SCENES.has(payload.view)) {
           void showBuiltInSceneRef.current();
         } else {

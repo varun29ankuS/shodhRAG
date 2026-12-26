@@ -132,7 +132,7 @@ impl HostTool for OpenViewTool {
         "Switch the app to a view so the user can see a result: ask (conversation), artifacts \
          (what Shodh made: creations, diagrams, charts, tables and snippets), library \
          (indexed folders and their files), connectors (Slack and other connected tools; focus \
-         `slack`, `telegram`, `github`, `gmail` or `email`, optionally with `:<tab>`, opens that connector's \
+         `slack`, `telegram`, `github`, `gmail`, `email`, `calendar` or `zotero`, optionally with `:<tab>`, opens that connector's \
          page), tasks (the calendar: tasks and events), activity (usage and the audit log), \
          settings (show_setting opens a section). Optionally focus an item by id, e.g. the id \
          of a task you just created."

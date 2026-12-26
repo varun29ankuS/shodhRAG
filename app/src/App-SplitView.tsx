@@ -70,6 +70,7 @@ import { applyFolderSync, applyFolderSyncProgress, applyLibraryChange, cancelled
 import { explainFailure } from './features/library/indexingAdvice';
 import type { FolderSyncOutcome, FolderSyncProgress, LibraryChange, LibrarySource } from './features/library/sources';
 import { addableFolders, indexedFilePaths, librarySourcesChip, nativePath, NOT_ADDED_REASON, reconcileSources, searchedSources } from './features/library/reconcile';
+import { ZOTERO_SOURCE, readZoteroInAsk, saveZoteroInAsk, splitZotero, type ZoteroHoldings } from './features/library/zoteroSource';
 import type { FileNode } from './features/library/fileTree';
 import { errorMessage as searchErrorMessage } from './features/setup/searchModels';
 import Sidebar from './components/shell/Sidebar';
@@ -393,6 +394,19 @@ function AppSplitView() {
   // folders above so the Library never contradicts what answers cite. Read
   // once the index is open and again after each indexing run or removal.
   const [indexedFiles, setIndexedFiles] = useState<string[]>([]);
+  /** What the index holds from Zotero, kept apart: its files are in no folder here. */
+  const [zoteroHoldings, setZoteroHoldings] = useState<ZoteroHoldings | null>(null);
+  const [zoteroInAsk, setZoteroInAsk] = useState(readZoteroInAsk);
+  const toggleZotero = useCallback(() => {
+    setZoteroInAsk(now => {
+      saveZoteroInAsk(!now);
+      return !now;
+    });
+  }, []);
+  const askSources = useMemo(
+    () => (zoteroHoldings ? [...sources, { id: ZOTERO_SOURCE, name: 'Zotero', selected: zoteroInAsk, status: 'ready' }] : sources),
+    [sources, zoteroHoldings, zoteroInAsk],
+  );
   /** Whether the list has been read (first-run waits for it). */
   const [indexedLoad, setIndexedLoad] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const indexedReadRef = useRef(0);
@@ -402,12 +416,15 @@ function AppSplitView() {
       const docs = await invoke<unknown>('list_indexed_sources');
       if (read !== indexedReadRef.current) return;
       // Shown as the file system spells them; compared case-insensitively.
-      setIndexedFiles(indexedFilePaths(docs));
+      const { others, zotero } = splitZotero(docs);
+      setIndexedFiles(indexedFilePaths(others));
+      setZoteroHoldings(zotero);
       setIndexedLoad('loaded');
     } catch (error) {
       if (read !== indexedReadRef.current) return;
       console.error('The indexed files could not be listed:', error);
       setIndexedFiles([]);
+      setZoteroHoldings(null);
       setIndexedLoad('failed');
     }
   }, []);
@@ -450,8 +467,9 @@ function AppSplitView() {
     () => searchedSources(
       scopeKey ? scopeKey.split('\u0000').map(entry => ({ selected: entry[0] === '1', path: entry.slice(1) })) : [],
       indexedLoad === 'loaded' ? indexedFiles : null,
+      zoteroHoldings && { files: zoteroHoldings.files, selected: zoteroInAsk },
     ),
-    [scopeKey, indexedFiles, indexedLoad],
+    [scopeKey, indexedFiles, indexedLoad, zoteroHoldings, zoteroInAsk],
   );
   // The home folder: it and the folders holding it are never added for the user.
   const [homePath, setHomePath] = useState<string | null>(null);
@@ -1895,7 +1913,7 @@ function AppSplitView() {
           {/* Ask Tab */}
           {viewTab === 'ask' && (
             <AskView
-              sources={sources}
+              sources={askSources}
               searched={searched}
               llmStatus={llmStatus}
               onNavigate={setActiveTab}
@@ -1978,6 +1996,9 @@ function AppSplitView() {
               onAskAboutFile={handleAskAboutFile}
               onFileCount={handleFileCount}
               focusedSourceId={focusedSourceId}
+              zotero={zoteroHoldings}
+              zoteroInAsk={zoteroInAsk}
+              onToggleZotero={toggleZotero}
               unlisted={reconciliation}
               addableFolders={addableUnlisted.length}
               onAddUnlisted={() => void handleAddUnlistedFolders()}
@@ -2052,8 +2073,8 @@ function AppSplitView() {
       {/* Active conversation while another view is open */}
       {/* Over the embedded preview the chat floats in a layer of its own, which this window runs. */}
       {dockLayerActive
-        ? <DockBridge active sources={sources} onExpand={() => setActiveTab('ask')} />
-        : <ConversationDock activeTab={viewTab} sources={sources} onExpand={() => setActiveTab('ask')} />}
+        ? <DockBridge active sources={askSources} onExpand={() => setActiveTab('ask')} />
+        : <ConversationDock activeTab={viewTab} sources={askSources} onExpand={() => setActiveTab('ask')} />}
 
     </div>
   );

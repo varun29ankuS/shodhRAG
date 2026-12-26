@@ -32,6 +32,8 @@ pub enum SourceKind {
     Notes,
     /// A Slack channel indexed by the Slack connector (`slack:<team>:<channel>`).
     Slack,
+    /// Papers read from the Zotero app.
+    Zotero,
 }
 
 /// One indexed source, derived from the index.
@@ -113,22 +115,28 @@ pub fn summarise_sources(rows: &[DocumentSourceRow]) -> Vec<SourceSummary> {
         .map(|(space_id, rows)| {
             let files: HashSet<&str> = rows.iter().map(|r| r.source.as_str()).collect();
             let chunks = rows.iter().map(|r| r.chunks).sum();
-            let kind = rows
-                .first()
-                .map(|r| kind_of(&r.source))
-                .unwrap_or(SourceKind::Folder);
+            // Zotero's holds entries and PDFs from anywhere on the disk: never a folder.
+            let kind = match rows.first() {
+                _ if space_id == crate::connectors::zotero::SPACE => SourceKind::Zotero,
+                Some(row) => kind_of(&row.source),
+                None => SourceKind::Folder,
+            };
             let folder = match kind {
                 SourceKind::Folder => {
                     let mut paths: Vec<&str> = files.iter().copied().collect();
                     paths.sort_unstable();
                     common_folder(&paths)
                 }
-                SourceKind::Calendar | SourceKind::Notes | SourceKind::Slack => None,
+                SourceKind::Calendar
+                | SourceKind::Notes
+                | SourceKind::Slack
+                | SourceKind::Zotero => None,
             };
             let name = match (kind, &folder) {
                 (SourceKind::Calendar, _) => "Calendar".to_string(),
                 (SourceKind::Notes, _) => "Notes".to_string(),
                 (SourceKind::Slack, _) => "Slack channel".to_string(),
+                (SourceKind::Zotero, _) => "Zotero".to_string(),
                 (SourceKind::Folder, Some(folder)) => last_component(folder).to_string(),
                 (SourceKind::Folder, None) => space_id.to_string(),
             };
@@ -901,9 +909,18 @@ mod tests {
             row("5", "c:/orphan.txt", "", 1),
             row("6", "slack://T1/C1/1.1", "slack:T1:C1", 2),
             row("7", "slack://T1/C1/2.1", "slack:T1:C1", 1),
+            row("8", "c:/users/u/zotero/storage/b/b.pdf", "zotero", 5),
+            row("9", "zotero://select/library/items/AAAAAAA1", "zotero", 1),
         ];
         let sources = summarise_sources(&rows);
-        assert_eq!(sources.len(), 4);
+        assert_eq!(sources.len(), 5);
+        // PDFs from anywhere on the disk are no folder, which tools could then change.
+        let zotero = sources.iter().find(|s| s.source_id == "zotero").unwrap();
+        assert_eq!(
+            (zotero.kind, zotero.folder.as_deref(), zotero.name.as_str()),
+            (SourceKind::Zotero, None, "Zotero")
+        );
+        assert_eq!((zotero.files, zotero.chunks), (2, 6));
         let slack = sources
             .iter()
             .find(|s| s.source_id == "slack:T1:C1")

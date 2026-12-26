@@ -31,6 +31,13 @@ import { emailPill, emailTileAction, EMPTY_EMAIL_WIZARD, type EmailTabId, type E
 import { EmailMark } from './EmailMark';
 import { EmailPage } from './EmailPage';
 import { useEmailSample, useEmailStatus } from './useEmailStatus';
+import { CalendarPage } from './CalendarPage';
+import { useCalendarStatus } from './calendarApi';
+import { calendarPill, calendarTileAction } from './calendarModel';
+import { ZoteroPage } from './ZoteroPage';
+import { useZoteroStatus } from './zoteroApi';
+import { zoteroPill, zoteroTileAction } from './zoteroModel';
+import { PlainMark } from './PlainMark';
 import { PageFrame } from '../../components/shell/PageFrame';
 
 /** A connector in the gallery: its mark, name, one line, its state and one action. */
@@ -124,6 +131,8 @@ export default function ConnectorsView() {
   const emailSample = useEmailSample();
   // Each tile keeps its own setup, so going back and forth loses nothing.
   const [emailWizards, setEmailWizards] = useState<Record<'gmail' | 'email', EmailWizardState>>({ gmail: EMPTY_EMAIL_WIZARD, email: EMPTY_EMAIL_WIZARD });
+  const calendar = useCalendarStatus();
+  const zotero = useZoteroStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
@@ -213,6 +222,10 @@ export default function ConnectorsView() {
             onBack={back}
             highlight={page.item ?? null}
           />
+        ) : page?.connector === 'calendar' ? (
+          <CalendarPage calendar={calendar} onBack={back} />
+        ) : page?.connector === 'zotero' ? (
+          <ZoteroPage zotero={zotero} onBack={back} />
         ) : page?.connector === 'telegram' ? (
           <TelegramPage
             telegram={telegram}
@@ -251,6 +264,34 @@ export default function ConnectorsView() {
                       pill={status ? githubPill(status, github.now) : null}
                       action={status ? githubTileAction(status) : 'Open'}
                       loadError={github.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'calendar') {
+                  const status = calendar.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<PlainMark connector="calendar" />}
+                      pill={status ? calendarPill(status) : null}
+                      action={status ? calendarTileAction(status) : 'Open'}
+                      loadError={calendar.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'zotero') {
+                  const status = zotero.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<PlainMark connector="zotero" />}
+                      pill={status ? zoteroPill(status) : null}
+                      action={status ? zoteroTileAction(status) : 'Open'}
+                      loadError={zotero.loadError}
                       onOpen={open}
                     />
                   );

@@ -784,6 +784,28 @@ jobs:
           harness::omp_live_tests::a_local_servers_model_answers_on_a_fresh_install
           harness::omp_live_tests::code_sessions_offer_discoverable_host_tools_by_name
 
+      # The Zotero connector against the released Zotero, not only our own server that
+      # answers like it. Zotero gets an empty profile; the test gives it a paper. The version
+      # is pinned: raise it here, with its checksum, to test a newer one.
+      - name: Zotero
+        run: |
+          sudo apt-get install -y -q xvfb libgtk-3-0 libdbus-glib-1-2 libasound2t64
+          cd "$(mktemp -d)"
+          curl -fsSL --retry 3 "https://download.zotero.org/client/release/11.0/Zotero-11.0_linux-x86_64.tar.xz" -o zotero.tar
+          echo "b701b3a1c2350098211724a87dc39dcb15e37046ae818b5ff7010d7b545407ba  zotero.tar" | sha256sum --check
+          mkdir app profile data
+          tar -xf zotero.tar -C app --strip-components 1
+          {
+            echo 'user_pref("extensions.zotero.httpServer.localAPI.enabled", true);'
+            echo "user_pref(\"extensions.zotero.dataDir\", \"$PWD/data\");"
+            echo 'user_pref("extensions.zotero.useDataDir", true);'
+            echo 'user_pref("extensions.zotero.firstRun2", false);'
+            echo 'user_pref("app.update.enabled", false);'
+          } > profile/user.js
+          xvfb-run -a app/zotero -profile "$PWD/profile" -no-remote > zotero.log 2>&1 &
+          cd "$GITHUB_WORKSPACE"
+          cargo test --package shodh-rag --lib -- --ignored --exact connectors::zotero::tests::the_real_zotero_answers_as_the_tests_say
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 

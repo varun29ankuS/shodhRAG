@@ -1,0 +1,102 @@
+/**
+ * Where the floating chat sits in the page: one of three corners of the view, whichever
+ * covers the least of what is there. It stays in its corner unless another is clearly
+ * better, so it is found where it was left.
+ *
+ * Pure module (no React, no DOM): `app/tests/dockPlacement.test.ts`. What is under each
+ * corner is read by `components/shell/dockSurvey`.
+ */
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+/** The corners, the usual one first. `top-end` is under the page's toolbar. */
+export const ANCHORS = ['bottom-end', 'bottom-start', 'top-end'] as const;
+export type Anchor = (typeof ANCHORS)[number];
+export const HOME: Anchor = 'bottom-end';
+
+/** Space kept to the view's edges. */
+export const EDGE = 16;
+/** The closed button's height. */
+export const BUTTON_HEIGHT = 40;
+/**
+ * Height kept clear at the top of the view. Every view but Ask has its primary actions
+ * there (Library's "Add folder" header, the Tasks layout switch and list toolbar, the
+ * Activity and Settings headers) and none has a bottom action bar, so they stay uncovered.
+ */
+export const TOOLBAR_RESERVE = 112;
+/** Closer than this to the pointer, it does not move. */
+export const NEAR = 72;
+
+/** The open chat's size in `area`: `width` by `height` where there is room. */
+export function panelSize(area: Box, width: number, height: number): { w: number; h: number } {
+  return {
+    w: Math.max(0, Math.min(width, area.w - EDGE * 2)),
+    h: Math.max(BUTTON_HEIGHT, Math.min(height, area.h - TOOLBAR_RESERVE - EDGE)),
+  };
+}
+
+/** The box of `size` at `anchor` of `area`. */
+export function boxAt(anchor: Anchor, size: { w: number; h: number }, area: Box, rtl = false): Box {
+  const atRight = (anchor !== 'bottom-start') !== rtl;
+  return {
+    x: atRight ? area.x + area.w - EDGE - size.w : area.x + EDGE,
+    y: anchor === 'top-end' ? area.y + TOOLBAR_RESERVE : area.y + area.h - EDGE - size.h,
+    w: size.w,
+    h: size.h,
+  };
+}
+
+/** From `point` to the nearest edge of `box`; 0 inside it. */
+export function distance(point: Point, box: Box): number {
+  return Math.hypot(
+    Math.max(box.x - point.x, 0, point.x - box.x - box.w),
+    Math.max(box.y - point.y, 0, point.y - box.y - box.h),
+  );
+}
+
+/** The smallest box around both: what is crossed on the way from one to the other. */
+export function around(a: Box, b: Box): Box {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+export function overlaps(a: Box, b: Box): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+export interface Place {
+  anchor: Anchor;
+  /** How much of the page it covers there: 0 (nothing) to 2 (text of controls everywhere). */
+  cost: number;
+  /** The pointer or the focused control is there. */
+  blocked: boolean;
+}
+
+/** What a corner that is not the usual one has to make up for. */
+const UNUSUAL: Record<Anchor, number> = { 'bottom-end': 0, 'bottom-start': 0.1, 'top-end': 0.2 };
+/** How much less it must cover to be worth moving for. */
+const CLEARLY_BETTER = 0.25;
+
+/** The corner to be in, from `current` and what each covers. */
+export function choosePlace(current: Anchor, places: readonly Place[]): Anchor {
+  const score = (place: Place) => place.cost + UNUSUAL[place.anchor];
+  let best: Place | null = null;
+  for (const place of places) {
+    if (!place.blocked && (best === null || score(place) < score(best))) best = place;
+  }
+  if (best === null) return current;
+  const here = places.find(place => place.anchor === current);
+  if (here && !here.blocked && score(best) > score(here) - CLEARLY_BETTER) return current;
+  return best.anchor;
+}

@@ -4,6 +4,7 @@ import { cn } from '../../lib/utils';
 import { formatNumber } from '../../i18n/format';
 import { tr } from '../../i18n/tr';
 import { APPROVAL_SETTLE_MS } from './approvalGuard';
+import { outbox } from './outbox';
 import { revealInMail, type EmailPerson, type EmailPreview } from './emailPreview';
 
 const FOCUS_RING =
@@ -106,12 +107,22 @@ export function EmailPrompt({
     observer.observe(end);
     return () => observer.disconnect();
   }, []);
-  const press = () => {
+  const sends = mail?.action !== 'saveDraft';
+  useEffect(() => {
+    if (mail && sends) outbox.expect();
+  }, [mail, sends]);
+  const yes = () => onYes?.();
+  const press = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (!seen) showMore(endRef.current, footerRef.current?.offsetHeight ?? 0);
     // The button may just have turned into the yes, under a click already on its way.
-    else if (performance.now() - seenAt.current >= APPROVAL_SETTLE_MS) onYes?.();
+    else if (performance.now() - seenAt.current >= APPROVAL_SETTLE_MS) {
+      // Only the user's own press of the button that sends is seen off.
+      if (sends && event.nativeEvent.isTrusted) {
+        const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
+        outbox.answer({ x: left, y: top, w: width, h: height }, yes);
+      } else yes();
+    }
   };
-  const sends = mail?.action !== 'saveDraft';
   const recipients = mail ? mail.to.length + mail.cc.length + mail.bcc.length : 0;
   const title = !mail
     ? tr('ask.emailPrompt.broken')

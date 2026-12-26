@@ -3,6 +3,7 @@ import { DrawPace, drawAtPace } from '../ask/drawPace';
 import { notify } from '../../lib/notify';
 import type { AgentEventEnvelope, ClaimCheck } from '../agent/events';
 import { approvalGuard } from '../agent/approvalGuard';
+import { outbox } from '../agent/outbox';
 import { CorrectionGuard, applyAuditedCorrection, citationCorrection, citeSuggested, sameCorrection } from '../agent/grounding';
 import type { CorrectionOutcome } from '../agent/grounding';
 import { recordCitationCorrection } from '../audit/api';
@@ -392,6 +393,7 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     const next = reduceAll(live.transcript, actions);
     if (next === live.transcript) return;
     live.transcript = next;
+    outbox.follow(next.steps);
     if (isLive(next)) {
       setSideLive({ threadId: live.threadId, purpose: live.purpose, transcript: next });
       return;
@@ -814,9 +816,13 @@ export function FocusProvider({ children }: { children: React.ReactNode }) {
     const live = liveRef.current;
     if (!live || live.settled || live.sessionId === null) return;
     if (!approvalGuard.answer(stepId, approved)) return;
+    if (approved) outbox.left(stepId, live.anchor.conversationId);
     enqueue(live, { type: 'local_approval', stepId, approved }, true);
     api.approve(live.sessionId, stepId, approved, approved && forConversation, approved ? reviewToken : undefined)
-      .catch(error => notify.error('The decision did not reach the agent', { description: toAgentError(error).message }));
+      .catch(error => {
+        outbox.settle(stepId, { phase: 'notSent', reason: null });
+        notify.error('The decision did not reach the agent', { description: toAgentError(error).message });
+      });
   }, [api, enqueue]);
 
   // Answered in the Inbox: show the decision here too.

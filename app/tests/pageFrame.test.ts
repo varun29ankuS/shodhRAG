@@ -24,6 +24,7 @@ import {
   PAGE_TOP_PX,
   PAGE_WIDTH_CLASS,
 } from '../src/components/shell/frameMeasures.ts';
+import { BUTTON_HEIGHT, EDGE, boxAt } from '../src/lib/dockPlacement.ts';
 import { EXTRA_SPACING } from '../src/lib/spacingScale.ts';
 import { TYPE_SCALE } from '../src/lib/typeScale.ts';
 
@@ -95,10 +96,14 @@ test("the frame's classes say its measures", () => {
 
 test("the gutter is the pill's own height and distance from the window's edge", () => {
   const dock = source('components/shell/DockPanel.tsx');
-  // The pill: fixed, 16px above the bottom edge (bottom-4), 40px tall (h-10).
-  assert.match(dock, /const CORNER = 'fixed bottom-4 end-4 z-40';/);
-  assert.match(dock, /'dock-pop inline-flex items-center gap-2 h-10 /);
-  assert.equal(step(4) + step(10), DOCK_GUTTER_PX);
+  // The pill: 16px above the view's bottom edge, 40px tall (h-10), whatever it says.
+  assert.match(dock, /'inline-flex items-center gap-1\.5 h-10 /);
+  assert.equal(step(10), BUTTON_HEIGHT);
+  assert.equal(EDGE + BUTTON_HEIGHT, DOCK_GUTTER_PX);
+  const area = { x: 200, y: 40, w: 1000, h: 800 };
+  for (const anchor of ['bottom-end', 'bottom-start'] as const) {
+    assert.equal(area.y + area.h - boxAt(anchor, { w: 120, h: BUTTON_HEIGHT }, area).y, DOCK_GUTTER_PX);
+  }
 });
 
 test('the frame draws the title, the reserved action slot, and the gutter itself', () => {

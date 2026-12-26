@@ -76,6 +76,7 @@ import { errorMessage as searchErrorMessage } from './features/setup/searchModel
 import Sidebar from './components/shell/Sidebar';
 import { ConversationDock } from './components/shell/ConversationDock';
 import { DockBridge } from './features/dock/useDockBridge';
+import { MailSky } from './features/agent/MailSky';
 import { useDockLayerActive } from './features/dock/layerState';
 import { useSidePaneWidth } from './lib/sidePane';
 import { MODEL_CHANGED_EVENT } from './features/modelPicker/modelApi';
@@ -2075,6 +2076,7 @@ function AppSplitView() {
       {dockLayerActive
         ? <DockBridge active sources={askSources} onExpand={() => setActiveTab('ask')} />
         : <ConversationDock activeTab={viewTab} sources={askSources} onExpand={() => setActiveTab('ask')} />}
+      <MailSky />
 
     </div>
   );

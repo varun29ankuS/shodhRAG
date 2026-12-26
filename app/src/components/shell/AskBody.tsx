@@ -52,7 +52,7 @@ export function AskBody({ open, view, signal, width, height, face, panel }: AskB
     };
   }, [width, height]);
   useLayoutEffect(() => motionRef.current?.turn(open), [open]);
-  useLayoutEffect(() => motionRef.current?.settle(), [view]);
+  useLayoutEffect(() => motionRef.current?.arrive(), [view]);
 
   return (
     <div ref={frameRef} data-ask-body={open ? 'open' : 'closed'} className="ask-frame ask-fade-in z-40">

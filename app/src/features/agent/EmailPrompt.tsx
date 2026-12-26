@@ -45,16 +45,20 @@ function People({ label, people }: { label: string; people: EmailPerson[] }) {
   );
 }
 
-/** Scrolls what holds `end` on by a little less than what it shows, so no line is skipped. */
-function showMore(end: HTMLElement | null, covered: number): void {
+/** What holds `end` and has more than it can show, if anything does. */
+function scrollerOf(end: HTMLElement | null): HTMLElement | null {
   for (let box = end?.parentElement; box; box = box.parentElement) {
     const { overflowY } = getComputedStyle(box);
-    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) {
-      box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
-      return;
-    }
+    if (box.scrollHeight > box.clientHeight + 1 && (overflowY === 'auto' || overflowY === 'scroll')) return box;
   }
-  end?.scrollIntoView({ block: 'end' });
+  return null;
+}
+
+/** Scrolls what holds `end` on by a little less than what it shows, so no line is skipped. */
+function showMore(end: HTMLElement | null, covered: number): void {
+  const box = scrollerOf(end);
+  if (box) box.scrollBy({ top: Math.max(40, box.clientHeight - covered - 40) });
+  else end?.scrollIntoView({ block: 'end' });
 }
 
 function fileSize(bytes: number): string {
@@ -95,6 +99,20 @@ export function EmailPrompt({
   const footerRef = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   const seenAt = useRef(Infinity);
+  /**
+   * There is more to show: the message is longer than its place, or its end is still not on
+   * screen after the wait. Until one of the two is known the button is not drawn, so a message
+   * that is only just coming into view never offers a "Show more" that goes away by itself.
+   */
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const end = endRef.current;
+    const box = scrollerOf(end);
+    // Further down than the few pixels the prompt rises as it comes in.
+    if (end && box && end.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom + 8) setMore(true);
+    const timer = window.setTimeout(() => setMore(true), APPROVAL_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
   useEffect(() => {
     const end = endRef.current;
     if (!end) return;
@@ -208,10 +226,11 @@ export function EmailPrompt({
             className={cn(
               'inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-semibold transition-colors duration-micro',
               seen ? 'approval-settle bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover' : 'border border-shodh-border text-shodh-text hover:bg-shodh-raised-2',
+              !seen && !more && 'invisible',
               FOCUS_RING,
             )}
           >
-            {!seen ? tr('ask.emailPrompt.more') : sends ? tr('ask.emailPrompt.yesSend') : tr('ask.emailPrompt.yesDraft')}
+            {!seen && more ? tr('ask.emailPrompt.more') : sends ? tr('ask.emailPrompt.yesSend') : tr('ask.emailPrompt.yesDraft')}
           </button>
         )}
         <button

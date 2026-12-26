@@ -4,12 +4,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANCHORS, BUTTON_HEIGHT, EDGE, HOME, TOOLBAR_RESERVE, around, boxAt, choosePlace, distance, overlaps, panelSize } from '../src/lib/dockPlacement.ts';
-import type { Anchor } from '../src/lib/dockPlacement.ts';
+import { ANCHORS, BUTTON_HEIGHT, CLEAR, EDGE, HOME, TOOLBAR_RESERVE, TOP_LIMIT, around, boxAt, choosePlace, clearTop, distance, grown, overlaps, panelSize } from '../src/lib/dockPlacement.ts';
+import type { Anchor, Box } from '../src/lib/dockPlacement.ts';
 
 const AREA = { x: 220, y: 40, w: 1000, h: 760 };
-const places = (costs: Partial<Record<Anchor, number>>, blocked: readonly Anchor[] = []) =>
-  ANCHORS.map(anchor => ({ anchor, cost: costs[anchor] ?? 0, blocked: blocked.includes(anchor) }));
+const places = (costs: Partial<Record<Anchor, number>>, blocked: readonly Anchor[] = [], touching: readonly Anchor[] = []) =>
+  ANCHORS.map(anchor => ({ anchor, cost: costs[anchor] ?? 0, touches: touching.includes(anchor), blocked: blocked.includes(anchor) }));
 
 test('every place is inside the view, below its toolbar', () => {
   for (const area of [AREA, { x: 60, y: 40, w: 340, h: 300 }]) {
@@ -42,6 +42,37 @@ test('it stays unless another corner is clearly better', () => {
   // Nor does it go straight back: no place is taken and left by turns.
   assert.equal(choosePlace('bottom-start', places({})), 'bottom-start');
   assert.equal(choosePlace('bottom-start', places({ 'bottom-start': 0.6 })), HOME);
+});
+
+test('a place that touches a control loses to an empty one, wherever it is now', () => {
+  for (const current of ANCHORS) {
+    for (const empty of ANCHORS) {
+      const others = ANCHORS.filter(a => a !== empty);
+      assert.equal(choosePlace(current, places({}, [], others)), empty, `${current}, only ${empty} is empty`);
+    }
+  }
+  // Touched everywhere, it covers the least.
+  assert.equal(choosePlace(HOME, places({ 'bottom-end': 1, 'bottom-start': 1 }, [], ANCHORS)), 'top-end');
+});
+
+test('the top corner goes below a second toolbar of the page', () => {
+  // Tasks at 1280 by 860: "Due date" and "Sub-issues", then the row of "New issue", in one bar.
+  const area = { x: 248, y: 44, w: 1032, h: 816 };
+  const size = { w: 151, h: BUTTON_HEIGHT };
+  const things: Box[] = [{ x: 1080, y: 132, w: 84, h: 28 }, { x: 1172, y: 132, w: 96, h: 28 }, { x: 456, y: 124, w: 824, h: 81 }];
+  const inTheWay = (box: Box) => things.filter(thing => overlaps(thing, grown(box, CLEAR)));
+  assert.ok(inTheWay(boxAt('top-end', size, area)).length > 0, 'the usual height touches them');
+  const top = clearTop(size, area, false, inTheWay);
+  const box = boxAt('top-end', size, area, false, top);
+  assert.deepEqual(inTheWay(box), []);
+  assert.equal(box.y, 205 + CLEAR);
+  // Nothing in the way, or no end to it: below the view's own toolbar, as ever.
+  assert.equal(clearTop(size, area, false, () => []), TOOLBAR_RESERVE);
+  assert.equal(clearTop(size, area, false, b => [{ x: 0, y: b.y, w: 2000, h: 36 }]), TOOLBAR_RESERVE);
+  assert.ok(top <= TOP_LIMIT);
+  // It never leaves the view for it.
+  const low = boxAt('top-end', { w: 380, h: 470 }, { ...area, h: 640 }, false, TOP_LIMIT);
+  assert.equal(low.y + low.h, area.y + 640 - EDGE);
 });
 
 test('it never goes where the pointer or the focus is', () => {

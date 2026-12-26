@@ -33,7 +33,10 @@ const draft = stepId => {
   return prompt;
 };
 
-/** In the page: how a send ends is the test's to say, and every plane that flew is noted. */
+/**
+ * In the page: how a send ends is the test's to say; every plane that flew is noted, and every
+ * "Show more" that was on screen.
+ */
 function watched() {
   const { shodh } = window;
   shodh.commands.agent_approve = args => {
@@ -42,16 +45,18 @@ function watched() {
   };
   shodh.finish = (stepId, ok, summary) => shodh.agent({ type: 'step_finished', stepId, ok, summary, detail: null, durationMs: 1 });
   shodh.legs = [];
+  shodh.mores = 0;
   const note = canvas => {
     const leg = canvas.dataset.paperPlane;
     if (shodh.legs.at(-1) !== leg) shodh.legs.push(leg);
   };
   new MutationObserver(records => {
+    for (const button of document.querySelectorAll('[data-testid="email-prompt"] button')) if (button.textContent === 'Show more') shodh.mores += 1;
     for (const record of records) {
       if (record.type === 'attributes') note(record.target);
       for (const node of record.addedNodes) if (node instanceof HTMLCanvasElement && node.dataset.paperPlane) note(node);
     }
-  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-paper-plane'] });
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['data-paper-plane'] });
 }
 
 /** The app with a question asked, on `view` (Ask with none). */
@@ -90,18 +95,13 @@ async function asked(t, { view = 'automations', prompts = [], context } = {}) {
       mkdirSync(process.env.SHOTS, { recursive: true });
       await page.screenshot({ path: `${process.env.SHOTS}/ask-${name}.png` });
     },
+    /** Sends the email that waits, which is short: it is all on screen, with nothing more to show. */
     async send() {
-      const prompt = page.getByRole('group', { name: 'Send this email?' });
-      const yes = prompt.getByRole('button', { name: 'Send', exact: true });
-      const more = prompt.getByRole('button', { name: 'Show more' });
-      await yes.or(more).first().waitFor();
-      for (let i = 0; await yes.count() === 0; i += 1) {
-        assert.ok(i < 50, 'the end of the message is never reached');
-        if (await more.count() > 0) await more.click();
-        await page.waitForTimeout(50);
-      }
+      const yes = page.getByRole('group', { name: 'Send this email?' }).getByRole('button', { name: 'Send', exact: true });
+      await yes.waitFor();
       await page.waitForTimeout(LATER);
       await yes.click();
+      assert.equal(await page.evaluate(() => window.shodh.mores), 0, 'a "Show more" came and went by itself');
     },
   };
   if (view) await at.go(view);
@@ -178,16 +178,25 @@ test('a change of mind half way goes on from there', async t => {
   assert.deepEqual(at.problems, []);
 });
 
-/** Text to read over the usual corner of the view. */
-const cover = page => page.evaluate(() => {
+/** Text to read over a bottom corner of the view: the usual one, or the other. */
+const cover = (page, side = 'end') => page.evaluate(corner => {
   const main = document.getElementById('main-content');
   const box = main.getBoundingClientRect();
   const wall = document.createElement('button');
-  wall.id = 'wall';
+  wall.id = `wall-${corner}`;
   wall.textContent = 'Something to read and press. '.repeat(120);
-  wall.style.cssText = `position:fixed;z-index:30;top:${box.bottom - 260}px;left:${box.right - 420}px;width:420px;height:260px;white-space:normal;overflow:hidden;font-size:13px;line-height:15px`;
+  wall.style.cssText = `position:fixed;z-index:30;top:${box.bottom - 260}px;left:${corner === 'end' ? box.right - 420 : box.left}px;width:420px;height:260px;white-space:normal;overflow:hidden;font-size:13px;line-height:15px`;
   main.append(wall);
+}, side);
+
+/** In the page: the button and the view's controls on screen, each with its real box. */
+const around = page => page.evaluate(() => {
+  const at = e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, text: (e.getAttribute('aria-label') ?? e.textContent ?? '').slice(0, 40) }; };
+  const controls = [...document.querySelectorAll('#main-content :is(button, a[href], input, select, textarea, label)')].map(at).filter(b => b.w > 0 && b.h > 0);
+  return { box: at(document.querySelector('[data-ask-body]')), controls };
 });
+/** The controls within 8px of the button. */
+const touched = ({ box, controls }) => controls.filter(c => c.x < box.x + box.w + 8 && box.x - 8 < c.x + c.w && c.y < box.y + box.h + 8 && box.y - 8 < c.y + c.h);
 
 test('it sits where it covers least, inside the view and below its toolbar', async t => {
   const at = await asked(t);
@@ -198,18 +207,41 @@ test('it sits where it covers least, inside the view and below its toolbar', asy
   await at.page.mouse.move(area.x + area.w / 2, area.y + 200);
   await cover(at.page);
   await at.go('tasks');
-  await at.page.waitForFunction(() => {
-    const wall = document.getElementById('wall').getBoundingClientRect();
+  // The other bottom corner is empty here, whatever the view before had in it.
+  await at.page.waitForFunction(({ x, y }) => {
     const box = document.querySelector('[data-ask-body]').getBoundingClientRect();
-    return box.right < wall.left || box.bottom < wall.top;
-  });
+    return Math.abs(box.left - x) < 2 && Math.abs(box.bottom - y) < 2;
+  }, { x: area.x + EDGE, y: area.y + area.h - EDGE });
   await at.still();
   await at.shot('placed');
+  const seen = await around(at.page);
+  assert.ok(seen.controls.some(c => c.text === 'Sub-issues'), 'the view’s own toolbar is not there');
+  assert.deepEqual(touched(seen), []);
   await at.page.keyboard.press('Control+j');
   await at.still();
   const open = await at.box();
   assert.ok(open.x >= area.x + EDGE - 1 && open.x + open.w <= area.x + area.w - EDGE + 1, JSON.stringify({ open, area }));
   assert.ok(open.y >= area.y + TOOLBAR - 1 && open.y + open.h <= area.y + area.h - EDGE + 1, JSON.stringify({ open, area }));
+  assert.deepEqual(at.problems, []);
+});
+
+test('at the top it is clear of the page’s own second toolbar', async t => {
+  const at = await asked(t);
+  const area = await at.area();
+  await at.page.mouse.move(area.x + area.w / 2, area.y + 400);
+  await cover(at.page, 'end');
+  await cover(at.page, 'start');
+  await at.go('tasks');
+  // Below the bar "Sub-issues" and "New issue" are in, over its empty part as well.
+  await at.page.waitForFunction(() => {
+    const label = [...document.querySelectorAll('#main-content label')].find(l => l.textContent === 'Sub-issues');
+    if (!label) return false;
+    const box = document.querySelector('[data-ask-body]').getBoundingClientRect();
+    return box.top >= label.parentElement.getBoundingClientRect().bottom && box.bottom < innerHeight / 2;
+  });
+  await at.still();
+  await at.shot('placed-top');
+  assert.deepEqual(touched(await around(at.page)), []);
   assert.deepEqual(at.problems, []);
 });
 
@@ -335,10 +367,13 @@ test('sent on the second try in the same answer: nothing says "Not sent" any mor
   assert.deepEqual(at.problems, []);
 });
 
-test('a failure long after the plane left brings it back in', async t => {
+test('a failure long after the plane left brings it back in, in the light theme', async t => {
   const at = await asked(t, { view: null, prompts: [email('one')] });
+  await at.page.getByRole('button', { name: 'Switch to light theme' }).click();
   await at.send();
   await at.page.waitForFunction(() => window.shodh.legs.length > 0);
+  await at.page.waitForTimeout(1250);
+  await at.shot('plane-out-light');
   await at.page.locator('[data-paper-plane]').waitFor({ state: 'detached' });
   await at.finish('one', false, 'The mail server took too long to answer.');
   await at.page.getByText('Not sent: no answer', { exact: true }).waitFor();

@@ -7,7 +7,7 @@
  * Its width and height change as it opens. That lays out nothing but the box itself: the
  * box is contained (`.ask-box`), and what is in it has sizes of its own.
  */
-import { ANCHORS, BUTTON_HEIGHT, HOME, NEAR, around, boxAt, choosePlace, distance, overlaps, panelSize } from '../../lib/dockPlacement';
+import { ANCHORS, BUTTON_HEIGHT, HOME, NEAR, TOOLBAR_RESERVE, around, boxAt, choosePlace, clearTop, distance, overlaps, panelSize } from '../../lib/dockPlacement';
 import type { Anchor, Box, Point } from '../../lib/dockPlacement';
 import { atRest, springStep } from '../../lib/spring';
 import type { Sprung } from '../../lib/spring';
@@ -51,6 +51,10 @@ export class AskMotion {
   private readonly rtl = getComputedStyle(document.documentElement).direction === 'rtl';
   private open = false;
   private anchor: Anchor = HOME;
+  /** How far down the view `top-end` is. */
+  private top = TOOLBAR_RESERVE;
+  /** Another view shows since it last chose: where the one before had put it is no reason to stay. */
+  private fresh = true;
   private at: Record<Side, Sprung> | null = null;
   private goal: Box = { x: 0, y: 0, w: 0, h: 0 };
   private pointer: Point | null = null;
@@ -116,7 +120,7 @@ export class AskMotion {
     this.open = open;
     // Under the pointer it opens where it is. Opened by a key or by the assistant, it may
     // choose. Closing, it stays in its corner: the pointer has just been there.
-    if (open && !this.held()) this.anchor = this.best();
+    if (open && !this.held()) this.take(this.best());
     // Closed, a better corner is looked for once the pointer and the focus have left it.
     if (!open) this.due = true;
     this.aim();
@@ -124,7 +128,13 @@ export class AskMotion {
   }
 
   /** Another view shows: once it is all there, its best corner may be another. */
-  settle(): void {
+  arrive(): void {
+    this.fresh = true;
+    this.settle();
+  }
+
+  /** Looks again once nothing more is added to the view. */
+  private settle(): void {
     this.settledBy = performance.now() + SETTLED_BY_MS;
     if (this.page) this.arrivals.observe(this.page, { childList: true, subtree: true });
     this.quiet();
@@ -148,17 +158,18 @@ export class AskMotion {
       return;
     }
     const next = this.best();
-    if (next === this.anchor) {
+    if (next.anchor === this.anchor && (next.anchor !== 'top-end' || next.top === this.top)) {
+      this.fresh = false;
       // As wide as its words again, if they became shorter under the pointer.
       this.aim();
       this.go();
       return;
     }
-    if (this.pointer && distance(this.pointer, around(this.goal, this.boxOn(next))) < NEAR) {
+    if (this.pointer && distance(this.pointer, around(this.goal, this.boxOn(next.anchor, next.top))) < NEAR) {
       this.due = true;
       return;
     }
-    this.anchor = next;
+    this.take(next);
     this.aim();
     this.go();
   }
@@ -167,31 +178,42 @@ export class AskMotion {
     return this.parts.frame.contains(document.activeElement) || (this.pointer !== null && distance(this.pointer, this.now()) < NEAR);
   }
 
-  private best(): Anchor {
-    if (!this.page) return this.anchor;
+  private take({ anchor, top }: { anchor: Anchor; top: number }): void {
+    this.anchor = anchor;
+    this.top = top;
+    this.fresh = false;
+  }
+
+  private best(): { anchor: Anchor; top: number } {
+    if (!this.page) return { anchor: this.anchor, top: this.top };
     const survey = new DockSurvey(this.page);
     const active = document.activeElement;
     const focused = active && active !== this.page && this.page.contains(active) ? boxOf(active) : null;
-    return choosePlace(this.anchor, ANCHORS.map(anchor => {
-      const box = this.boxOn(anchor);
+    const top = clearTop(this.size(), this.area(), this.rtl, box => survey.inTheWay(box));
+    const anchor = choosePlace(this.fresh ? HOME : this.anchor, ANCHORS.map(anchor => {
+      const box = this.boxOn(anchor, top);
       return {
         anchor,
         cost: survey.cost(box),
+        touches: (anchor === 'top-end' ? survey.inTheWay(box) : survey.touched(box)).length > 0,
         blocked: (this.pointer !== null && distance(this.pointer, box) < NEAR) || (focused !== null && overlaps(focused, box)),
       };
     }));
+    return { anchor, top };
   }
 
   private area(): Box {
     return this.page ? boxOf(this.page) : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
   }
 
-  private boxOn(anchor: Anchor): Box {
-    const area = this.area();
-    const size = this.open
-      ? panelSize(area, this.parts.full.w, this.parts.full.h)
+  private size(): { w: number; h: number } {
+    return this.open
+      ? panelSize(this.area(), this.parts.full.w, this.parts.full.h)
       : { w: Math.ceil(this.parts.face.getBoundingClientRect().width), h: BUTTON_HEIGHT };
-    return boxAt(anchor, size, area, this.rtl);
+  }
+
+  private boxOn(anchor: Anchor, top = this.top): Box {
+    return boxAt(anchor, this.size(), this.area(), this.rtl, top);
   }
 
   /** Where it is on screen now. */
@@ -248,6 +270,8 @@ export class AskMotion {
   private land(): void {
     this.place();
     this.parts.onRest(this.open);
+    // A look that came while it was moving.
+    this.retry();
   }
 
   private place(): void {

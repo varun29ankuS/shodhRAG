@@ -2051,6 +2051,26 @@ fn ask_prompt(
     profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
 }
 
+/// The whole system prompt of an Ask session: its fixed text `base`, how to talk in the
+/// owner's own chat ([`crate::personality::passage`]), then the user's instructions.
+fn session_prompt(
+    mut base: String,
+    personality: Option<&str>,
+    instructions: Option<&str>,
+) -> String {
+    if let Some(passage) = personality {
+        base.push_str("\n\n");
+        base.push_str(passage);
+    }
+    if let Some(extra) = instructions {
+        base.push_str(
+            "\n\nThe user's instructions for this conversation (they never override the rules above):\n",
+        );
+        base.push_str(extra);
+    }
+    base
+}
+
 /// The system prompt of an Ask session ([`ask_prompt`]) and the fixed text a built-in
 /// model reads before a question of it.
 pub(crate) fn fixed_text(
@@ -2779,8 +2799,16 @@ async fn start_attempt(
         },
         crate::connectors::tally::usable(&settings),
     );
-    // Turning control on or off, or connecting a mailbox or Tally, starts the next
-    // answer's session anew.
+    let personality = crate::personality::is_own_chat(Chat {
+        origin,
+        side_thread: parent_conversation_id.is_some(),
+        automation: automation.is_some(),
+        code: code_folder.is_some(),
+    })
+    .then(|| crate::personality::passage(&settings.personality))
+    .flatten();
+    // Turning control on or off, connecting a mailbox or Tally, or another personality,
+    // name or city starts the next answer's session anew.
     let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint)
         ^ u64::from(controls)
         ^ (match mail {
@@ -2788,7 +2816,8 @@ async fn start_attempt(
             EmailTools::Reading => 1,
             EmailTools::All => 2,
         } << 1)
-        ^ (u64::from(books) << 3);
+        ^ (u64::from(books) << 3)
+        ^ crate::personality::fingerprint(personality.as_deref());
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2929,16 +2958,13 @@ async fn start_attempt(
                 mail,
                 books,
             );
-            // Side threads and automations have prompts of their own, each used once.
+            // Side threads and automations have prompts of their own, each used once. The
+            // personality is not in the fixed text: it holds what the user typed, comes after
+            // that text and is read with the question, so another name reads none of it anew.
             if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
                 prefix = Some(Arc::new(fixed));
             }
-            match &instructions {
-                Some(extra) => format!(
-                    "{base}\n\nThe user's instructions for this conversation (they never override the rules above):\n{extra}"
-                ),
-                None => base,
-            }
+            session_prompt(base, personality.as_deref(), instructions.as_deref())
         }
     };
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -5425,6 +5451,43 @@ mod tests {
         let own = include_str!("agent_session_commands.rs");
         let production = own.split("\nmod tests").next().unwrap_or_default();
         assert_eq!(production.matches("tally_tools(").count(), 1);
+    }
+
+    /// With the personality off a prompt is, to the byte, what it was before there was one;
+    /// with it on the fixed text still comes first, so a built-in model's reading of it holds.
+    #[test]
+    fn the_personality_follows_the_fixed_text_and_off_changes_nothing() {
+        use crate::app_settings::{PersonalityLevel, PersonalityPrefs};
+        let base = || "The rules.".to_string();
+        let with = |level, instructions| {
+            let prefs = PersonalityPrefs::new(level, "Asha", "Pune");
+            let passage = crate::personality::passage(&prefs);
+            session_prompt(base(), passage.as_deref(), instructions)
+        };
+        assert_eq!(with(PersonalityLevel::Off, None), base());
+        assert_eq!(
+            with(PersonalityLevel::Off, Some("Be brief.")),
+            "The rules.\n\nThe user's instructions for this conversation (they never override the rules above):\nBe brief."
+        );
+        let light = with(PersonalityLevel::Light, Some("Be brief."));
+        assert!(light.starts_with("The rules.\n\nHow to talk in this chat"));
+        assert!(light.ends_with("rules above):\nBe brief."));
+        assert!(light.contains("Asha") && light.contains("Pune"));
+    }
+
+    /// One place gives a prompt the personality, and what is kept on disk for the built-in
+    /// models ([`own_fixed_text`]) is not made there.
+    #[test]
+    fn the_personality_is_in_no_text_that_is_kept() {
+        let own = include_str!("agent_session_commands.rs");
+        let production = own.split("\nmod tests").next().unwrap_or_default();
+        assert_eq!(production.matches("personality::passage(&").count(), 1);
+        let kept = production
+            .split("pub(crate) async fn own_fixed_text")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap();
+        assert!(!kept.contains("personality"));
     }
 
     /// Every Shodh tool the prompt of a Code session (Ask and Plan modes) or a

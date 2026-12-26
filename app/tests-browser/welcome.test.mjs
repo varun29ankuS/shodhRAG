@@ -60,7 +60,8 @@ test('the tour follows the user, and ends when they go elsewhere or press Esc', 
   await tour.getByRole('heading', { name: 'Automations', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await tour.waitFor({ state: 'detached' });
-  assert.equal(await viewOf(page), 'automations');
+  // Its code may still be on the way.
+  await page.locator('main [data-view="automations"]').waitFor();
 });
 
 test('"Not now" leaves the usual start screen, also after a restart', async t => {

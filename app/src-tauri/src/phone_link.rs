@@ -31,6 +31,7 @@ use shodh_link::pairing::{
     new_secret, DeviceRegistry, DeviceStore, PairedDevice, PairingOffer, PendingPairing,
 };
 use shodh_rag::audit::{AuditEventType, AuditRecord, LOCAL_OWNER};
+use shodh_rag::connectors::email::tools::PERSON_TOOLS;
 use shodh_rag::harness::code_mode::{CHANGE_TOOLS, OMP_EXECUTION_TOOLS};
 use shodh_rag::harness::modes::AgentMode;
 use shodh_rag::harness::run_command::RUN_COMMAND;
@@ -630,6 +631,9 @@ pub fn approval_kind(facts: Option<RemoteFacts>, step: &PendingStep) -> Approval
         ApprovalKind::CodeCommand
     } else if CHANGE_TOOLS.contains(&tool) {
         ApprovalKind::FileEdit
+    } else if PERSON_TOOLS.contains(&tool) {
+        // Mail goes out only from the prompt that shows all of it, on the computer.
+        ApprovalKind::Unknown
     } else if facts.code {
         ApprovalKind::CodeStep
     } else if facts.agent_mode == AgentMode::Creator {
@@ -1837,6 +1841,14 @@ mod tests {
             approval_kind(facts(false, AgentMode::Creator), &step("write")),
             ApprovalKind::FileEdit
         );
+        // Mail is sent from the computer, whatever the session.
+        for tool in PERSON_TOOLS {
+            for mode in [AgentMode::Ask, AgentMode::Creator, AgentMode::Auto] {
+                let kind = approval_kind(facts(false, mode), &step(tool));
+                assert_eq!(kind, ApprovalKind::Unknown, "{tool}");
+                assert!(!remote_may_approve(&kind), "{tool}");
+            }
+        }
         // A session that is not live is unknown.
         assert_eq!(
             approval_kind(None, &step("fetch_url")),

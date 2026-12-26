@@ -83,6 +83,8 @@ import { useConversationModes } from './useConversationModes';
 import { useSearchAll } from './searchAllStore';
 import { useSendKey } from '../../hooks/useSendKey';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
+import { onlyInItsPrompt } from '../agent/emailPreview';
+import { showSampleApproval, useSampleApproval } from '../agent/sampleApproval';
 import { ControlBar } from './ControlBar';
 import { RUN_LOCKED_REASON } from '../agent/composerRow';
 import { TokensSavedChip } from '../codeIntel/TokensSavedChip';
@@ -1069,6 +1071,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const turnMemories = useTurnMemories(conversationId, turnIds);
   const waitingStep = liveTranscript ? pendingApproval(liveTranscript) : null;
   const waitingStepId = waitingStep?.id ?? null;
+  const sampleApproval = useSampleApproval();
 
   // Esc denies a pending approval, otherwise interrupts the running answer.
   // The source preview handles Esc first (capture phase) and marks it handled.
@@ -1387,7 +1390,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         onSubmit={submit}
         onSteer={submitSteer}
         onStop={cancel}
-        onApprove={waitingStep?.tier === 'write' ? approveWaiting : undefined}
+        onApprove={waitingStep?.tier === 'write' && !onlyInItsPrompt(waitingStep.approval?.preview) ? approveWaiting : undefined}
         running={isStreaming}
         canSteer={liveTranscript?.status === 'running'}
         approvalPending={waitingStepId !== null}
@@ -1402,6 +1405,8 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
             approval={waitingStep.approval}
             onDecide={(approved, forConversation, reviewToken) => approve(waitingStep.id, approved, forConversation, reviewToken)}
           />
+        ) : sampleApproval ? (
+          <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
         ) : null}
         voice={voice}
         modeControl={(

@@ -138,10 +138,14 @@ pub enum AuditEventType {
     /// answered. The app, the element's name and role, the kind and the result; never
     /// what was typed.
     ScreenControl,
+    /// The email connector sent a message, or put a draft or an attachment somewhere
+    /// (`action`): the recipients' addresses, how many files and how it ended; never the
+    /// subject, the text or a file's name.
+    Email,
 }
 
 impl AuditEventType {
-    pub const ALL: [AuditEventType; 20] = [
+    pub const ALL: [AuditEventType; 21] = [
         AuditEventType::Question,
         AuditEventType::ToolCall,
         AuditEventType::Approval,
@@ -162,6 +166,7 @@ impl AuditEventType {
         AuditEventType::LibraryRequest,
         AuditEventType::ScreenRead,
         AuditEventType::ScreenControl,
+        AuditEventType::Email,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -186,6 +191,7 @@ impl AuditEventType {
             AuditEventType::LibraryRequest => "library_request",
             AuditEventType::ScreenRead => "screen_read",
             AuditEventType::ScreenControl => "screen_control",
+            AuditEventType::Email => "email",
         }
     }
 }

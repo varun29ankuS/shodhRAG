@@ -8,6 +8,8 @@ import { REVIEW_BLOCK_KEYS, reviewTokenFor, unreviewedFiles } from './reviewList
 import { revealHidden } from './hiddenChars';
 import { CodeDiff } from '../code/CodeDiff';
 import { parseFileChanges } from '../code/diffModel';
+import { emailPreview, isEmailPreview } from './emailPreview';
+import { EmailPrompt } from './EmailPrompt';
 import { ReviewThisButton } from '../code/ReviewThisButton';
 
 const FOCUS_RING =
@@ -151,16 +153,32 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
   }, []);
 
   useEffect(() => {
-    if (!pending) return;
+    // The mail prompt has a focus of its own: its No.
+    if (!pending || isEmailPreview(approval.preview)) return;
     if (isTextEntry(document.activeElement)) return;
     (destructive ? denyRef : approveRef).current?.focus({ preventScroll: true });
-  }, [pending, destructive]);
+  }, [pending, destructive, approval.preview]);
 
   if (!pending) {
     return (
       <p className={cn('text-caption', approval.decision === 'approved' ? 'text-shodh-success' : 'text-shodh-text-muted')}>
         {approval.decision === 'approved' ? 'You approved this.' : 'You declined this.'}
       </p>
+    );
+  }
+
+  if (isEmailPreview(approval.preview)) {
+    // The whole message is on screen, so this prompt, and only this one, may send the token.
+    const mail = emailPreview(approval.preview);
+    const token = reviewTokenFor(approval.preview, mail !== null);
+    return (
+      <EmailPrompt
+        promptRef={promptRef}
+        mail={mail}
+        onYes={mail && token ? () => onDecide(true, false, token) : null}
+        onNo={() => onDecide(false)}
+        compact={compact}
+      />
     );
   }
 

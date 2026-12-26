@@ -138,6 +138,10 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'slack_set_owner', owner: 'Varun', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'slack_promote_memory', channel: 'papers', author: 'Asha', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'slack_delete_memory', channel: 'papers', author: 'Asha', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'email_connect', address: 'asha@example.com', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'email_connect_failed', error: 'wrong_password', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'email_disconnect', address: 'asha@example.com', via: 'ui' } },
+  { eventType: 'source_change', payload: { action: 'email_attachment', by: 'agent', source_id: 'c:/papers', detail: { ok: true, bytes: 9 } } },
   { eventType: 'settings_change', payload: { action: 'telegram_connect', bot: 'ShodhBot', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'telegram_link_code', kind: 'owner', expiresAt: '2026-11-11T10:00:00Z', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'telegram_link_code', kind: 'invite', expiresAt: '2026-11-11T10:00:00Z', via: 'ui' } },
@@ -220,6 +224,14 @@ const ENTRIES: readonly DescribedEvent[] = [
     eventType: 'screen_control',
     payload: { action: 'act', app: 'Notepad', element: null, role: 'button', kind: 'press', result },
   })),
+  // The email connector: what went out and to whom, never the words
+  { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], cc: [], bcc: ['meera@example.com'], files: 1, ok: true } },
+  { eventType: 'email', payload: { action: 'send', to: ['ravi@example.com'], ok: false, error: 'offline' } },
+  { eventType: 'email', payload: { action: 'sent_copy', ok: false, error: 'timeout' } },
+  { eventType: 'email', payload: { action: 'save_draft', to: ['ravi@example.com'], ok: true } },
+  { eventType: 'email', payload: { action: 'save_draft', to: [], ok: false, error: 'no_drafts' } },
+  { eventType: 'email', payload: { action: 'save_attachment', ok: true } },
+  { eventType: 'email', payload: { action: 'save_attachment', ok: false, error: 'offline' } },
 ];
 
 test('a library sharing change says what is shared, and the switch only when it moved', () => {

@@ -156,6 +156,8 @@ pub fn release_everything(app: &AppHandle, reason: &'static str) {
     crate::connectors::telegram::shutdown(app);
     // A GitHub sign-in in progress stops polling.
     crate::connectors::github::shutdown(app);
+    // The mailbox's connection closes.
+    crate::connectors::email::shutdown(app);
     // "Stay available for my phone" lets the computer sleep again.
     crate::phone_link::release_stay(app);
     // Other apps' connections to the shared library close.

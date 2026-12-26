@@ -24,7 +24,8 @@ export type AuditEventType =
   | 'phone_link'
   | 'library_request'
   | 'screen_read'
-  | 'screen_control';
+  | 'screen_control'
+  | 'email';
 
 export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'question', label: 'Questions' },
@@ -45,6 +46,7 @@ export const EVENT_TYPES: readonly { id: AuditEventType; label: string }[] = [
   { id: 'library_request', label: 'Other apps' },
   { id: 'screen_read', label: 'Screen' },
   { id: 'screen_control', label: 'Desktop control' },
+  { id: 'email', label: 'Email' },
   { id: 'runtime_install', label: 'Runtime' },
   { id: 'retention_checkpoint', label: 'Retention' },
 ];
@@ -91,6 +93,8 @@ export function eventLabel(type: string): string {
       return 'Screen';
     case 'screen_control':
       return 'Desktop control';
+    case 'email':
+      return 'Email';
     default:
       return type;
   }

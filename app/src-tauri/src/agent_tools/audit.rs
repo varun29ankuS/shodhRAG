@@ -301,6 +301,27 @@ pub(crate) fn summarize(row: &AuditRow) -> String {
                 s(p, "result")
             ),
         },
+        // Never the subject or the text: the record holds neither.
+        "email" => {
+            let to = ["to", "cc", "bcc"]
+                .iter()
+                .filter_map(|key| p.get(*key)?.as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let done = p.get("ok").and_then(Value::as_bool) == Some(true);
+            match (s(p, "action"), done) {
+                ("send", true) => format!("Sent an email to {to}"),
+                ("send", false) => format!("Email to {to} not sent ({})", s(p, "error")),
+                ("save_draft", true) => "Saved a draft in the mailbox".to_string(),
+                ("save_draft", false) => {
+                    format!("Draft not saved in the mailbox ({})", s(p, "error"))
+                }
+                ("save_attachment", true) => "Saved an email attachment".to_string(),
+                _ => format!("Email attachment not saved ({})", s(p, "error")),
+            }
+        }
         other => other.to_string(),
     };
     truncate(text.trim(), MAX_SUMMARY_CHARS)

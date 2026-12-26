@@ -196,6 +196,7 @@ impl From<HarnessError> for AgentCommandError {
             | HarnessError::MessageTooLong(_)
             | HarnessError::UnknownProfile(_)
             | HarnessError::NoPendingApproval(_)
+            | HarnessError::OnlyInItsPrompt
             | HarnessError::CodeFolder(_) => "invalid_request",
             HarnessError::SessionClosed | HarnessError::UnknownSession(_) => "session_closed",
             HarnessError::Unreachable(_) => "offline",
@@ -1993,6 +1994,7 @@ fn ask_prompt(
     profile: &AgentProfile,
     controls: bool,
     no_control_built_in: bool,
+    mail: EmailTools,
 ) -> String {
     // Web tools stay registered (policy can change mid-session and each
     // call re-checks it), but the model is told up front when they are off.
@@ -2012,6 +2014,18 @@ fn ask_prompt(
             ),
         )
         .chain(web_off.as_deref())
+        .chain(std::iter::once(match mail {
+            EmailTools::None => {
+                "read or send email here: that needs a mailbox connected under Connectors \
+                 (Gmail or Other email), and a chat in the app"
+            }
+            EmailTools::Reading => {
+                "send email from here: the user sends a draft from a chat on their computer"
+            }
+            EmailTools::All => {
+                "send email without the user's yes, delete or move mail, or mark it as read"
+            }
+        }))
         .collect();
     profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
 }
@@ -2024,6 +2038,7 @@ pub(crate) fn fixed_text(
     profile: &AgentProfile,
     controls: bool,
     no_control_built_in: bool,
+    mail: EmailTools,
 ) -> (String, Prefix) {
     let prompt = ask_prompt(
         app_data_dir,
@@ -2031,6 +2046,7 @@ pub(crate) fn fixed_text(
         profile,
         controls,
         no_control_built_in,
+        mail,
     );
     let prefix = Prefix::new(&prompt, &registry.definitions(profile));
     (prompt, prefix)
@@ -2075,6 +2091,7 @@ pub(crate) async fn own_fixed_text(app: &AppHandle) -> CommandResult<Prefix> {
         &profile.for_small_context(),
         false,
         settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
+        EmailTools::None,
     );
     Ok(prefix)
 }
@@ -2710,8 +2727,25 @@ async fn start_attempt(
     );
     let no_control_built_in =
         built_in.is_some() && settings.desktop_control.enabled && crate::desktop_control::SUPPORTED;
-    // Turning control on or off starts the next answer's session anew.
-    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint) ^ u64::from(controls);
+    let mail = email_offered(
+        Chat {
+            origin,
+            side_thread: parent_conversation_id.is_some(),
+            automation: automation.is_some(),
+            code: code_folder.is_some(),
+        },
+        crate::connectors::email::usable(&settings),
+        debugged,
+    );
+    // Turning control on or off, or connecting a mailbox, starts the next answer's
+    // session anew.
+    let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint)
+        ^ u64::from(controls)
+        ^ (match mail {
+            EmailTools::None => 0,
+            EmailTools::Reading => 1,
+            EmailTools::All => 2,
+        } << 1);
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2799,6 +2833,11 @@ async fn start_attempt(
         );
         extra_tools.splice(0..0, own);
     }
+    if mail != EmailTools::None {
+        let host = Arc::new(crate::connectors::email::AppEmail::new(app.clone()));
+        let own = shodh_rag::connectors::email::tools::email_tools(host, mail == EmailTools::All);
+        extra_tools.splice(0..0, own);
+    }
     if controls {
         // First, so the cap on connected tools never leaves them out.
         let own = crate::desktop_control::tools::desktop_tools(
@@ -2839,6 +2878,7 @@ async fn start_attempt(
                 &profile,
                 controls,
                 no_control_built_in,
+                mail,
             );
             // Side threads and automations have prompts of their own, each used once.
             if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
@@ -3826,6 +3866,9 @@ async fn send_question(
             automation: entry.automation,
             code: entry.code_folder.is_some(),
         });
+    // What only a person here may approve (sending mail) needs the same, and a window
+    // nobody else can type or click in.
+    scope.person_here = scope.desktop_control && !crate::profile::remote_debugging();
     scope.suggestion_ignored = suggestion_ignored == Some(true);
     scope.private_context = private_context(
         memories.as_ref(),
@@ -4315,6 +4358,10 @@ pub async fn agent_approve(
     // A review token comes only from the prompt that showed every file it
     // marks reviewed; the Inbox sends none, so its yes clears nothing.
     let review_token = review_token.filter(|token| !token.trim().is_empty());
+    // Before the decision is saved: a yes the step does not take leaves it waiting.
+    if approved {
+        session.check_yes(&step_id, review_token.as_deref())?;
+    }
     record_decision(approved);
     match (approved, for_conversation == Some(true), review_token) {
         (true, true, _) => {
@@ -4848,6 +4895,7 @@ async fn chat_tools_with(
             reserved_tool_names()
                 .into_iter()
                 .chain(shodh_rag::connectors::github::tools::all_names())
+                .chain(shodh_rag::connectors::email::tools::ALL_TOOLS)
                 .chain(std::iter::once(SUGGEST_MODE))
                 .chain(std::iter::once(UPDATE_PLAN))
                 .chain(crate::agent_tools::CREATOR_TOOL_NAMES)
@@ -4874,8 +4922,11 @@ async fn chat_tools_with(
             },
         ),
         None => {
-            let names = registry.names();
+            let mut names = registry.names();
             let builtin = names.len();
+            // Added to a chat after these, when a mailbox is connected: no server or skill
+            // may take their names meanwhile.
+            names.extend(shodh_rag::connectors::email::tools::ALL_TOOLS);
             (
                 Mode::Research,
                 workspace_folder(app, workspace).await,
@@ -4935,6 +4986,29 @@ pub(crate) async fn chat_extra_tools(
             .await);
     }
     Ok(chat_tools_with(app, &registry, workspace, code.as_ref(), false, local_only).await)
+}
+
+/// Which email tools a chat has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmailTools {
+    None,
+    /// All but the ones that put mail somewhere, which need the person here.
+    Reading,
+    All,
+}
+
+/// The email tools of a kind of chat: all of them in a chat of this app's window, reading
+/// and drafts from a paired phone, none in a side thread, an automation, Code or Creator
+/// mode, or without a mailbox. A window that can be debugged from outside cannot tell who
+/// approves, so it does not send.
+fn email_offered(chat: Chat, usable: bool, debugged: bool) -> EmailTools {
+    if !usable || chat.side_thread || chat.automation || chat.code {
+        EmailTools::None
+    } else if chat.origin == Origin::Desktop && !debugged {
+        EmailTools::All
+    } else {
+        EmailTools::Reading
+    }
 }
 
 /// The registry and profile of one session: the built-in tools (Research)
@@ -5154,6 +5228,82 @@ mod tests {
         ) -> Vec<shodh_rag::connectors::github::tools::ActivityItem> {
             Vec::new()
         }
+    }
+
+    /// Every kind of chat, and which of them can send mail: only the app's own window.
+    #[test]
+    fn only_a_chat_of_this_window_can_send_mail() {
+        let window = Chat {
+            origin: Origin::Desktop,
+            side_thread: false,
+            automation: false,
+            code: false,
+        };
+        let phone = Chat {
+            origin: Origin::Elsewhere,
+            ..window
+        };
+        for (who, chat, usable, debugged, expected) in [
+            ("this window", window, true, false, EmailTools::All),
+            (
+                "no mailbox, or Local-only",
+                window,
+                false,
+                false,
+                EmailTools::None,
+            ),
+            ("a debugged window", window, true, true, EmailTools::Reading),
+            ("a phone", phone, true, false, EmailTools::Reading),
+            (
+                "a side thread",
+                Chat {
+                    side_thread: true,
+                    ..window
+                },
+                true,
+                false,
+                EmailTools::None,
+            ),
+            (
+                "an automation",
+                Chat {
+                    automation: true,
+                    ..phone
+                },
+                true,
+                false,
+                EmailTools::None,
+            ),
+            (
+                "Code or Creator",
+                Chat {
+                    code: true,
+                    ..window
+                },
+                true,
+                false,
+                EmailTools::None,
+            ),
+        ] {
+            assert_eq!(email_offered(chat, usable, debugged), expected, "{who}");
+        }
+        // Nobody else is given the tools: the connectors' answers, the library shared with
+        // other apps and Code's own tools never name them, and only one place builds them.
+        let sources = [
+            include_str!("automations.rs"),
+            include_str!("connectors/slack.rs"),
+            include_str!("connectors/telegram.rs"),
+            include_str!("phone_link.rs"),
+        ];
+        for source in sources {
+            let production = source.split("\nmod tests").next().unwrap_or_default();
+            assert!(!production.contains("email_tools("));
+        }
+        let own = include_str!("agent_session_commands.rs");
+        let production = own.split("\nmod tests").next().unwrap_or_default();
+        assert_eq!(production.matches("email_tools(").count(), 1);
+        // Outside a chat's own list, the shared registry has none of them.
+        assert_eq!(production.matches("scope.person_here =").count(), 1);
     }
 
     /// Every Shodh tool the prompt of a Code session (Ask and Plan modes) or a

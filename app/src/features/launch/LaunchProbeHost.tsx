@@ -26,6 +26,9 @@
  * - the sign-in scenes (`SIGN_IN_SCENES`): Settings → Model's subscription sign-ins with
  *   Google Antigravity's row, and its warning, shown by a click on its "Sign in" (never
  *   continued: no sign-in opens).
+ * - the email scenes (`EMAIL_SCENES`): the Gmail page at its setup, at a refused sign-in and
+ *   connected, then the tiles, from the sample the probe sends; and Ask with the prompt that
+ *   shows a whole message before it is sent. No mailbox is involved.
  * - `inbox-sign-in-removed`: the Inbox, opened as the palette opens it, on the notice the
  *   launch posted after moving the profile's model off a removed sign-in; `inbox-review`: the
  *   Inbox on the daily review's item.
@@ -72,12 +75,19 @@ import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
 import { showSampleStatus } from '../builtinModel/builtinApi';
 import type { BuiltInStatus } from '../builtinModel/builtinCard';
 import { showTodayAsNew } from '../ask/todayApi';
+import { requestConnectorPage } from '../connectors/navigation';
+import { showSampleEmail, type EmailSample } from '../connectors/useEmailStatus';
+import { showSampleApproval } from '../agent/sampleApproval';
+import type { StepApproval } from '../agent/reducer';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit', 'email-send']);
+
+/** The email scenes in Connectors (`launch_probe::EMAIL_SCENES`), from the sample the probe sends. */
+const EMAIL_SCENES = new Set(['email-setup', 'email-refused', 'email-connected', 'email-tiles']);
 
 /** The start screen's scenes (`launch_probe::TODAY_SCENES`): a new chat, the sidebar shown. */
 const TODAY_SCENES = new Set(['today-block', 'today-empty']);
@@ -403,6 +413,12 @@ export function LaunchProbeHost(): null {
       if (payload.kind === 'show') showSampleStatus(isRecord(payload.builtIn) ? (payload.builtIn as unknown as BuiltInStatus) : null);
       // The start screen is drawn as a new install's in its own scene only.
       if (payload.kind === 'show') showTodayAsNew(payload.view === 'today-empty');
+      // The sample mailbox, and the sample prompt, in their own scenes only.
+      if (payload.kind === 'show') {
+        const email = isRecord(payload.email) ? payload.email : null;
+        showSampleEmail(email && isRecord(email.status) ? (email as unknown as EmailSample) : null);
+        showSampleApproval(email && isRecord(email.approval) ? (email.approval as unknown as StepApproval) : null);
+      }
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -609,6 +625,24 @@ export function LaunchProbeHost(): null {
         } else {
           void showSignInSceneRef.current(payload.view);
         }
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && EMAIL_SCENES.has(payload.view)) {
+        // Connectors at the Gmail page, or back at the tiles, as a click on Connectors goes back.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        if (payload.view === 'email-tiles') {
+          document.querySelector<HTMLButtonElement>('[data-connectors-back]')?.click();
+        } else {
+          requestConnectorPage({ connector: 'gmail', tab: null });
+        }
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string') {
         const tab = normalizeViewTab(payload.view);
         if (!tab) return;

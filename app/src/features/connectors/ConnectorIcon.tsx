@@ -1,4 +1,5 @@
 import React from 'react';
+import { Mail } from 'lucide-react';
 import { SlackLogo } from './SlackLogo';
 import { TelegramLogo } from './TelegramLogo';
 import { GitHubLogo } from './GitHubLogo';
@@ -8,5 +9,6 @@ export function ConnectorIcon({ connector, className }: { connector: string; cla
   if (connector === 'telegram') return <TelegramLogo className={className} />;
   if (connector === 'slack') return <SlackLogo className={className} />;
   if (connector === 'github') return <GitHubLogo className={className} />;
+  if (connector === 'gmail') return <Mail className={className} aria-hidden="true" />;
   return null;
 }

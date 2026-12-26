@@ -33,6 +33,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use super::code_mode::REVIEW_TOKEN_KEY;
 use super::events::{AgentEvent, NeedCheck, PlanItem, RiskTier};
 use super::modes::{self, Gate, ToolClass};
 use super::omp::{render_label, StepMeta, INVALID_ARGUMENTS_SUMMARY};
@@ -545,6 +546,10 @@ pub struct RunScope {
     /// it, so it is off unless the app said so for this very message: never for a phone,
     /// a connector, an automation, a subagent, or a message the app composed.
     pub desktop_control: bool,
+    /// The same person, in the same window, is there to answer a prompt: what
+    /// [`HostTool::needs_person`] waits for. Set for this very message only, like
+    /// `desktop_control`, but whatever desktop control is set to.
+    pub person_here: bool,
     /// The sent message carries text from outside the conversation besides the user's
     /// words (an attached picture's or a shared text, a connector's conversation, the
     /// conversation replayed, a memory saved from other people's words): the session
@@ -636,7 +641,14 @@ pub enum ToolError {
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure that names somebody. The model and the step on screen get both; the
+    /// one-line summary, which the logs keep, only `what`.
+    #[error("{what} {who}")]
+    FailedFor { what: String, who: String },
 }
+
+/// The key of a failed step's detail the transcript shows after its summary.
+const FAILED_FOR: &str = "failedFor";
 
 impl ToolError {
     /// Short label for the transcript.
@@ -646,7 +658,16 @@ impl ToolError {
             ToolError::InvalidArguments { .. } => INVALID_ARGUMENTS_SUMMARY.to_string(),
             ToolError::NotAllowed { .. } => "Not allowed for this profile".to_string(),
             ToolError::BudgetExhausted { .. } => "Tool budget exhausted".to_string(),
+            ToolError::FailedFor { what, .. } => truncate_chars(what, 160),
             other => truncate_chars(&other.to_string(), 160),
+        }
+    }
+
+    /// What only the screen shows of it.
+    fn detail(&self) -> Option<Value> {
+        match self {
+            ToolError::FailedFor { who, .. } => Some(serde_json::json!({ FAILED_FOR: who })),
+            _ => None,
         }
     }
 }
@@ -746,6 +767,15 @@ pub trait HostTool: Send + Sync {
     fn changes_state(&self) -> bool {
         false
     }
+    /// Whether only the person at this computer may let a call run, each time, from the
+    /// prompt that shows all of it (sending mail). The registry refuses the call in a run
+    /// no such person started ([`RunScope::person_here`]), asks in every mode, offers no
+    /// standing yes, and takes a yes only with the token of that prompt
+    /// ([`ApprovalGate::resolve_reviewed`]): the Inbox, a phone or anything else that did
+    /// not show the prompt can decline, never approve.
+    fn needs_person(&self) -> bool {
+        false
+    }
     /// What the approval prompt shows. Runs after validation and before the
     /// prompt; an error fails the call without asking the user (e.g. an
     /// unknown id). Defaults to the arguments and the rendered label.
@@ -765,6 +795,10 @@ pub trait HostTool: Send + Sync {
     ) -> Result<ApprovalPreview, ToolError> {
         self.preview(args).await
     }
+    /// The prompt [`HostTool::preview_in`] was made for ended without a yes: declined,
+    /// expired, stopped, or never shown. What was kept for the call is dropped here. Called at
+    /// most once a call, and never before [`HostTool::execute`].
+    fn prompt_closed(&self, _ctx: &ToolContext) {}
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
@@ -1116,6 +1150,10 @@ pub enum ApprovalDecision {
 pub enum ApprovalError {
     #[error("No approval is pending for step {0}")]
     NotPending(String),
+    /// A yes that did not come from the prompt that shows everything
+    /// ([`HostTool::needs_person`]); the step still waits.
+    #[error("Step {0} can only be approved in its own prompt")]
+    OnlyInItsPrompt(String),
 }
 
 /// A yes for the rest of one session, never saved: `key` names what it
@@ -1141,6 +1179,9 @@ pub struct ApprovalGate {
     /// The review token an approval came with, by step id
     /// ([`ApprovalGate::resolve_reviewed`]).
     review_tokens: Mutex<HashMap<String, String>>,
+    /// The token of each prompt that must be answered itself, by step id
+    /// ([`HostTool::needs_person`]).
+    own_prompts: Mutex<HashMap<String, String>>,
     timeout: Duration,
 }
 
@@ -1160,6 +1201,7 @@ impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         self.gate.lock().remove(&self.step_id);
         self.gate.lock_offered().remove(&self.step_id);
+        self.gate.lock_own_prompts().remove(&self.step_id);
     }
 }
 
@@ -1170,6 +1212,7 @@ impl ApprovalGate {
             offered: Mutex::new(HashMap::new()),
             granted: Mutex::new(std::collections::HashSet::new()),
             review_tokens: Mutex::new(HashMap::new()),
+            own_prompts: Mutex::new(HashMap::new()),
             timeout,
         }
     }
@@ -1225,8 +1268,39 @@ impl ApprovalGate {
         }
     }
 
-    /// Resolve a pending approval.
+    fn lock_own_prompts(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.own_prompts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `step_id` can only be approved with the token returned, which its prompt gets.
+    fn only_in_its_prompt(&self, step_id: &str) -> String {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        self.lock_own_prompts()
+            .insert(step_id.to_string(), token.clone());
+        token
+    }
+
+    /// Whether a yes to `step_id` with this `token` would be taken; the step keeps waiting
+    /// either way.
+    pub fn check_yes(&self, step_id: &str, token: Option<&str>) -> Result<(), ApprovalError> {
+        match self.lock_own_prompts().get(step_id) {
+            Some(own) if token != Some(own.as_str()) => {
+                Err(ApprovalError::OnlyInItsPrompt(step_id.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Resolve a pending approval. A yes to a step that must be answered in its own
+    /// prompt is refused and leaves it waiting ([`ApprovalGate::resolve_reviewed`]).
     pub fn resolve(&self, step_id: &str, approved: bool) -> Result<(), ApprovalError> {
+        if approved {
+            self.check_yes(step_id, None)?;
+        }
+        self.decide(step_id, approved)
+    }
+
+    fn decide(&self, step_id: &str, approved: bool) -> Result<(), ApprovalError> {
         let sender = self
             .lock()
             .remove(step_id)
@@ -1242,12 +1316,14 @@ impl ApprovalGate {
 
     /// Approve the pending `step_id` from the prompt that showed what it
     /// marks reviewed, which sends back the prompt's `token`. Fails when the
-    /// step is not pending.
+    /// step is not pending, or must be answered in its own prompt and the
+    /// token is another one's.
     pub fn resolve_reviewed(&self, step_id: &str, token: &str) -> Result<(), ApprovalError> {
+        self.check_yes(step_id, Some(token))?;
         // Kept before the decision is sent, so the waiting side finds it.
         self.lock_review_tokens()
             .insert(step_id.to_string(), token.to_string());
-        self.resolve(step_id, true).inspect_err(|_| {
+        self.decide(step_id, true).inspect_err(|_| {
             self.lock_review_tokens().remove(step_id);
         })
     }
@@ -1311,6 +1387,22 @@ struct PendingApprovalGuard<'a> {
     label: &'a str,
     tier: RiskTier,
     armed: bool,
+}
+
+/// Tells a tool that its prompt ended without a yes, however it ended: the future that waits
+/// for the answer may just be dropped.
+struct PromptGuard<'a> {
+    ctx: &'a ToolContext,
+    tool: &'a dyn HostTool,
+    armed: bool,
+}
+
+impl Drop for PromptGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tool.prompt_closed(self.ctx);
+        }
+    }
 }
 
 impl Drop for PendingApprovalGuard<'_> {
@@ -1625,7 +1717,7 @@ impl ToolRegistry {
                     _ => error.to_string(),
                 },
                 summary: error.summary(),
-                detail: None,
+                detail: error.detail(),
                 invalid_arguments: matches!(error, ToolError::InvalidArguments { .. }),
             },
         };
@@ -1713,8 +1805,15 @@ impl ToolRegistry {
             });
         }
 
+        // Before anything the tool does, its preview included.
+        if tool.needs_person() && !ctx.scope().person_here {
+            return Err(ToolError::Forbidden(format!(
+                "{name} runs only when the person asks for it in a chat in Shodh's own window \
+                 on this computer, where they can approve it."
+            )));
+        }
         let gate = Self::gate(tool.as_ref(), profile);
-        let needs_approval = match gate {
+        let asks = match gate {
             Gate::Run => false,
             Gate::Ask => true,
             Gate::Hidden => {
@@ -1725,6 +1824,7 @@ impl ToolRegistry {
                 )))
             }
         };
+        let needs_approval = asks || tool.needs_person();
         let confirm = !needs_approval && tool.must_confirm_in(&args, ctx).await?;
         // A write the mode lets run is recorded as such, with the mode.
         if !needs_approval && !confirm && tool.tier() != RiskTier::Read {
@@ -1757,6 +1857,11 @@ impl ToolRegistry {
                 }),
             );
         } else if needs_approval || confirm {
+            let mut prompt = PromptGuard {
+                ctx,
+                tool: tool.as_ref(),
+                armed: true,
+            };
             let preview = tool.preview_in(&args, ctx).await?;
             let label = preview
                 .label
@@ -1775,6 +1880,15 @@ impl ToolRegistry {
                 }
                 approvals.offer(&ctx.step_id, grant.clone());
             }
+            if tool.needs_person() {
+                let map = details.as_object_mut().ok_or_else(|| {
+                    ToolError::Failed(format!("{name} has nothing to show for approval"))
+                })?;
+                map.insert(
+                    REVIEW_TOKEN_KEY.to_string(),
+                    Value::String(approvals.only_in_its_prompt(&ctx.step_id)),
+                );
+            }
             ctx.emit(AgentEvent::ApprovalRequested {
                 run_id: ctx.run_id.clone(),
                 step_id: ctx.step_id.clone(),
@@ -1792,6 +1906,10 @@ impl ToolRegistry {
             };
             let decision = approvals.wait(&ctx.step_id).await;
             abandoned.armed = false;
+            if tool.needs_person() {
+                // It proved where the yes came from; nothing else asks for it.
+                approvals.take_review_token(&ctx.step_id);
+            }
             drop(abandoned);
             let who = match decision {
                 ApprovalDecision::Approved | ApprovalDecision::Denied => ctx.audit_principal(),
@@ -1802,7 +1920,7 @@ impl ToolRegistry {
                 audit_payload::approval(name, &label, tool.tier(), decision, who),
             );
             match decision {
-                ApprovalDecision::Approved => {}
+                ApprovalDecision::Approved => prompt.armed = false,
                 ApprovalDecision::Denied => return Err(ToolError::Declined(label)),
                 ApprovalDecision::TimedOut => {
                     return Err(ToolError::Declined(format!(
@@ -2966,6 +3084,196 @@ mod tests {
         assert_eq!(calls.len(), 1, "the disarmed guard records nothing");
         assert_eq!(calls[0].payload["ok"], true);
         assert!(rows.iter().all(|r| r.event_type != "retrieval"));
+    }
+
+    /// A tool only a person at this computer may let run; `tier` is what it would ask by.
+    struct ForAPerson {
+        tier: RiskTier,
+        previews: Arc<AtomicU32>,
+        runs: Arc<AtomicU32>,
+    }
+
+    #[async_trait]
+    impl HostTool for ForAPerson {
+        fn name(&self) -> &'static str {
+            "for_a_person"
+        }
+        fn label(&self) -> &'static str {
+            "For a person"
+        }
+        fn label_template(&self) -> &'static str {
+            "For a person"
+        }
+        fn description(&self) -> &'static str {
+            "Test tool"
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object", "properties": {}, "additionalProperties": false})
+        }
+        fn tier(&self) -> RiskTier {
+            self.tier
+        }
+        fn needs_person(&self) -> bool {
+            true
+        }
+        async fn preview(&self, _args: &Value) -> Result<ApprovalPreview, ToolError> {
+            self.previews.fetch_add(1, Ordering::SeqCst);
+            Ok(ApprovalPreview {
+                label: None,
+                details: json!({"shown": "everything"}),
+            })
+        }
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput {
+                text_for_model: "done".into(),
+                summary_for_ui: "Done".into(),
+                detail: None,
+            })
+        }
+    }
+
+    fn for_a_person(tier: RiskTier) -> (Arc<ToolRegistry>, Arc<AtomicU32>, Arc<AtomicU32>) {
+        let (previews, runs) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(Arc::new(ForAPerson {
+                tier,
+                previews: previews.clone(),
+                runs: runs.clone(),
+            }))
+            .unwrap();
+        (Arc::new(registry), previews, runs)
+    }
+
+    #[tokio::test]
+    async fn without_the_person_nothing_of_the_tool_runs_in_any_mode() {
+        for tier in [RiskTier::Read, RiskTier::Write, RiskTier::Destructive] {
+            for mode in modes::AgentMode::ALL {
+                let (registry, previews, runs) = for_a_person(tier);
+                let (ctx, mut rx) = ctx();
+                // Everything else a run may carry does not stand in for the person.
+                let ctx = ctx.with_scope(Arc::new(RunScope {
+                    own_words: Some("send it".into()),
+                    desktop_control: true,
+                    ..RunScope::default()
+                }));
+                let mut profile = profile(&["for_a_person"]);
+                profile.mode = mode;
+                let gate = ApprovalGate::default();
+                let outcome = registry
+                    .dispatch(call("for_a_person", json!({})), &profile, &gate, &ctx)
+                    .await;
+                assert!(!outcome.ok, "{tier:?} {mode:?}");
+                assert!(rx.try_recv().is_err(), "no prompt nobody can answer");
+                assert_eq!(previews.load(Ordering::SeqCst), 0);
+                assert_eq!(runs.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_prompt_itself_can_say_yes_and_it_is_asked_every_time() {
+        for tier in [RiskTier::Read, RiskTier::Write, RiskTier::Destructive] {
+            for mode in modes::AgentMode::ALL {
+                let mut profile = profile(&["for_a_person"]);
+                profile.mode = mode;
+                let (registry, _, runs) = for_a_person(tier);
+                if !registry.offers("for_a_person", &profile) {
+                    continue;
+                }
+                let gate = Arc::new(ApprovalGate::default());
+                let (ctx, mut rx) = ctx();
+                let ctx = ctx.with_scope(Arc::new(RunScope {
+                    person_here: true,
+                    ..RunScope::default()
+                }));
+                for round in 1..=2 {
+                    let task = {
+                        let (registry, profile) = (registry.clone(), profile.clone());
+                        let (gate, ctx) = (gate.clone(), ctx.clone());
+                        tokio::spawn(async move {
+                            registry
+                                .dispatch(call("for_a_person", json!({})), &profile, &gate, &ctx)
+                                .await
+                        })
+                    };
+                    let Some(AgentEvent::ApprovalRequested { preview, .. }) = rx.recv().await
+                    else {
+                        panic!("{tier:?} {mode:?} did not ask");
+                    };
+                    assert_eq!(preview["shown"], "everything");
+                    assert!(preview.get("allowForConversation").is_none());
+                    let token = preview[REVIEW_TOKEN_KEY].as_str().unwrap().to_string();
+                    let only = ApprovalError::OnlyInItsPrompt("step-1".into());
+                    assert_eq!(gate.resolve("step-1", true), Err(only.clone()));
+                    assert_eq!(gate.resolve_reviewed("step-1", "guess"), Err(only.clone()));
+                    assert_eq!(gate.check_yes("step-1", None), Err(only));
+                    assert!(gate.resolve_for_session("step-1").is_err());
+                    tokio::task::yield_now().await;
+                    assert!(!task.is_finished(), "still waiting for the person");
+                    assert_eq!(runs.load(Ordering::SeqCst), round - 1);
+                    while gate.resolve_reviewed("step-1", &token).is_err() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert!(task.await.unwrap().ok);
+                    assert_eq!(runs.load(Ordering::SeqCst), round);
+                    assert!(
+                        gate.resolve_reviewed("step-1", &token).is_err(),
+                        "used once"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_automation_neither_has_it_nor_runs_a_saved_call_of_it() {
+        let (registry, previews, runs) = for_a_person(RiskTier::Write);
+        let saved = Arc::new(deferred::DeferredCalls::new());
+        let automation = deferred::deferring_registry(&registry, &saved);
+        assert!(!automation.offers("for_a_person", &profile(&["for_a_person"])));
+        let (ctx, _rx) = ctx();
+        let ctx = ctx.with_scope(Arc::new(RunScope {
+            person_here: true,
+            ..RunScope::default()
+        }));
+        let refused = registry
+            .run_approved("for_a_person", json!({}), "Send", "local", &ctx)
+            .await;
+        assert!(matches!(refused, Err(ToolError::Forbidden(_))));
+        assert_eq!(previews.load(Ordering::SeqCst), 0);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn anyone_may_decline_what_only_the_person_may_approve() {
+        let (registry, _, runs) = for_a_person(RiskTier::Write);
+        let gate = Arc::new(ApprovalGate::default());
+        let (ctx, mut rx) = ctx();
+        let ctx = ctx.with_scope(Arc::new(RunScope {
+            person_here: true,
+            ..RunScope::default()
+        }));
+        let task = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                registry
+                    .dispatch(
+                        call("for_a_person", json!({})),
+                        &profile(&["for_a_person"]),
+                        &gate,
+                        &ctx,
+                    )
+                    .await
+            })
+        };
+        rx.recv().await.unwrap();
+        while gate.resolve("step-1", false).is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task.await.unwrap().ok);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
     }
 
     /// A read tool that asks only when its target is "guarded".

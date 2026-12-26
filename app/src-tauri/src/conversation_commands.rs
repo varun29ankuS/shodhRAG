@@ -357,6 +357,20 @@ impl ConversationStore {
         self.write_unlocked(conversations, &origin)?;
         Ok(Some(result))
     }
+
+    /// Deletes a conversation, from the copy kept before the last save too: what was said in
+    /// it (the text of an email a prompt showed, for one) is not to be found there after.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Loaded {
+            value: mut conversations,
+            origin,
+        } = self.read_unlocked()?;
+        conversations.retain(|c| c.id != id);
+        self.write_unlocked(conversations.clone(), &origin)?;
+        // What was just written becomes the backup.
+        self.write_unlocked(conversations, &Origin::Main)
+    }
 }
 
 /// Emitted with [`ConversationChanged`] after the messages of a conversation were written
@@ -727,10 +741,7 @@ pub async fn save_conversation_messages(
 
 #[tauri::command]
 pub async fn delete_conversation(app: AppHandle, conversation_id: String) -> Result<(), String> {
-    store(&app)?.update(|conversations| {
-        conversations.retain(|c| c.id != conversation_id);
-        Ok(())
-    })?;
+    store(&app)?.delete(&conversation_id)?;
     // Code mode's scratch folder for the conversation (its commands' home
     // and temporary files) goes with it. A file a running program still
     // holds can keep it from going; the conversation is deleted anyway.
@@ -941,6 +952,31 @@ mod tests {
             std::fs::read(kept_aside).unwrap(),
             &full.as_bytes()[..full.len() / 2]
         );
+    }
+
+    #[test]
+    fn deleting_a_conversation_leaves_the_email_a_prompt_showed_in_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::in_dir(dir.path());
+        add(&store, "c1").unwrap();
+        add(&store, "c2").unwrap();
+        let mut answer = message("a1", "assistant", "");
+        answer.transcript = Some(serde_json::json!({
+            "steps": { "s1": { "approval": { "preview": { "email": { "text": "the private words" } } } } }
+        }));
+        store.append_turn("c1", answer).unwrap();
+        let path = dir.path().join(CONVERSATIONS_FILE);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("the private words"));
+
+        store.delete("c1").unwrap();
+        assert_eq!(ids(&store.load().unwrap()), ["c2"]);
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let file = file.unwrap().path();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("the private words"), "{}", file.display());
+        }
     }
 
     #[test]

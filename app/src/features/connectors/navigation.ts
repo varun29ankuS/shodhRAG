@@ -12,6 +12,8 @@ import type { ConnectorId } from './registry.ts';
 import type { SlackTabId } from './slackModel.ts';
 import type { TelegramTabId } from './telegramModel.ts';
 import type { GitHubTabId } from './githubModel.ts';
+import type { EmailTabId } from './emailModel.ts';
+import { tr } from '../../i18n/tr.ts';
 import { githubFocus } from './githubModel.ts';
 import { OneShot } from '../../lib/oneShot.ts';
 
@@ -45,8 +47,16 @@ export const GITHUB_TAB_LABELS: Record<GitHubTabId, string> = {
   settings: 'Settings',
 };
 
+/** The tabs of the Gmail and Other email pages, in order. */
+export const EMAIL_TABS: readonly EmailTabId[] = ['overview', 'drafts', 'activity'];
+
+export function emailTabLabel(tab: EmailTabId): string {
+  if (tab === 'drafts') return tr('connectors.emailTab.drafts');
+  return tab === 'activity' ? tr('connectors.emailTab.activity') : tr('connectors.emailTab.overview');
+}
+
 /** Any connector's tab. */
-export type ConnectorTabId = SlackTabId | TelegramTabId | GitHubTabId;
+export type ConnectorTabId = SlackTabId | TelegramTabId | GitHubTabId | EmailTabId;
 
 /** A connector's page, at a tab (its first when `null`). */
 export interface ConnectorPage {
@@ -56,12 +66,13 @@ export interface ConnectorPage {
   item?: string | null;
 }
 
-const CONNECTOR_IDS: readonly ConnectorId[] = ['slack', 'telegram', 'github'];
+const CONNECTOR_IDS: readonly ConnectorId[] = ['slack', 'telegram', 'github', 'gmail', 'email'];
 
 /** The tabs of `connector`'s page. */
 export function tabsOf(connector: ConnectorId): readonly ConnectorTabId[] {
   if (connector === 'telegram') return TELEGRAM_TABS;
   if (connector === 'github') return GITHUB_TABS;
+  if (connector === 'gmail' || connector === 'email') return EMAIL_TABS;
   return SLACK_TABS;
 }
 
@@ -71,14 +82,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The connector page the focus of an assistant navigation to Connectors names:
- * `slack`, `telegram` or `github`, optionally with `:<tab>` (GitHub also
+ * `slack`, `telegram`, `github`, `gmail` or `email`, optionally with `:<tab>` (GitHub also
  * `:<tab>:<owner/name>`, the repository highlighted). Anything else opens the gallery.
  */
 export function connectorFocus(focus: string | null | undefined): ConnectorPage | null {
   if (!focus) return null;
   const github = githubFocus(focus);
   if (github) return { connector: 'github', tab: github.tab, item: github.item };
-  const match = /^(slack|telegram)(?::([a-z]+))?$/.exec(focus);
+  const match = /^(slack|telegram|gmail|email)(?::([a-z]+))?$/.exec(focus);
   if (!match) return null;
   const connector = match[1] as ConnectorId;
   const tab = match[2] ?? null;

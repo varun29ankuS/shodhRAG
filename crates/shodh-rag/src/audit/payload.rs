@@ -151,6 +151,9 @@ pub fn tool_args(tool: &str, args: &Value) -> Value {
     if tool == DESKTOP_ACT {
         return kept_args(args);
     }
+    if crate::connectors::email::tools::ALL_TOOLS.contains(&tool) {
+        return mail_args(args);
+    }
     if ![REMEMBER, UPDATE_MEMORY, FORGET, RECALL].contains(&tool) {
         return args.clone();
     }
@@ -173,6 +176,32 @@ pub fn tool_args(tool: &str, args: &Value) -> Value {
                 );
             }
             // Anything else may hold words; only that it was given is kept.
+            _ => {
+                out.insert(key.clone(), json!("[redacted]"));
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// What the audit log and the app's log keep of an email call: what was asked for, never who,
+/// about what or which words.
+fn mail_args(args: &Value) -> Value {
+    let Some(object) = args.as_object() else {
+        return json!({ "redacted": true });
+    };
+    let mut out = Map::new();
+    for (key, value) in object {
+        match (key.as_str(), value) {
+            ("draft_id" | "limit" | "unread" | "since" | "before" | "number", _) => {
+                out.insert(key.clone(), value.clone());
+            }
+            (_, Value::String(text)) => {
+                out.insert(format!("{key}_chars"), json!(text.chars().count()));
+            }
+            (_, Value::Array(items)) => {
+                out.insert(format!("{key}_count"), json!(items.len()));
+            }
             _ => {
                 out.insert(key.clone(), json!("[redacted]"));
             }

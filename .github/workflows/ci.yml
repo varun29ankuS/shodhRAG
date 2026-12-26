@@ -628,6 +628,11 @@ jobs:
       - name: Built-in model tests (shodh-rag)
         run: cargo test --package shodh-rag --lib local_models
 
+      # Mail over Security.framework: a certificate for another name, a server that
+      # refuses STARTTLS and what a refused sign-in is called (Tests: SChannel).
+      - name: Email tests (shodh-mail)
+        run: cargo test --package shodh-mail
+
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 
@@ -755,6 +760,19 @@ jobs:
       # As in Tests; every failure is listed, not only the first crate's.
       - name: Tests (workspace but the app, all targets)
         run: cargo test --workspace --exclude shodh-rag-app --all-targets --no-fail-fast
+
+      # The email connector against a real mail server (Dovecot and Postfix in a
+      # container pinned by digest): reading leaves every message unread, what
+      # was approved arrives byte for byte, and a certificate for another name,
+      # a wrong password or a server without TLS is refused.
+      - uses: ./.github/actions/mail-server
+
+      - name: Email against a real mail server
+        env:
+          SHODH_TEST_MAIL_HOST: mail.shodh.test
+        run: |
+          cargo test --workspace --exclude shodh-rag-app --test live -- --ignored --test-threads=1
+          cargo test --workspace --exclude shodh-rag-app --lib -- --ignored connectors::email
 
       # The pinned Linux agent runtime downloads, starts and answers (Tests
       # says what each of these checks).

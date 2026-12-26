@@ -9,6 +9,7 @@ import { currentStep, isLive, pendingApproval } from '../../features/agent/reduc
 import { StatusLine } from '../../features/agent/StatusLine';
 import { ModePicker } from '../../features/agent/ModePicker';
 import { ApprovalPrompt } from '../../features/agent/ApprovalPrompt';
+import { onlyInItsPrompt } from '../../features/agent/emailPreview';
 import { RUN_LOCKED_REASON } from '../../features/agent/composerRow';
 import { Transcript } from '../../features/agent/Transcript';
 import { Kbd, IS_MAC } from '../ui/Kbd';
@@ -168,7 +169,7 @@ export function DockPanel({ model, onExpandAsk, fixed, maxHeight, pillRef, panel
       onSubmit={() => onAction({ kind: 'send' })}
       onSteer={() => onAction({ kind: 'steer' })}
       onStop={() => onAction({ kind: 'cancel' })}
-      onApprove={waiting?.tier === 'write' ? () => onAction({ kind: 'approve', id: waiting.id, allow: true }) : undefined}
+      onApprove={waiting?.tier === 'write' && !onlyInItsPrompt(waiting.approval?.preview) ? () => onAction({ kind: 'approve', id: waiting.id, allow: true }) : undefined}
       running={snapshot.isStreaming}
       canSteer={transcript?.status === 'running'}
       approvalPending={waiting !== null}

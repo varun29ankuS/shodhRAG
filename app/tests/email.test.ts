@@ -33,7 +33,7 @@ const GOOGLE_PAGE = 'https://myaccount.google.com/apppasswords';
 const connected: EmailStatus = {
   state: 'connected', address: 'asha@example.com', name: 'Asha', provider: 'Gmail', gmail: true,
   imap: { host: 'imap.gmail.com', port: 993, security: 'tls' }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' },
-  user: 'asha@example.com', connectedAt: null, problem: null, appPasswordPage: GOOGLE_PAGE, twoStepPage: null, drafts: 0,
+  user: 'asha@example.com', connectedAt: null, problem: null, appPasswordPage: GOOGLE_PAGE, twoStepPage: null, drafts: 0, watch: false, watchStopped: false,
 };
 const none: EmailStatus = { ...connected, state: 'not_connected', address: null, gmail: false, provider: null, imap: null, smtp: null, user: null, appPasswordPage: null };
 
@@ -161,6 +161,8 @@ test('hidden characters show, and the joiners Indian scripts need do not', () =>
 test('activity says what was done and to whom', () => {
   assert.equal(activityLine({ at: '', action: 'send', ok: true, to: ['a@example.com', 'b@example.com'], error: null }), 'Sent · a@example.com, b@example.com');
   assert.equal(activityLine({ at: '', action: 'send', ok: false, to: [], error: 'offline' }), 'Not sent');
+  assert.equal(activityLine({ at: '', action: 'look', ok: true, to: [], error: null }), 'Looked for waiting mail');
+  assert.equal(activityLine({ at: '', action: 'look', ok: false, to: [], error: 'offline' }), 'Could not look for waiting mail');
   assert.equal(activityLine({ at: '', action: 'something_new', ok: true, to: [], error: null }), 'something new');
 });
 

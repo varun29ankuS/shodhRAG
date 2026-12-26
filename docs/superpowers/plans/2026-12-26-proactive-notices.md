@@ -39,7 +39,8 @@ source (the clock, or something that changed) -> candidate -> arbiter -> Inbox a
    The card: what was noticed, the evidence, the exact instruction and time, and Yes / Change / No. Yes goes
    through the existing create path; Change opens the existing editor filled in.
 5. **An automation nobody reads:** its last 5 results unopened -> offer to turn it off.
-6. **Reply drafted ahead** (last; laptop model only): kept in Shodh as a draft, never in the mailbox, never sent.
+6. **Reply drafted ahead** (waiting, see Order; laptop model only): kept in Shodh as a draft, never in the mailbox,
+   never sent.
 
 ## Safety (not negotiable)
 
@@ -51,8 +52,13 @@ source (the clock, or something that changed) -> candidate -> arbiter -> Inbox a
 - Laptop model only, whatever the automations' model is. The restriction is stored on the job it creates and
   enforced when that job runs. A cloud model for this is a separate switch, off.
 - Mail: opt-in on the mailbox's page; polled gently; after the first refused sign-in it stops until the user acts;
-  nothing is marked as read; ids and dates are kept, never bodies or subjects. Activity records each look. Update
-  the privacy text (README, FEATURES, the page).
+  nothing is marked as read; ids, dates and the addresses below are kept, never bodies or subjects. Activity records
+  each look. Update the privacy text (README, FEATURES, the page).
+- A mail may only be said to wait, or be offered an answer to, when every address the answer would go to is one the
+  user has written to before: the address, never the display name, read from the recipients in Sent and kept here as
+  addresses only. Sent cannot be read: nothing is offered. Mail marked as a list's or automatic (List-Unsubscribe,
+  List-Id, Precedence bulk/list, Auto-Submitted other than "no") and no-reply senders are left out. Step 6 goes through
+  the same gate, `Notices::answerable`, again when it drafts.
 - Accept, dismiss and the settings are user-only in agent-coverage.json.
 - Off in Local-only mode: what needs the internet.
 
@@ -65,9 +71,11 @@ source (the clock, or something that changed) -> candidate -> arbiter -> Inbox a
 ## Order (each step tested and committed by itself)
 
 1. Store, arbiter, Inbox kind, commands, settings, coverage. 2. Brief and meeting prep. 3. Through the day.
-4. Suggested automations and the unread one. 5. Mail as a source. 6. Model step and drafted replies: separate
-commits, only after the made-up weeks pass the bar (measured apart from this work). UI in its own folder,
-`app/src/features/notices`; the Inbox first. Today and the notification service are joined after ui/motion and
+4. Suggested automations and the unread one. 5. Mail as a source.
+6. Model step and drafted replies: **waiting, not in this release**: no laptop model passed the test. Separate
+commits once one does; a reply is only ever offered to addresses the user has written to before (Safety).
+
+UI in its own folder, `app/src/features/notices`; the Inbox first. Today and the notification service are joined after ui/motion and
 ui/notifications merge.
 
 ## Tests that must exist

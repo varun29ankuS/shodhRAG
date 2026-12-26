@@ -433,6 +433,7 @@
     "email_new_password": { "excluded": "Takes the user's password for the connected mailbox; only the user types it." },
     "email_connect_cancel": { "excluded": "Stops a sign-in the user started on the email page; the agent never starts one, so it has none to stop." },
     "email_retry": { "excluded": "Signs in again after a refused sign-in. Repeated refused sign-ins can lock an account, so only the user decides to try again." },
+    "email_watch_set": { "excluded": "Lets Shodh look in the mailbox by itself; only the user opens that." },
     "email_disconnect": { "excluded": "Deletes the mailbox's password from this computer; an account action only the user takes." },
     "email_drafts": { "excluded": "Lists the drafts for the user's page; the agent works on the drafts of its own chat by their ids (email_draft)." },
     "email_delete_draft": { "excluded": "Deleting the user's drafts is the user's; the agent changes a draft with email_draft and never deletes one." },

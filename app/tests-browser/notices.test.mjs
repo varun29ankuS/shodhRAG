@@ -180,6 +180,20 @@ test('No takes the card away, and can be undone before it counts', async t => {
   assert.deepEqual(await calls('notice_accept'), []);
 });
 
+test('a waiting mail names its sender, and its subject behind Why', async t => {
+  const waiting = item('m1', { kind: 'mail_waiting', since: iso(NOW - 74 * HOUR) }, [{ kind: 'mail', id: '1.7.INBOX', label: '', at: iso(NOW - 74 * HOUR) }]);
+  waiting.data.mail = { from: 'Asha Rao', subject: 'Chapter two' };
+  const { problems, bell, card, shot } = await open(t, { items: [waiting] });
+  await bell.click();
+  const it = card('Email waiting');
+  await it.getByText(/^Asha Rao · Since /).waitFor();
+  assert.equal(await it.getByText('Chapter two').count(), 0);
+  await button(it, 'Why').click();
+  await it.getByRole('listitem').getByText('Chapter two').waitFor();
+  await shot('mail-waiting');
+  assert.deepEqual(problems, []);
+});
+
 for (const theme of ['dark', 'light']) {
   test(`every kind fits a 1000 px window, in the ${theme} theme`, async t => {
     const { page, problems, bell, card, shot } = await open(t, { items: every() }, { viewport: { width: 1000, height: 700 } });

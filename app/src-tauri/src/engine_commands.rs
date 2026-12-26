@@ -1224,6 +1224,7 @@ mod tests {
             SystemWork::LinkedCalendars.lane(),
             SystemWork::Zotero.lane(),
             SystemWork::Notices.lane(),
+            SystemWork::MailWatch.lane(),
         ];
         for _ in 0..500 {
             if kinds

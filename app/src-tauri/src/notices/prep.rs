@@ -112,6 +112,13 @@ pub(crate) fn topic(title: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `text` has enough of the topic's words to be about it.
+pub(super) fn is_about(topic: &[String], text: &str) -> bool {
+    let has: HashSet<String> = query_terms(text).into_iter().collect();
+    let common = topic.iter().filter(|w| has.contains(*w)).count();
+    common >= topic.len().min(WORDS_IN_COMMON)
+}
+
 /// The documents about `topic`, best first and each once. A search always finds something
 /// nearest, so a document must also have the topic's words. The calendar's own copies in
 /// the index are the meeting again.
@@ -119,13 +126,7 @@ fn related(topic: &[String], hits: Vec<Hit>) -> Vec<Evidence> {
     let mut seen = HashSet::new();
     hits.into_iter()
         .filter(|hit| !hit.source.is_empty() && !hit.source.starts_with("calendar://"))
-        .filter(|hit| {
-            let has: HashSet<String> = query_terms(&format!("{} {}", hit.title, hit.text))
-                .into_iter()
-                .collect();
-            let common = topic.iter().filter(|w| has.contains(*w)).count();
-            common >= topic.len().min(WORDS_IN_COMMON)
-        })
+        .filter(|hit| is_about(topic, &format!("{} {}", hit.title, hit.text)))
         .filter(|hit| seen.insert(hit.source.clone()))
         .take(MAX_RELATED)
         .map(|hit| Evidence {
@@ -138,10 +139,15 @@ fn related(topic: &[String], hits: Vec<Hit>) -> Vec<Evidence> {
         .collect()
 }
 
-/// The notice for `meeting`, from what a search for its `topic` found.
-pub(crate) fn prep(meeting: &Meeting, topic: &[String], hits: Vec<Hit>) -> Option<Candidate> {
+/// The notice for `meeting`, from what a search for its `topic` found and the `mail` about it.
+pub(crate) fn prep(
+    meeting: &Meeting,
+    topic: &[String],
+    hits: Vec<Hit>,
+    mail: Vec<Evidence>,
+) -> Option<Candidate> {
     let documents = related(topic, hits);
-    if topic.is_empty() || documents.is_empty() {
+    if topic.is_empty() || (documents.is_empty() && mail.is_empty()) {
         return None;
     }
     Some(Candidate {
@@ -150,10 +156,11 @@ pub(crate) fn prep(meeting: &Meeting, topic: &[String], hits: Vec<Hit>) -> Optio
             title: meeting.title.clone(),
             starts_at: meeting.start.to_rfc3339(),
             documents: documents.len(),
-            mail: 0,
+            mail: mail.len(),
         },
         evidence: std::iter::once(meeting.evidence())
             .chain(documents)
+            .chain(mail)
             .collect(),
         expires_at: meeting.start,
     })

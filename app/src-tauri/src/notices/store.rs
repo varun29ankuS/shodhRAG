@@ -69,7 +69,7 @@ pub(crate) struct Notice {
 }
 
 /// The id of what is said of a subject: the same each time.
-fn notice_id(kind: NoticeKind, subject_key: &str) -> String {
+pub(super) fn notice_id(kind: NoticeKind, subject_key: &str) -> String {
     let mut id = sha_hex(&format!("{}/{subject_key}", kind.as_str()));
     id.truncate(16);
     id
@@ -196,6 +196,25 @@ impl NoticeStore {
                     params![kind.as_str(), subject_key],
                     |r| r.get(0),
                 )
+            })
+            .map_err(db_error)
+    }
+
+    /// The subjects of the open notices of `kind`.
+    pub fn open_subjects(
+        &self,
+        kind: NoticeKind,
+        now: DateTime<Utc>,
+    ) -> Result<HashSet<String>, String> {
+        self.conn
+            .read()
+            .and_then(|conn| {
+                conn.prepare(
+                    "SELECT subject_key FROM notice
+                      WHERE kind = ?1 AND state = 'open' AND expires_at > ?2",
+                )?
+                .query_map(params![kind.as_str(), timestamp(now)], |r| r.get(0))?
+                .collect::<Result<_, _>>()
             })
             .map_err(db_error)
     }
@@ -371,6 +390,46 @@ impl NoticeStore {
                     "INSERT INTO notice_look (source, looked_at) VALUES (?1, ?2)
                      ON CONFLICT(source) DO UPDATE SET looked_at = excluded.looked_at",
                     params![source, timestamp(now)],
+                )?;
+                Ok(())
+            })
+            .map_err(db_error)
+    }
+
+    /// Whether the user is known to have sent mail to `address` from `mailbox`.
+    pub fn is_written_to(&self, mailbox: &str, address: &str) -> Result<bool, String> {
+        self.conn
+            .read()
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM notice_written_to
+                                    WHERE mailbox = ?1 AND address = ?2)",
+                    params![mailbox, address],
+                    |r| r.get(0),
+                )
+            })
+            .map_err(db_error)
+    }
+
+    pub fn keep_written_to(&self, mailbox: &str, address: &str) -> Result<(), String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "INSERT OR IGNORE INTO notice_written_to (mailbox, address) VALUES (?1, ?2)",
+                    params![mailbox, address],
+                )?;
+                Ok(())
+            })
+            .map_err(db_error)
+    }
+
+    /// Forgets the addresses of every mailbox but `mailbox`; of all with `None`.
+    pub fn forget_written_to(&self, mailbox: Option<&str>) -> Result<(), String> {
+        self.conn
+            .write(|tx| -> rusqlite::Result<()> {
+                tx.execute(
+                    "DELETE FROM notice_written_to WHERE ?1 IS NULL OR mailbox != ?1",
+                    params![mailbox],
                 )?;
                 Ok(())
             })

@@ -205,7 +205,7 @@ impl Facts {
             ),
             Self::MailWaiting { .. } => (
                 "An email waits for an answer".to_string(),
-                "For 3 days".to_string(),
+                "For 3 days or more".to_string(),
             ),
             Self::SuggestedAutomation { name, days, .. } => (
                 "Make this an automation?".to_string(),

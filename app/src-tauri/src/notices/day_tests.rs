@@ -235,7 +235,7 @@ fn orders_in_a_title_or_a_file_name_stay_titles() {
     let meeting = Meeting::own(&event("e1", order, "16:00", "17:00"), &Local).unwrap();
     let words = topic(&meeting.title);
     let hits = vec![hit("c:/x.pdf", order, order)];
-    let candidate = prep(&meeting, &words, hits).unwrap();
+    let candidate = prep(&meeting, &words, hits, Vec::new()).unwrap();
     assert!(matches!(candidate.facts, Facts::MeetingPrep { .. }));
     let value = serde_json::to_value(&candidate.facts).unwrap();
     assert!(value.get("instruction").is_none());

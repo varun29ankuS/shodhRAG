@@ -16,6 +16,8 @@
 //!   minutes after the app starts and now and then after; never due without one.
 //! - **`notices`**: what Shodh says by itself ([`crate::notices`]): due when a source next
 //!   has something to look at, and at once when what it looks at changed.
+//! - **`mail_watch`**: mail that waits for an answer ([`crate::notices`]): hourly while the
+//!   user has it on for their mailbox; else never due.
 //!
 //! Each ticks in a lane of its own ([`SystemWork::lane`]), so a slow one (a table check
 //! loading its model) never holds another (a reminder) up.
@@ -52,16 +54,18 @@ pub enum SystemWork {
     LinkedCalendars,
     Zotero,
     Notices,
+    MailWatch,
 }
 
 impl SystemWork {
-    pub const ALL: [SystemWork; 6] = [
+    pub const ALL: [SystemWork; 7] = [
         SystemWork::TableTick,
         SystemWork::ReminderPlan,
         SystemWork::CodeMapReconcile,
         SystemWork::LinkedCalendars,
         SystemWork::Zotero,
         SystemWork::Notices,
+        SystemWork::MailWatch,
     ];
 
     /// Its name, the job's `system` input.
@@ -73,6 +77,7 @@ impl SystemWork {
             Self::LinkedCalendars => "linked_calendars",
             Self::Zotero => "zotero",
             Self::Notices => "notices",
+            Self::MailWatch => "mail_watch",
         }
     }
 
@@ -90,6 +95,7 @@ impl SystemWork {
             Self::LinkedCalendars => "system:linked_calendars",
             Self::Zotero => "system:zotero",
             Self::Notices => "system:notices",
+            Self::MailWatch => "system:mail_watch",
         }
     }
 
@@ -107,6 +113,7 @@ impl SystemWork {
             Self::LinkedCalendars => "Linked calendar reminders",
             Self::Zotero => "Zotero sync",
             Self::Notices => "Notices",
+            Self::MailWatch => "Waiting mail",
         }
     }
 
@@ -117,7 +124,8 @@ impl SystemWork {
             | Self::ReminderPlan
             | Self::LinkedCalendars
             | Self::Zotero
-            | Self::Notices => None,
+            | Self::Notices
+            | Self::MailWatch => None,
             Self::CodeMapReconcile => Some(Schedule::Daily {
                 at: NaiveTime::from_hms_opt(NIGHTLY_AT.0, NIGHTLY_AT.1, 0)
                     .unwrap_or(NaiveTime::MIN),
@@ -194,6 +202,7 @@ impl Work for AppWork {
             }
             SystemWork::Zotero => crate::connectors::zotero::system_plan(&self.app).await,
             SystemWork::Notices => crate::notices::system_plan(&self.app).await,
+            SystemWork::MailWatch => crate::notices::mail_plan(&self.app).await,
         }
     }
 }

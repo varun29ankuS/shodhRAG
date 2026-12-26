@@ -16,12 +16,16 @@
 //! - **What is new.** A clash is said when it arises, not when Shodh first sees a calendar;
 //!   each source's first look is kept in the store. Linked calendars are asked hourly, and
 //!   their services can take hours to pass a change on.
+//! - **Mail** is a lane of its own ([`SystemWork::MailWatch`], see [`mail`]), only for a mailbox
+//!   the user turned it on for: an hour apart at least, and after a refused sign-in not at all
+//!   until they act.
 //! - **Code finds.** No model is asked, and everything works with none installed.
 
 mod brief;
 mod candidate;
 mod clash;
 pub mod commands;
+mod mail;
 mod meetings;
 mod prep;
 mod store;
@@ -31,7 +35,7 @@ mod unread;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -39,6 +43,7 @@ use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde::Serialize;
 use serde_json::json;
 use shodh_rag::audit::AuditKey;
+use shodh_rag::connectors::email::shodh_mail::MailError;
 use shodh_rag::engine::events::EventTrigger;
 use shodh_rag::engine::runner::Engine;
 use shodh_rag::engine::store::parse_instant;
@@ -53,7 +58,8 @@ use crate::calendar_store::{CalendarData, CalendarStore};
 use crate::notifications::Category;
 use crate::rag_commands::RagState;
 use crate::system_jobs::{SystemWork, WorkDone};
-use candidate::{Candidate, EvidenceKind, Facts, NoticeKind};
+use candidate::{Candidate, Evidence, EvidenceKind, Facts, NoticeKind};
+use mail::{Letter, Mailbox};
 use meetings::Meeting;
 use prep::Hit;
 use store::{LocalDay, Notice, NoticeStore, Offered};
@@ -71,6 +77,8 @@ const LINKED_MINUTES: i64 = 60;
 const DAYS_AHEAD: u64 = 14;
 /// How many passages the search for a meeting is asked for.
 const PASSAGES: usize = 20;
+/// How often the mailbox is looked in, in minutes.
+const MAIL_MINUTES: i64 = 60;
 /// Marks in `notice_look`: when the brief was last worked out.
 const BRIEF_LOOK: &str = "brief";
 /// When the user's questions were last looked through, and how often they are, in hours.
@@ -122,6 +130,12 @@ pub(crate) trait NoticeHost: Send + Sync {
     /// computer. Returns its id.
     async fn make_automation(&self, draft: Draft, notice: &str) -> Result<String, String>;
     async fn turn_off(&self, automation: &str) -> Result<(), String>;
+    /// The mailbox the user lets Shodh look in; `None` when there is none, in Local-only mode
+    /// and after a refused sign-in.
+    async fn mailbox(&self) -> Result<Option<Mailbox>, String>;
+    /// The mailbox was looked in: it goes to Activity, and a refused sign-in stops the looks
+    /// until the user acts.
+    async fn mail_looked(&self, result: Result<(), MailError>);
 }
 
 /// The app.
@@ -263,6 +277,18 @@ impl NoticeHost for AppHost {
         crate::engine_commands::wake(&self.app);
         Ok(())
     }
+
+    async fn mailbox(&self) -> Result<Option<Mailbox>, String> {
+        let account = crate::connectors::email::watched(&self.app).await?;
+        Ok(account.map(|account| Mailbox {
+            mail: Arc::new(mail::Connected(account.mail)),
+            address: account.from.address,
+        }))
+    }
+
+    async fn mail_looked(&self, result: Result<(), MailError>) {
+        crate::connectors::email::looked(&self.app, result).await;
+    }
 }
 
 /// What arrived in the watched folders and by the paper alerts there are, from the feed of
@@ -323,6 +349,13 @@ pub struct Notices {
     host: Arc<dyn NoticeHost>,
     /// The window is up and the start is over: sources may be looked at.
     open: AtomicBool,
+    /// What the open mail notices' cards show, by notice id: kept here and nowhere else.
+    mail_words: Mutex<HashMap<String, mail::Words>>,
+    /// There is a mailbox to look in: only then are its notices known to be so, and shown.
+    mail_on: AtomicBool,
+    /// Held from asking for the mailbox to what came of it: a refused sign-in is not tried a
+    /// second time by the other lane.
+    mail_use: tokio::sync::Mutex<()>,
 }
 
 impl Notices {
@@ -338,6 +371,9 @@ impl Notices {
             store: Arc::new(NoticeStore::open(database, key)?),
             host,
             open: AtomicBool::new(false),
+            mail_words: Mutex::default(),
+            mail_on: AtomicBool::new(false),
+            mail_use: tokio::sync::Mutex::default(),
         })
     }
 
@@ -557,7 +593,12 @@ impl Notices {
                     }
                 }
             };
-            match prep::prep(meeting, &topic, hits) {
+            let mail = if topic.is_empty() {
+                Vec::new()
+            } else {
+                self.mail_about(meeting, &topic).await
+            };
+            match prep::prep(meeting, &topic, hits, mail) {
                 Some(candidate) => {
                     self.say(candidate, prefs).await?;
                 }
@@ -594,7 +635,7 @@ impl Notices {
             let sources = brief::Sources {
                 calendar,
                 meetings,
-                mail: 0,
+                mail: self.mail_waiting(prefs).await?,
                 suggestions: self.host.review_open().await,
             };
             if let Some(candidate) = brief::brief(&sources, now, &Local) {
@@ -604,6 +645,208 @@ impl Notices {
                 .await?;
         }
         Ok(next)
+    }
+
+    /// The mail about `meeting`; none when it cannot be looked for.
+    async fn mail_about(&self, meeting: &Meeting, topic: &[String]) -> Vec<Evidence> {
+        let _use = self.mail_use.lock().await;
+        let mailbox = match self.host.mailbox().await {
+            Ok(Some(mailbox)) => mailbox,
+            Ok(None) => return Vec::new(),
+            Err(e) => {
+                tracing::warn!(error = %e, "a meeting's prep goes without mail");
+                return Vec::new();
+            }
+        };
+        let found = mail::about(&mailbox, &meeting.title, topic, self.engine.now()).await;
+        let looked = found.as_ref().map(|_| ()).map_err(Clone::clone);
+        self.host.mail_looked(looked).await;
+        found.unwrap_or_default()
+    }
+
+    /// How many letters wait for an answer, as of the last look.
+    async fn mail_waiting(&self, prefs: &NoticePrefs) -> Result<usize, String> {
+        if !prefs.mail || !matches!(self.host.mailbox().await, Ok(Some(_))) {
+            return Ok(0);
+        }
+        let open = self
+            .stored(|store, now| store.open_subjects(NoticeKind::MailWaiting, now))
+            .await?;
+        Ok(open.len())
+    }
+
+    /// One turn of the mail lane.
+    pub(crate) async fn look_at_mail(&self) -> WorkDone {
+        if !self.open.load(Ordering::SeqCst) {
+            return WorkDone::nothing(None);
+        }
+        match self.mail().await {
+            Ok(next) => WorkDone::nothing(next),
+            Err(e) => {
+                tracing::warn!(error = %e, "the mailbox could not be looked over");
+                let again = self.engine.now() + TimeDelta::minutes(MAIL_MINUTES);
+                WorkDone::nothing(Some(again))
+            }
+        }
+    }
+
+    /// Looks in the mailbox, once an hour at most. Returns when to look again: never, when
+    /// there is no mailbox to look in.
+    async fn mail(&self) -> Result<Option<DateTime<Utc>>, String> {
+        let _use = self.mail_use.lock().await;
+        let prefs = self.host.prefs().filter(|prefs| prefs.mail);
+        let mailbox = match &prefs {
+            Some(_) => self.host.mailbox().await?,
+            None => None,
+        };
+        let on = mailbox.is_some();
+        if self.mail_on.swap(on, Ordering::SeqCst) != on {
+            self.host.changed();
+        }
+        let (Some(prefs), Some(mailbox)) = (prefs, mailbox) else {
+            self.words_of_mail().clear();
+            self.stored(|store, _| store.forget_written_to(None))
+                .await?;
+            return Ok(None);
+        };
+        let of_mailbox = mailbox.mark();
+        let this = of_mailbox.clone();
+        self.stored(move |store, _| store.forget_written_to(Some(&this)))
+            .await?;
+        let mut open = self
+            .stored(|store, now| store.open_subjects(NoticeKind::MailWaiting, now))
+            .await?;
+        // Those of a mailbox that was connected before are over.
+        open.retain(|key| key.starts_with(&of_mailbox));
+        self.end_others(NoticeKind::MailWaiting, open.clone())
+            .await?;
+        let (now, every) = (self.engine.now(), TimeDelta::minutes(MAIL_MINUTES));
+        let look = format!("mail:{of_mailbox}");
+        let mark = look.clone();
+        let looked = self.stored(move |store, _| store.looked_at(&mark)).await?;
+        // After a start the cards have no words: they are looked up again.
+        let wordless = !open.is_empty() && self.words_of_mail().is_empty();
+        if let Some(looked) = looked.filter(|at| !wordless && *at <= now && now - *at < every) {
+            return Ok(Some(looked + every));
+        }
+        // Before the look: one that is cut off is not begun again at once.
+        self.stored(move |store, now| store.looked(&look, now))
+            .await?;
+        let result = self.look_in(&mailbox, open, &prefs).await?;
+        let refused = result.as_ref().is_err_and(MailError::needs_sign_in);
+        self.host.mail_looked(result).await;
+        Ok((!refused).then(|| now + every))
+    }
+
+    /// One look in `mailbox`, whose letters `open` are said already. The outer error is
+    /// Shodh's own, the inner one the mailbox's.
+    async fn look_in(
+        &self,
+        mailbox: &Mailbox,
+        open: HashSet<String>,
+        prefs: &NoticePrefs,
+    ) -> Result<Result<(), MailError>, String> {
+        let (letters, whole) = match mail::arrived(mailbox, self.engine.now()).await {
+            Ok(arrived) => arrived,
+            Err(e) => return Ok(Err(e)),
+        };
+        let (said, new): (Vec<Letter>, Vec<Letter>) = letters
+            .into_iter()
+            .partition(|letter| open.contains(&letter.subject_key));
+        // One that left the inbox was dealt with, unless there are more than were listed.
+        let mut current = if whole { HashSet::new() } else { open };
+        for letter in &said {
+            match mail::answered(mailbox, letter).await {
+                Ok(true) => {
+                    current.remove(&letter.subject_key);
+                }
+                Ok(false) => {
+                    current.insert(letter.subject_key.clone());
+                    self.keep_words(letter);
+                }
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        let ids: HashSet<String> = current
+            .iter()
+            .map(|key| store::notice_id(NoticeKind::MailWaiting, key))
+            .collect();
+        self.words_of_mail().retain(|id, _| ids.contains(id));
+        let mut room = mail::MOST_OPEN.saturating_sub(current.len());
+        self.end_others(NoticeKind::MailWaiting, current).await?;
+        self.host.changed();
+        let mut read = 0;
+        for letter in new {
+            if room == 0 || read == mail::MOST_READ {
+                break;
+            }
+            let key = letter.subject_key.clone();
+            if self
+                .stored(move |store, _| store.is_settled(NoticeKind::MailWaiting, &key))
+                .await?
+            {
+                continue;
+            }
+            read += 1;
+            let text = match self.answerable(mailbox, &letter).await? {
+                Ok(text) => text,
+                Err(e) => return Ok(Err(e)),
+            };
+            if text.is_some_and(|text| mail::asks_something(&letter.subject, &text)) {
+                self.keep_words(&letter);
+                self.say(letter.candidate(), prefs).await?;
+                room -= 1;
+            } else {
+                let (key, until) = (letter.subject_key.clone(), letter.ends());
+                self.stored(move |store, now| {
+                    store.hush(NoticeKind::MailWaiting, &key, until, now)
+                })
+                .await?;
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// The one gate to saying that `letter` waits for an answer: its text, when the user has
+    /// written to every address an answer would go to, has not answered yet, and a person sent
+    /// it. The outer error is Shodh's own, the inner one the mailbox's.
+    async fn answerable(
+        &self,
+        mailbox: &Mailbox,
+        letter: &Letter,
+    ) -> Result<Result<Option<String>, MailError>, String> {
+        for address in &letter.addresses {
+            let (of_mailbox, known) = (mailbox.mark(), address.clone());
+            if self
+                .stored(move |store, _| store.is_written_to(&of_mailbox, &known))
+                .await?
+            {
+                continue;
+            }
+            match mail::written_to(mailbox, address).await {
+                Ok(true) => {
+                    let (of_mailbox, known) = (mailbox.mark(), address.clone());
+                    self.stored(move |store, _| store.keep_written_to(&of_mailbox, &known))
+                        .await?;
+                }
+                Ok(false) => return Ok(Ok(None)),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        match mail::answered(mailbox, letter).await {
+            Ok(true) => Ok(Ok(None)),
+            Ok(false) => Ok(mail::text_of_a_person(mailbox, letter).await),
+            Err(e) => Ok(Err(e)),
+        }
+    }
+
+    fn words_of_mail(&self) -> std::sync::MutexGuard<'_, HashMap<String, mail::Words>> {
+        self.mail_words.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep_words(&self, letter: &Letter) {
+        let id = store::notice_id(NoticeKind::MailWaiting, &letter.subject_key);
+        self.words_of_mail().insert(id, letter.words());
     }
 
     /// The automations worth suggesting, looked for every [`HABITS_HOURS`]: it reads the
@@ -720,15 +963,18 @@ impl Notices {
         done
     }
 
-    /// The notices the Inbox shows: open, in time, of a kind that is on.
+    /// The notices the Inbox shows: open, in time, of a kind that is on; those of the
+    /// mailbox while Shodh may look in it.
     async fn shown(&self) -> Result<Vec<Notice>, String> {
         let Some(prefs) = self.host.prefs() else {
             return Ok(Vec::new());
         };
         let open = self.stored(|store, now| store.open_notices(now)).await?;
+        let mail_on = self.mail_on.load(Ordering::SeqCst);
         Ok(open
             .into_iter()
             .filter(|notice| notice.facts.kind().is_on(&prefs))
+            .filter(|notice| mail_on || notice.facts.kind() != NoticeKind::MailWaiting)
             .collect())
     }
 
@@ -809,8 +1055,9 @@ impl RunsOn {
 }
 
 /// A notice as an Inbox item. The UI makes its words from the facts in `data`; the title and
-/// detail say the same plainly. `runs_on` is said of a suggested automation.
-fn inbox_item(notice: Notice, runs_on: Option<RunsOn>) -> InboxItem {
+/// detail say the same plainly. `runs_on` is said of a suggested automation, `mail` of a
+/// letter that waits.
+fn inbox_item(notice: Notice, runs_on: Option<RunsOn>, mail: Option<mail::Words>) -> InboxItem {
     let (title, detail) = notice.facts.words();
     InboxItem {
         id: format!("notice:{}", notice.id),
@@ -821,22 +1068,29 @@ fn inbox_item(notice: Notice, runs_on: Option<RunsOn>) -> InboxItem {
         link: link_of(&notice),
         created_at: notice.created_at.clone(),
         updated_at: notice.created_at.clone(),
-        data: json!({ "notice": notice, "runsOn": runs_on }),
+        data: json!({ "notice": notice, "runsOn": runs_on, "mail": mail }),
     }
 }
 
 /// The notices for the Inbox; none when they cannot be read.
 pub(crate) async fn inbox_items(app: &AppHandle) -> Vec<InboxItem> {
     let shown = match crate::engine_commands::notices(app).await {
-        Ok(notices) => notices.shown().await,
+        Ok(notices) => notices.shown().await.map(|shown| {
+            let words = notices.words_of_mail();
+            let with_words = |notice: Notice| {
+                let mail = words.get(&notice.id).cloned();
+                (notice, mail)
+            };
+            shown.into_iter().map(with_words).collect::<Vec<_>>()
+        }),
         Err(e) => Err(e),
     };
     match shown {
         Ok(shown) => shown
             .into_iter()
-            .map(|notice| {
+            .map(|(notice, mail)| {
                 let suggested = notice.facts.kind() == NoticeKind::SuggestedAutomation;
-                inbox_item(notice, suggested.then(|| RunsOn::now(app)))
+                inbox_item(notice, suggested.then(|| RunsOn::now(app)), mail)
             })
             .collect(),
         Err(e) => {
@@ -854,6 +1108,14 @@ pub async fn system_plan(app: &AppHandle) -> WorkDone {
     }
 }
 
+/// The mail lane's work ([`SystemWork::MailWatch`]).
+pub async fn mail_plan(app: &AppHandle) -> WorkDone {
+    match crate::engine_commands::notices_if_open(app) {
+        Some(notices) => notices.look_at_mail().await,
+        None => WorkDone::nothing(None),
+    }
+}
+
 /// Opens the notices once the window is up and the search model's warm-up is over. Never on
 /// the launch path, and never in a launch probe.
 pub fn window_ready(app: &AppHandle) {
@@ -866,11 +1128,18 @@ pub fn window_ready(app: &AppHandle) {
         match crate::engine_commands::notices(&app).await {
             Ok(notices) => {
                 notices.open();
-                look_soon(&app);
+                settings_changed(&app);
             }
             Err(e) => tracing::warn!(error = %e, "notices are off"),
         }
     });
+}
+
+/// The user's switches or the mailbox changed: everything is looked over now, the mailbox
+/// only when its hour is over.
+pub fn settings_changed(app: &AppHandle) {
+    look_soon(app);
+    crate::engine_commands::due_now(app, SystemWork::MailWatch);
 }
 
 /// Something a notice may be about changed: they are looked over now.
@@ -889,3 +1158,7 @@ mod day_tests;
 #[cfg(test)]
 #[path = "habit_tests.rs"]
 mod habit_tests;
+
+#[cfg(test)]
+#[path = "mail_tests.rs"]
+mod mail_tests;

@@ -17,6 +17,8 @@ export const emailApi = {
   cancelConnect: () => invoke<void>('email_connect_cancel'),
   newPassword: (password: string) => invoke<EmailStatus>('email_new_password', { password }),
   retry: () => invoke<EmailStatus>('email_retry'),
+  /** Whether Shodh looks for waiting mail by itself. */
+  setWatch: (on: boolean) => invoke<EmailStatus>('email_watch_set', { on }),
   disconnect: (deleteDrafts: boolean) => invoke<EmailStatus>('email_disconnect', { deleteDrafts }),
   drafts: () => invoke<EmailDraft[]>('email_drafts'),
   deleteDraft: (id: string) => invoke<void>('email_delete_draft', { id }),

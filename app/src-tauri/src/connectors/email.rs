@@ -7,11 +7,15 @@
 //!   both servers accepted it.
 //! - **Settings** (`connectors.email` in `app_settings.json`, user-only): the address, the
 //!   name mail is sent under and the servers.
-//! - **The mailbox** is not copied: nothing read is kept. Drafts written in Shodh are in
+//! - **The mailbox** is not copied: nothing read is kept, but for the ids, dates and addresses
+//!   of [`crate::notices`]' mail notices. Drafts written in Shodh are in
 //!   `email_drafts.json`.
 //! - **Local-only mode**: no connection is made and an open one is closed; the sign-in and
 //!   the drafts stay for when it is switched off.
 //! - **Connections** are opened by the first use and closed after a minute without any.
+//! - **Looks by itself** (`watch`, off until the user turns it on here): hourly for mail that
+//!   waits for an answer and before a meeting for mail about it, read-only and in Rust
+//!   ([`crate::notices`]). A refused sign-in stops them until the user acts.
 //! - **Activity**: the email entries of the audit log, which hold no message text.
 //!
 //! **Known limit (Windows):** commands Shodh runs are not sandboxed on Windows yet, so a
@@ -27,7 +31,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use shodh_rag::audit::{AuditEventType, AuditQuery, AuditRow};
+use shodh_rag::audit::{AuditEventType, AuditQuery, AuditRecord, AuditRow};
 use shodh_rag::connectors::email::drafts::{Draft, DraftStore};
 use shodh_rag::connectors::email::shodh_mail::address::{check_address, domain_of, Person};
 use shodh_rag::connectors::email::shodh_mail::client::MailClient;
@@ -80,6 +84,13 @@ pub struct EmailAccount {
     #[serde(default)]
     pub gmail: bool,
     pub connected_at: DateTime<Utc>,
+    /// Shodh looks in the mailbox by itself for mail that waits for an answer
+    /// ([`crate::notices`]). Off until the user turns it on.
+    #[serde(default)]
+    pub watch: bool,
+    /// The sign-in was refused during such a look: there is none until the user acts.
+    #[serde(default)]
+    pub watch_stopped: bool,
 }
 
 /// The email connector's settings. User-only.
@@ -274,6 +285,9 @@ pub struct EmailStatus {
     pub app_password_page: Option<&'static str>,
     pub two_step_page: Option<&'static str>,
     pub drafts: usize,
+    /// Shodh looks for waiting mail, and whether a refused sign-in stopped that.
+    pub watch: bool,
+    pub watch_stopped: bool,
 }
 
 /// The page's state word.
@@ -308,6 +322,8 @@ fn status_of(settings: &AppSettings, state: &EmailState) -> EmailStatus {
         app_password_page: provider.and_then(Provider::app_password_page),
         two_step_page: (provider == Some(Provider::Google)).then_some(GOOGLE_TWO_STEP),
         drafts: state.drafts.list().map(|d| d.len()).unwrap_or_default(),
+        watch: account.is_some_and(|a| a.watch),
+        watch_stopped: account.is_some_and(|a| a.watch && a.watch_stopped),
     }
 }
 
@@ -525,6 +541,8 @@ impl EmailConnect {
                 provider: self.provider,
                 gmail: self.gmail,
                 connected_at: Utc::now(),
+                watch: false,
+                watch_stopped: false,
             },
             credential,
         ))
@@ -577,7 +595,7 @@ async fn connect(
     app: &AppHandle,
     state: &EmailState,
     audit: &AuditState,
-    account: EmailAccount,
+    mut account: EmailAccount,
     credential: Credential,
 ) -> Result<EmailStatus, EmailProblem> {
     let _op = state.op.lock().await;
@@ -601,6 +619,10 @@ async fn connect(
     let user = password_user(&address);
     vault(move || crate::api_key_store::store_secret(&user, &password)).await?;
     let previous = state.settings().await?.connectors.email.account;
+    // The user's yes to the looks was for this mailbox, not for another one.
+    account.watch = previous
+        .as_ref()
+        .is_some_and(|a| a.watch && a.settings.address.eq_ignore_ascii_case(&address));
     let previous = previous.map(|a| a.settings.address);
     let saved = save(state, Some(account)).await?;
     if let Some(old) = previous.filter(|old| !old.eq_ignore_ascii_case(&address)) {
@@ -711,8 +733,94 @@ pub async fn email_retry(app: AppHandle) -> Result<EmailStatus, String> {
     if let Ok(client) = host.mail_client().await {
         let result = client.check().await;
         host.outcome(result.as_ref().map(|_| ()));
+        if result.is_ok() {
+            set_stopped(&app, false).await?;
+        }
     }
     status(&app).await
+}
+
+/// Changes the saved mailbox, when there is one, and tells the app when that changed it.
+async fn change_account(
+    app: &AppHandle,
+    change: impl FnOnce(&mut EmailAccount) + Send + 'static,
+) -> Result<AppSettings, String> {
+    let state = app.state::<EmailState>();
+    let store = SettingsStore::in_dir(&state.data_dir);
+    let before = state.settings().await?.connectors.email;
+    let (settings, ()) = tokio::task::spawn_blocking(move || {
+        store.update(|s| {
+            if let Some(account) = &mut s.connectors.email.account {
+                change(account);
+            }
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if settings.connectors.email != before {
+        broadcast(app, &settings);
+    }
+    Ok(settings)
+}
+
+async fn set_stopped(app: &AppHandle, stopped: bool) -> Result<(), String> {
+    change_account(app, move |account| account.watch_stopped = stopped)
+        .await
+        .map(|_| ())
+}
+
+/// Lets Shodh look in the mailbox by itself for mail that waits, or not. User-only.
+#[tauri::command]
+pub async fn email_watch_set(on: bool, app: AppHandle) -> Result<EmailStatus, String> {
+    let settings = change_account(&app, move |account| {
+        account.watch = on;
+        account.watch_stopped = false;
+    })
+    .await?;
+    Ok(status_of(&settings, &app.state::<EmailState>()))
+}
+
+/// Whether Shodh may look in the mailbox by itself now.
+fn may_look(settings: &AppSettings) -> bool {
+    let account = settings.connectors.email.account.as_ref();
+    usable(settings) && account.is_some_and(|a| a.watch && !a.watch_stopped)
+}
+
+/// The mailbox Shodh may look in by itself, to read only; `None` when the user did not turn
+/// that on, in Local-only mode, and after a refused sign-in.
+pub(crate) async fn watched(app: &AppHandle) -> Result<Option<Account>, String> {
+    let host = AppEmail::new(app.clone());
+    if !may_look(&host.state().settings().await?) {
+        return Ok(None);
+    }
+    // Refused in a chat meanwhile: not tried again here either.
+    if host
+        .state()
+        .problem()
+        .is_some_and(|problem| problem.needs_sign_in())
+    {
+        set_stopped(app, true).await?;
+        return Ok(None);
+    }
+    host.account().await.map(Some)
+}
+
+/// One look by Shodh itself is over: it is in Activity whatever came of it, and a refused
+/// sign-in was the last.
+pub(crate) async fn looked(app: &AppHandle, result: Result<(), MailError>) {
+    let error = result.as_ref().err().map(MailError::code);
+    app.state::<AuditState>().record(AuditRecord::new(
+        AuditEventType::Email,
+        json!({ "action": "look", "ok": result.is_ok(), "error": error }),
+    ));
+    AppEmail::new(app.clone()).outcome(result.as_ref().map(|_| ()));
+    if result.is_err_and(|e| e.needs_sign_in()) {
+        if let Err(e) = set_stopped(app, true).await {
+            tracing::warn!(target: "shodh::email", error = %e, "the looks in the mailbox could not be stopped");
+        }
+    }
 }
 
 // ── Drafts ──────────────────────────────────────────────────────────
@@ -774,7 +882,7 @@ pub async fn email_delete_draft(
 #[serde(rename_all = "camelCase")]
 pub struct EmailActivity {
     pub at: String,
-    /// `search`, `read`, `send`, `sent_copy`, `save_draft`, `save_attachment`, `declined`, `connect`,
+    /// `look` (by Shodh itself), `search`, `read`, `send`, `sent_copy`, `save_draft`, `save_attachment`, `declined`, `connect`,
     /// `disconnect`, `connect_failed`.
     pub action: String,
     pub ok: bool,
@@ -1201,6 +1309,33 @@ mod tests {
         assert!(usable(&settings));
         settings.policy.local_only = true;
         assert!(!usable(&settings));
+    }
+
+    #[test]
+    fn shodh_looks_by_itself_only_where_it_was_allowed_and_not_after_a_refusal() {
+        let (account, _) = typed("asha@example.com", None, "x").checked().unwrap();
+        assert!(!account.watch, "off until the user turns it on");
+        let mut saved = serde_json::to_value(&account).unwrap();
+        for key in ["watch", "watchStopped"] {
+            saved.as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let older: EmailAccount = serde_json::from_value(saved).unwrap();
+        assert!(!older.watch, "a mailbox connected before");
+
+        let may = |watch, watch_stopped, local_only| {
+            let mut settings = AppSettings::default();
+            settings.policy.local_only = local_only;
+            settings.connectors.email.account = Some(EmailAccount {
+                watch,
+                watch_stopped,
+                ..account.clone()
+            });
+            may_look(&settings)
+        };
+        assert!(may(true, false, false));
+        assert!(!may(false, false, false));
+        assert!(!may(true, true, false), "after a refused sign-in");
+        assert!(!may(true, false, true), "in Local-only mode");
     }
 
     #[test]

@@ -154,6 +154,7 @@
           "email_lookup",
           "email_new_password",
           "email_retry",
+          "email_watch_set",
           "github_activity",
           "github_available_repos",
           "github_remove_repo",

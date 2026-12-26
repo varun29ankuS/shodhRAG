@@ -26,6 +26,9 @@ pub(super) struct FakeHost {
     pub made: Mutex<Vec<Draft>>,
     pub turned_off: Mutex<Vec<String>>,
     pub fails: Mutex<bool>,
+    /// The mailbox to look in, gone once a sign-in was refused; and what came of the looks.
+    pub mailbox: Mutex<Option<Mailbox>>,
+    pub looks: Mutex<Vec<Result<(), MailError>>>,
 }
 
 impl Default for FakeHost {
@@ -43,6 +46,8 @@ impl Default for FakeHost {
             made: Mutex::default(),
             turned_off: Mutex::default(),
             fails: Mutex::default(),
+            mailbox: Mutex::default(),
+            looks: Mutex::default(),
         }
     }
 }
@@ -101,6 +106,17 @@ impl NoticeHost for FakeHost {
     async fn turn_off(&self, automation: &str) -> Result<(), String> {
         self.turned_off.lock().unwrap().push(automation.to_string());
         Ok(())
+    }
+
+    async fn mailbox(&self) -> Result<Option<Mailbox>, String> {
+        Ok(self.mailbox.lock().unwrap().clone())
+    }
+
+    async fn mail_looked(&self, result: Result<(), MailError>) {
+        if result.as_ref().is_err_and(MailError::needs_sign_in) {
+            *self.mailbox.lock().unwrap() = None;
+        }
+        self.looks.lock().unwrap().push(result);
     }
 }
 
@@ -338,7 +354,7 @@ async fn a_notice_is_an_inbox_item_that_carries_its_facts() {
     let later = local(2026, 12, 20, 9, 0);
     let prefs = NoticePrefs::default();
     e.notices.say(clash("Viva", later), &prefs).await.unwrap();
-    let item = inbox_item(e.notices.shown().await.unwrap().remove(0), None);
+    let item = inbox_item(e.notices.shown().await.unwrap().remove(0), None, None);
     assert_eq!(item.kind, InboxKind::Notice);
     assert_eq!(item.status, InboxStatus::NeedsYou);
     assert_eq!(item.detail.as_deref(), Some("Viva · Stand-up"));

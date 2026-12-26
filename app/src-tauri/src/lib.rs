@@ -1063,6 +1063,7 @@ pub fn run() {
             email::email_new_password,
             email::email_connect_cancel,
             email::email_retry,
+            email::email_watch_set,
             email::email_disconnect,
             email::email_drafts,
             email::email_delete_draft,

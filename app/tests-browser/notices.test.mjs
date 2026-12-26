@@ -68,7 +68,8 @@ async function open(t, given = {}, context = {}) {
   const arg = { items: [suggestion()], fails: false, ...given };
   const { page, problems } = await openApp(t, { at: NOW, extra: noticesBackend, arg, context: { locale: 'en-IN', timezoneId: 'Asia/Kolkata', ...context } });
   const bell = page.getByTitle('Inbox', { exact: true });
-  const card = title => page.locator('li[data-index]').filter({ hasText: title });
+  // In the Inbox only: the notice that offers Undo is such an item too, with the same title.
+  const card = title => page.getByRole('region', { name: 'Inbox', exact: true }).locator('li[data-index]').filter({ hasText: title });
   const calls = name => page.evaluate(n => window.said.calls.filter(c => c[0] === n).map(c => c[1]), name);
   const shot = async name => {
     if (!process.env.SHOTS) return;

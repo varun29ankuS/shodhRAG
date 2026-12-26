@@ -8,7 +8,7 @@ use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use super::places::{find, PLACES};
-use super::{automatic, found, locate};
+use super::{automatic, found, locate, Automatic};
 use crate::app_settings::{AppSettings, PersonalityPrefs, SettingsStore};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -28,8 +28,9 @@ pub struct PersonalitySettings {
     pub location_off: bool,
 }
 
-fn view(dir: &Path, settings: AppSettings) -> PersonalitySettings {
-    let (found, looks) = (automatic(dir), found::load(dir));
+/// `found` is what [`automatic`] gives for `dir`.
+fn view(dir: &Path, settings: AppSettings, found: Automatic) -> PersonalitySettings {
+    let looks = found::load(dir);
     let prefs = settings.personality.clone();
     PersonalitySettings {
         city_known: find(&prefs.city()).is_some(),
@@ -64,7 +65,7 @@ pub async fn personality_get(app: AppHandle) -> Result<PersonalitySettings, Stri
         let settings = SettingsStore::in_dir(&dir)
             .load()
             .map_err(|e| e.to_string())?;
-        Ok(view(&dir, settings))
+        Ok(view(&dir, settings, automatic(&dir)))
     })
     .await
 }
@@ -83,7 +84,7 @@ pub async fn personality_set(
         })
         .map_err(|e| e.to_string())?;
     crate::app_settings::broadcast(&app, &saved);
-    waiting(move || Ok(view(&dir, saved))).await
+    waiting(move || Ok(view(&dir, saved, automatic(&dir)))).await
 }
 
 /// Settings → Personality → "Turn on location": the system's own page of it. The page is
@@ -111,6 +112,15 @@ mod tests {
         std::fs::write(dir.join("personality_found.json"), text).unwrap();
     }
 
+    /// The page's view with the account's name "Asha", whoever's computer this runs on.
+    fn shown(dir: &Path, settings: AppSettings) -> PersonalitySettings {
+        let found = Automatic {
+            name: "Asha".to_string(),
+            city: found::load(dir).city().to_string(),
+        };
+        view(dir, settings, found)
+    }
+
     fn settings(level: PersonalityLevel, city: &str) -> AppSettings {
         AppSettings {
             personality: PersonalityPrefs::new(level, "", city),
@@ -122,14 +132,14 @@ mod tests {
     fn the_page_shows_what_was_found_apart_from_what_is_typed() {
         let dir = tempfile::tempdir().unwrap();
         found_file(dir.path(), r#"{"city": "Pune"}"#);
-        let shown = view(dir.path(), settings(PersonalityLevel::Light, ""));
+        let page = shown(dir.path(), settings(PersonalityLevel::Light, ""));
         assert_eq!(
-            (shown.found_city.as_str(), shown.location_off),
+            (page.found_city.as_str(), page.location_off),
             ("Pune", false)
         );
-        assert_eq!(shown.prefs.city(), "");
-        assert!(!shown.city_known);
-        let typed = view(dir.path(), settings(PersonalityLevel::Light, "Mumbai"));
+        assert_eq!(page.prefs.city(), "");
+        assert!(!page.city_known);
+        let typed = shown(dir.path(), settings(PersonalityLevel::Light, "Mumbai"));
         assert_eq!(
             (typed.prefs.city().as_str(), typed.city_known),
             ("Mumbai", true)
@@ -152,18 +162,18 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let shown = view(dir.path(), saved);
+        let page = shown(dir.path(), saved);
         assert_eq!(
-            (shown.found_city.as_str(), shown.location_off),
+            (page.found_city.as_str(), page.location_off),
             ("Pune", false)
         );
-        assert_ne!(shown.found_name, "Ravi");
+        assert_eq!(page.found_name, "Asha");
     }
 
     #[test]
     fn location_is_said_to_be_off_only_where_that_is_why_there_is_no_city() {
         let dir = tempfile::tempdir().unwrap();
-        let off = |settings: AppSettings| view(dir.path(), settings).location_off;
+        let off = |settings: AppSettings| shown(dir.path(), settings).location_off;
         let light = || settings(PersonalityLevel::Light, "");
         assert!(!off(light()), "never looked");
         found_file(dir.path(), r#"{"refused": true}"#);

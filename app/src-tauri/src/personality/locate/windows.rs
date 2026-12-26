@@ -1,5 +1,6 @@
 //! Windows: `Geolocator`. Whether Shodh may use it is read from the `location` capability,
-//! which shows no question; asking for access shows Windows' own, once for each app.
+//! which shows no question; asking for access shows Windows' own, once for each app, and
+//! only from the UI thread. The waiting is done on the look's own.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -19,10 +20,12 @@ use super::{Access, Locator, Look, Position, POSITION_LIMIT, QUESTION_LIMIT};
 /// A position Windows knows already will do when it is no older than this.
 const RECENT: Duration = Duration::from_secs(60 * 60);
 
-struct Service;
+struct Service {
+    app: AppHandle,
+}
 
-pub(in crate::personality) fn system(_app: &AppHandle) -> impl Locator {
-    Service
+pub(in crate::personality) fn system(app: &AppHandle) -> impl Locator {
+    Service { app: app.clone() }
 }
 
 impl Locator for Service {
@@ -40,8 +43,21 @@ impl Locator for Service {
     }
 
     fn look(&self) -> Look {
-        let Ok(asked) = Geolocator::RequestAccessAsync() else {
-            return Look::Nowhere;
+        let (tell, told) = mpsc::channel();
+        let sent = self.app.run_on_main_thread(move || {
+            // Nobody listens any more after the limit.
+            let _ = tell.send(Geolocator::RequestAccessAsync());
+        });
+        let asked = sent
+            .ok()
+            .and_then(|()| told.recv_timeout(QUESTION_LIMIT).ok());
+        let asked = match asked {
+            Some(Ok(asked)) => asked,
+            Some(Err(e)) => {
+                tracing::debug!(error = %e, "Windows took no question for the location");
+                return Look::Nowhere;
+            }
+            None => return Look::Unanswered,
         };
         match finished(&asked, QUESTION_LIMIT) {
             Some(GeolocationAccessStatus::Allowed) => {}

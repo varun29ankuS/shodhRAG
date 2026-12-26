@@ -1,5 +1,6 @@
 /**
  * Settings → General → Personality: how Shodh talks, what it calls the user, and their city.
+ * Shodh finds the name and the city itself; what is typed goes before that.
  * Only the user changes these; the assistant has no tool for them.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -7,7 +8,7 @@ import { Loader2 } from 'lucide-react';
 import { onAppSettingsChanged } from '../../lib/appSettings';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
-import { personalityApi } from './api';
+import { onPersonalityFound, personalityApi } from './api';
 import { LEVELS, MAX_CITY_CHARS, MAX_NAME_CHARS, nextLevel, PERSONALITY_SETTINGS } from './model';
 import type { Level, PersonalityPrefs, PersonalitySettings as Settings } from './model';
 
@@ -28,6 +29,7 @@ export default function PersonalitySettings() {
   const [unread, setUnread] = useState(false);
   const [saving, setSaving] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [notOpened, setNotOpened] = useState(false);
   /** What is typed and not saved yet: a field is saved when it is left. */
   const [typed, setTyped] = useState<Partial<Pick<PersonalityPrefs, 'name' | 'city'>>>({});
   /** Only the latest read counts, and none while a save is under way: it would be older. */
@@ -55,10 +57,10 @@ export default function PersonalitySettings() {
 
   useEffect(() => {
     load();
-    const unsubscribe = onAppSettingsChanged(load);
+    const unsubscribe = [onAppSettingsChanged(load), onPersonalityFound(load)];
     return () => {
       turn.current += 1;
-      unsubscribe();
+      unsubscribe.forEach(stop => stop());
     };
   }, [load]);
 
@@ -96,33 +98,52 @@ export default function PersonalitySettings() {
     if (value.trim() !== prefs?.[field]) save({ [field]: value });
   };
 
-  const field = (name: 'name' | 'city', label: string, maxLength: number, hint?: string) => (
-    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
-      <label htmlFor={`${id}-${name}`} className="text-body font-semibold text-shodh-text">{label}</label>
-      <span className="flex max-w-full flex-col gap-1">
-        <input
-          id={`${id}-${name}`}
-          type="text"
-          aria-describedby={hint ? `${id}-${name}-hint` : undefined}
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={maxLength}
-          list={name === 'city' ? listId : undefined}
-          value={typed[name] ?? prefs?.[name] ?? ''}
-          onChange={e => {
-            const { value } = e.target;
-            // A city chosen from the list is a whole answer.
-            if (name === 'city' && settings?.cities.includes(value)) saveField('city', value);
-            else setTyped(t => ({ ...t, [name]: value }));
-          }}
-          onBlur={() => saveField(name)}
-          onKeyDown={e => { if (e.key === 'Enter') saveField(name); }}
-          className={cn(FIELD, FOCUS_RING)}
-        />
-        {hint && <span id={`${id}-${name}-hint`} className="text-caption text-shodh-text-muted">{hint}</span>}
-      </span>
-    </div>
-  );
+  const turnOnLocation = () => {
+    setNotOpened(false);
+    personalityApi.openLocationSettings().catch(error => {
+      console.error('The location settings could not be opened:', error);
+      setNotOpened(true);
+    });
+  };
+
+  const field = (name: 'name' | 'city', label: string, maxLength: number, found: string, unknown?: string) => {
+    const value = typed[name] ?? prefs?.[name] ?? '';
+    const hint = value === '' && found !== '' ? tr('settings.personality.foundAutomatically') : unknown;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
+        <label htmlFor={`${id}-${name}`} className="text-body font-semibold text-shodh-text">{label}</label>
+        <span className="flex max-w-full flex-col gap-1">
+          <input
+            id={`${id}-${name}`}
+            type="text"
+            aria-describedby={hint ? `${id}-${name}-hint` : undefined}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={maxLength}
+            list={name === 'city' ? listId : undefined}
+            placeholder={found || undefined}
+            value={value}
+            onChange={e => {
+              const { value } = e.target;
+              // A city chosen from the list is a whole answer.
+              if (name === 'city' && settings?.cities.includes(value)) saveField('city', value);
+              else setTyped(t => ({ ...t, [name]: value }));
+            }}
+            onBlur={() => saveField(name)}
+            onKeyDown={e => { if (e.key === 'Enter') saveField(name); }}
+            className={cn(FIELD, FOCUS_RING)}
+          />
+          {hint && <span id={`${id}-${name}-hint`} className="text-caption text-shodh-text-muted">{hint}</span>}
+          {name === 'city' && settings?.locationOff && value === '' && (
+            <button type="button" onClick={turnOnLocation} className={cn('w-fit rounded text-caption text-shodh-text-muted underline hover:text-shodh-text', FOCUS_RING)}>
+              {tr('settings.personality.turnOnLocation')}
+            </button>
+          )}
+          {name === 'city' && notOpened && <span role="alert" className="text-caption text-shodh-error">{tr('settings.personality.couldNotOpen')}</span>}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-4" data-testid={PERSONALITY_SETTINGS}>
@@ -177,8 +198,8 @@ export default function PersonalitySettings() {
               );
             })}
           </div>
-          {field('name', tr('settings.personality.name'), MAX_NAME_CHARS)}
-          {field('city', tr('settings.personality.city'), MAX_CITY_CHARS, unknownCity ? tr('settings.personality.noFestivals') : undefined)}
+          {field('name', tr('settings.personality.name'), MAX_NAME_CHARS, settings.foundName)}
+          {field('city', tr('settings.personality.city'), MAX_CITY_CHARS, settings.foundCity, unknownCity ? tr('settings.personality.noFestivals') : undefined)}
           <datalist id={listId}>
             {settings.cities.map(city => <option key={city} value={city} />)}
           </datalist>

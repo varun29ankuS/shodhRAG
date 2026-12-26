@@ -16,7 +16,10 @@ export const MAX_CITY_CHARS = 40;
 /** The part of Settings → General, for the launch tour to scroll to. */
 export const PERSONALITY_SETTINGS = 'personality-settings';
 
-/** `app_settings.rs::PersonalityPrefs`. */
+/** `personality/found.rs`: what Shodh found itself changed. */
+export const PERSONALITY_CHANGED_EVENT = 'personality-changed';
+
+/** `app_settings.rs::PersonalityPrefs`: what the user chose and typed. */
 export interface PersonalityPrefs {
   level: Level;
   /** What Shodh calls the user; may be empty. */
@@ -32,6 +35,11 @@ export interface PersonalitySettings {
   cities: string[];
   /** The city is one whose festivals Shodh knows. */
   cityKnown: boolean;
+  /** What Shodh found itself, used where nothing is typed; each may be empty. */
+  foundName: string;
+  foundCity: string;
+  /** There is no city because location is off, and the system has a page to turn it on. */
+  locationOff: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -44,8 +52,10 @@ export function parsePersonality(value: unknown): PersonalitySettings | null {
   const { level, name, city } = value.prefs;
   const known = LEVELS.find(l => l === level);
   if (!known || typeof name !== 'string' || typeof city !== 'string') return null;
+  const { cityKnown, foundName, foundCity, locationOff } = value;
+  if (typeof foundName !== 'string' || typeof foundCity !== 'string' || typeof locationOff !== 'boolean') return null;
   const cities = value.cities.filter((c): c is string => typeof c === 'string');
-  return { prefs: { level: known, name, city }, cities, cityKnown: value.cityKnown };
+  return { prefs: { level: known, name, city }, cities, cityKnown, foundName, foundCity, locationOff };
 }
 
 /** The level an arrow key moves to from `level`, around the ends. */

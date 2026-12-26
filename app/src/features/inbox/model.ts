@@ -353,12 +353,12 @@ export function keyAction(command: InboxCommand, zone: FocusZone): InboxCommand 
   return zone === 'row' || zone === 'item' ? command : null;
 }
 
-/** Whether a press at `target` closes the panel: outside it, and not in a pop-up (a portal) over it. */
+/** Whether a press at `target` closes the panel: outside it, and not in a pop-up (a portal) over it or a notice (its Undo brings an item back here). */
 export function pointerDownCloses<T extends ClosestTarget>(target: T | null, root: Container<T> | null): boolean {
   if (!root) return false;
   if (!target) return true;
   if (root.contains(target)) return false;
-  return target.closest('[role="dialog"]') === null;
+  return target.closest('[role="dialog"], [data-sonner-toaster]') === null;
 }
 
 /** Only the latest of overlapping `inbox_list` reads is applied: an older answer never overwrites a newer one. */

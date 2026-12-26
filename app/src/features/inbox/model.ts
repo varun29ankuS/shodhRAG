@@ -90,19 +90,21 @@ export function settingsSectionOf(item: Pick<InboxItem, 'kind' | 'link'>): 'memo
   return null;
 }
 
-export type PrimaryAction = 'approve' | 'accept' | 'install';
+export type PrimaryAction = 'approve' | 'accept' | 'install' | 'yes';
 
 /** `data.action` of the Install item that offers the scan reader (OCR model). */
 export const INSTALL_SCAN_READER = 'install_scan_reader';
-export type SecondaryAction = 'deny' | 'dismiss';
+export type SecondaryAction = 'deny' | 'dismiss' | 'no';
 
 export interface ItemActions {
-  /** A: Approve (an approval), Accept (a memory suggestion) or Install (an offered download). */
+  /** A: Approve (an approval), Accept (a memory suggestion), Install (an offered download) or Yes (a notice's question). */
   primary: PrimaryAction | null;
-  /** D: Deny (an approval) or Dismiss (anything else that is not running). */
+  /** D: Deny (an approval), No (a notice's question) or Dismiss (anything else that is not running). */
   secondary: SecondaryAction | null;
   /** One-click answers: a repeating task's question, or Resume for one on hold. */
   choices?: InboxChoice[];
+  /** What a Yes would make can be changed first, in its own editor. */
+  change?: true;
 }
 
 /** The answers of a repeating task's question (`task_repeat_decide`), and Resume. */
@@ -118,6 +120,12 @@ export const CHOICE_LABEL: Record<InboxChoice, string> = {
 /** The daily review with suggestions left: its one action is Review, which opens them in Tasks. */
 export function isReviewWaiting(item: Pick<InboxItem, 'kind' | 'status'>): boolean {
   return item.kind === 'review' && item.status === 'needs_you';
+}
+
+/** The kind of notice an item carries (`notices/candidate.rs::Facts`). */
+function noticeKind(data: Record<string, unknown> | undefined): unknown {
+  const notice = data?.notice;
+  return isRecord(notice) && isRecord(notice.facts) ? notice.facts.kind : null;
 }
 
 /** What an item offers. Work still running has nothing to decide or dismiss. */
@@ -143,13 +151,18 @@ export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: R
   if (item.kind === 'install' && item.status === 'needs_you' && item.data?.action === INSTALL_SCAN_READER) {
     return { primary: 'install', secondary: 'dismiss' };
   }
+  if (item.kind === 'notice') {
+    const kind = noticeKind(item.data);
+    if (kind === 'suggested_automation') return { primary: 'yes', secondary: 'no', change: true };
+    if (kind === 'unread_automation') return { primary: 'yes', secondary: 'no' };
+  }
   if (item.status === 'working') return { primary: null, secondary: null };
   return { primary: null, secondary: 'dismiss' };
 }
 
 /** Whether the secondary action can be undone (U): Deny cannot, the assistant moves on. */
 export function isUndoable(action: SecondaryAction): boolean {
-  return action === 'dismiss';
+  return action !== 'deny';
 }
 
 export const STATUS_LABEL: Record<InboxStatus, string> = {

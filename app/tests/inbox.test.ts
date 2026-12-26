@@ -138,6 +138,11 @@ test('each kind offers its actions; running work offers none', () => {
   assert.deepEqual(actionsFor(item('m', 'memory', 'needs_you')), { primary: 'accept', secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('r', 'reminder', 'needs_you')), { primary: null, secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('n', 'notice', 'needs_you')), { primary: null, secondary: 'dismiss' });
+  const asks = (kind: string) => actionsFor({ kind: 'notice', status: 'needs_you', data: { notice: { facts: { kind } } } });
+  assert.deepEqual(asks('suggested_automation'), { primary: 'yes', secondary: 'no', change: true });
+  assert.deepEqual(asks('unread_automation'), { primary: 'yes', secondary: 'no' });
+  assert.deepEqual(asks('clash'), { primary: null, secondary: 'dismiss' });
+  assert.equal(isUndoable('no'), true, 'a No waits for its undo');
   assert.deepEqual(actionsFor(item('i', 'indexing', 'working')), { primary: null, secondary: null });
   assert.deepEqual(actionsFor(item('i', 'indexing', 'failed')), { primary: null, secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('e', 'export', 'done')), { primary: null, secondary: 'dismiss' });

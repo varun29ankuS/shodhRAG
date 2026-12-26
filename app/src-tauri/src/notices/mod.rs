@@ -25,8 +25,10 @@ pub mod commands;
 mod meetings;
 mod prep;
 mod store;
+mod suggest;
+mod unread;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -34,14 +36,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
+use serde::Serialize;
 use serde_json::json;
 use shodh_rag::audit::AuditKey;
+use shodh_rag::engine::events::EventTrigger;
 use shodh_rag::engine::runner::Engine;
 use shodh_rag::engine::store::parse_instant;
 use shodh_rag::inbox::{InboxItem, InboxKind, InboxLink, InboxStatus};
+use shodh_rag::whats_new::store::FeedKind;
 use tauri::{AppHandle, Manager};
 
 use crate::app_settings::{NoticePrefs, SettingsStore};
+use crate::automation_agent::TauriEnv;
+use crate::automations::{AutomationEnv, Draft, RUNS_SHOWN};
 use crate::calendar_store::{CalendarData, CalendarStore};
 use crate::notifications::Category;
 use crate::rag_commands::RagState;
@@ -50,6 +57,8 @@ use candidate::{Candidate, EvidenceKind, Facts, NoticeKind};
 use meetings::Meeting;
 use prep::Hit;
 use store::{LocalDay, Notice, NoticeStore, Offered};
+use suggest::{Arrival, Habits};
+use unread::Watched;
 
 /// How long after the window is up a search warm-up may still start before the notices
 /// take it that none will.
@@ -64,6 +73,16 @@ const DAYS_AHEAD: u64 = 14;
 const PASSAGES: usize = 20;
 /// Marks in `notice_look`: when the brief was last worked out.
 const BRIEF_LOOK: &str = "brief";
+/// When the user's questions were last looked through, and how often they are, in hours.
+const HABITS_LOOK: &str = "habits";
+const HABITS_HOURS: i64 = 6;
+/// Since when it is kept which automations' results are opened.
+const RESULTS_LOOK: &str = "results";
+
+/// The mark in `notice_look` of when a result of `automation` was last opened.
+fn opened_look(automation: &str) -> String {
+    format!("opened:{automation}")
+}
 
 /// The meetings of the linked calendars.
 #[derive(Debug, Clone, Default)]
@@ -96,6 +115,13 @@ pub(crate) trait NoticeHost: Send + Sync {
     async fn search(&self, words: &str) -> Result<Vec<Hit>, String>;
     /// How many suggestions of the daily review are open.
     async fn review_open(&self) -> usize;
+    /// What the user asked since `since`, and what arrived that an automation can follow.
+    async fn habits(&self, since: DateTime<Utc>) -> Result<Habits, String>;
+    async fn automations(&self) -> Result<Vec<Watched>, String>;
+    /// Makes the automation the user said yes to in `notice`, held to a model on this
+    /// computer. Returns its id.
+    async fn make_automation(&self, draft: Draft, notice: &str) -> Result<String, String>;
+    async fn turn_off(&self, automation: &str) -> Result<(), String>;
 }
 
 /// The app.
@@ -184,6 +210,101 @@ impl NoticeHost for AppHost {
             }
         }
     }
+
+    async fn habits(&self, since: DateTime<Utc>) -> Result<Habits, String> {
+        let conversations = crate::conversation_commands::store(&self.app)?;
+        let questions = blocking(move || conversations.questions(since)).await?;
+        let env = TauriEnv {
+            app: self.app.clone(),
+        };
+        let scope = env.draft_scope().await;
+        let names = |named: Vec<crate::automations::Named>| -> HashMap<String, String> {
+            named.into_iter().map(|n| (n.id, n.name)).collect()
+        };
+        let (folders, alerts) = (names(scope.folders), names(scope.alerts));
+        Ok(Habits {
+            questions,
+            arrivals: arrivals(&self.app, &folders, &alerts).await,
+            workspaces: names(scope.workspaces),
+        })
+    }
+
+    async fn automations(&self) -> Result<Vec<Watched>, String> {
+        let automations = crate::engine_commands::automations_for_command(&self.app).await?;
+        blocking(move || {
+            automations
+                .list()?
+                .into_iter()
+                .map(|a| {
+                    Ok::<_, String>(Watched {
+                        runs: automations.runs(&a.id, RUNS_SHOWN)?,
+                        id: a.id,
+                        name: a.name,
+                        instruction: a.instruction,
+                        enabled: a.enabled,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn make_automation(&self, draft: Draft, notice: &str) -> Result<String, String> {
+        let automations = crate::engine_commands::automations_for_command(&self.app).await?;
+        let provenance = json!({ "via": "notice", "noticeId": notice });
+        let made = blocking(move || automations.create_on_laptop(draft, provenance)).await?;
+        crate::engine_commands::wake(&self.app);
+        Ok(made.id)
+    }
+
+    async fn turn_off(&self, automation: &str) -> Result<(), String> {
+        let automations = crate::engine_commands::automations_for_command(&self.app).await?;
+        automations.set_enabled(automation, false).await?;
+        crate::engine_commands::wake(&self.app);
+        Ok(())
+    }
+}
+
+/// What arrived in the watched folders and by the paper alerts there are, from the feed of
+/// What's new: when, and by which name.
+async fn arrivals(
+    app: &AppHandle,
+    folders: &HashMap<String, String>,
+    alerts: &HashMap<String, String>,
+) -> Vec<Arrival> {
+    let Some(whats_new) = crate::engine_commands::whats_new(app).await else {
+        return Vec::new();
+    };
+    let items = match blocking(move || whats_new.items()).await {
+        Ok(items) => items,
+        Err(e) => {
+            tracing::warn!(error = %e, "suggestions go without what arrived");
+            return Vec::new();
+        }
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let at = parse_instant(&item.found_at)?;
+            let (trigger, source) = match item.kind {
+                FeedKind::File => {
+                    let id = item.data.get("sourceId")?.as_str()?.to_string();
+                    let name = folders.get(&id)?.clone();
+                    (EventTrigger::FilesAdded { source_id: id }, name)
+                }
+                FeedKind::Paper => {
+                    let name = alerts.get(&item.job_id)?.clone();
+                    let alert_id = item.job_id;
+                    (EventTrigger::PaperFound { alert_id }, name)
+                }
+            };
+            Some(Arrival {
+                trigger,
+                source,
+                at,
+            })
+        })
+        .collect()
 }
 
 /// Runs `work` on the notices' store, off the async workers.
@@ -285,6 +406,12 @@ impl Notices {
         let mut next = vec![self.stored(|store, now| store.next_end(now)).await?];
         if let Some(prefs) = self.host.prefs() {
             next.extend(self.look_at_the_day(&prefs).await?);
+            if prefs.suggestions {
+                next.push(self.suggest(&prefs).await?);
+            }
+            if prefs.unread {
+                self.unread(&prefs).await?;
+            }
         }
         let now = self.engine.now();
         Ok(next.into_iter().flatten().filter(|at| *at > now).min())
@@ -479,6 +606,120 @@ impl Notices {
         Ok(next)
     }
 
+    /// The automations worth suggesting, looked for every [`HABITS_HOURS`]: it reads the
+    /// saved conversations.
+    async fn suggest(&self, prefs: &NoticePrefs) -> Result<Option<DateTime<Utc>>, String> {
+        let now = self.engine.now();
+        let looked = self.stored(|store, _| store.looked_at(HABITS_LOOK)).await?;
+        let every = TimeDelta::hours(HABITS_HOURS);
+        if let Some(looked) = looked.filter(|at| *at <= now && now - *at < every) {
+            return Ok(Some(looked + every));
+        }
+        let habits = self
+            .host
+            .habits(now - TimeDelta::days(suggest::DAYS_BACK))
+            .await?;
+        let automated = self.host.automations().await?;
+        let automated = automated
+            .iter()
+            .map(|a| suggest::key_of(&a.instruction))
+            .collect();
+        let found = suggest::suggestions(&habits, &automated, now, &Local);
+        let keys = found.iter().map(|c| c.subject_key.clone()).collect();
+        self.end_others(NoticeKind::SuggestedAutomation, keys)
+            .await?;
+        for candidate in found {
+            self.say(candidate, prefs).await?;
+        }
+        self.stored(|store, now| store.looked(HABITS_LOOK, now))
+            .await?;
+        Ok(Some(now + every))
+    }
+
+    /// The automations nobody reads. What ran before this was first kept does not count.
+    async fn unread(&self, prefs: &NoticePrefs) -> Result<(), String> {
+        let Some(kept_since) = self
+            .stored(|store, _| store.looked_at(RESULTS_LOOK))
+            .await?
+        else {
+            return self
+                .stored(|store, now| store.looked(RESULTS_LOOK, now))
+                .await;
+        };
+        let mut found = Vec::new();
+        for automation in self.host.automations().await? {
+            let look = opened_look(&automation.id);
+            let opened = self.stored(move |store, _| store.looked_at(&look)).await?;
+            let since = opened.map_or(kept_since, |at| at.max(kept_since));
+            found.extend(unread::unread(&automation, since, self.engine.now()));
+        }
+        let keys = found.iter().map(|c| c.subject_key.clone()).collect();
+        self.end_others(NoticeKind::UnreadAutomation, keys).await?;
+        for candidate in found {
+            self.say(candidate, prefs).await?;
+        }
+        Ok(())
+    }
+
+    /// The user opened a result of `automation`.
+    async fn opened(&self, automation: String) -> Result<(), String> {
+        self.stored(move |store, now| store.looked(&opened_look(&automation), now))
+            .await
+    }
+
+    /// The user's Yes to the notice `id`: the automation is made, as they changed it when
+    /// they did (`draft`), or the one nobody reads is turned off. Returns the automation's
+    /// id. When it cannot be done the notice asks again.
+    async fn accept(&self, id: String, draft: Option<Draft>) -> Result<String, String> {
+        const GONE: &str = "This is no longer open.";
+        let wanted = id.clone();
+        let notice = self
+            .stored(move |store, now| store.open_notice(&wanted, now))
+            .await?
+            .ok_or(GONE)?;
+        if !NoticeKind::SUGGESTIONS.contains(&notice.facts.kind()) {
+            return Err("There is nothing to say yes to.".to_string());
+        }
+        let taken = id.clone();
+        if !self
+            .stored(move |store, now| store.accept(&taken, now))
+            .await?
+        {
+            return Err(GONE.to_string());
+        }
+        let done = match notice.facts {
+            Facts::SuggestedAutomation {
+                name,
+                instruction,
+                schedule,
+                trigger,
+                workspace_id,
+                ..
+            } => {
+                let draft = draft.unwrap_or(Draft {
+                    name,
+                    instruction,
+                    schedule,
+                    trigger,
+                    workspace_id,
+                    answer_only: false,
+                });
+                self.host.make_automation(draft, &id).await
+            }
+            Facts::UnreadAutomation { automation_id, .. } => self
+                .host
+                .turn_off(&automation_id)
+                .await
+                .map(|()| automation_id),
+            _ => Err("There is nothing to say yes to.".to_string()),
+        };
+        if done.is_err() {
+            self.stored(move |store, _| store.reopen(&id)).await?;
+        }
+        self.host.changed();
+        done
+    }
+
     /// The notices the Inbox shows: open, in time, of a kind that is on.
     async fn shown(&self) -> Result<Vec<Notice>, String> {
         let Some(prefs) = self.host.prefs() else {
@@ -504,7 +745,12 @@ impl Notices {
     }
 
     async fn ask_again(&self) -> Result<(), String> {
-        self.stored(|store, _| store.ask_again()).await
+        self.stored(|store, _| {
+            store.ask_again()?;
+            // The questions are looked through again at once.
+            store.looked(HABITS_LOOK, DateTime::UNIX_EPOCH)
+        })
+        .await
     }
 }
 
@@ -538,9 +784,33 @@ fn link_of(notice: &Notice) -> Option<InboxLink> {
     }
 }
 
+/// Where the automation a card suggests would run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RunsOn {
+    Laptop,
+    /// Nowhere yet: it is held to this computer, which has no model.
+    NoModel,
+    /// With the automations' model, wherever that is: the user allowed it.
+    Anywhere,
+}
+
+impl RunsOn {
+    fn now(app: &AppHandle) -> Self {
+        let env = TauriEnv { app: app.clone() };
+        if env.allows_cloud() {
+            Self::Anywhere
+        } else if env.laptop_model().is_some() {
+            Self::Laptop
+        } else {
+            Self::NoModel
+        }
+    }
+}
+
 /// A notice as an Inbox item. The UI makes its words from the facts in `data`; the title and
-/// detail say the same plainly.
-fn inbox_item(notice: Notice) -> InboxItem {
+/// detail say the same plainly. `runs_on` is said of a suggested automation.
+fn inbox_item(notice: Notice, runs_on: Option<RunsOn>) -> InboxItem {
     let (title, detail) = notice.facts.words();
     InboxItem {
         id: format!("notice:{}", notice.id),
@@ -551,7 +821,7 @@ fn inbox_item(notice: Notice) -> InboxItem {
         link: link_of(&notice),
         created_at: notice.created_at.clone(),
         updated_at: notice.created_at.clone(),
-        data: json!({ "notice": notice }),
+        data: json!({ "notice": notice, "runsOn": runs_on }),
     }
 }
 
@@ -562,7 +832,13 @@ pub(crate) async fn inbox_items(app: &AppHandle) -> Vec<InboxItem> {
         Err(e) => Err(e),
     };
     match shown {
-        Ok(shown) => shown.into_iter().map(inbox_item).collect(),
+        Ok(shown) => shown
+            .into_iter()
+            .map(|notice| {
+                let suggested = notice.facts.kind() == NoticeKind::SuggestedAutomation;
+                inbox_item(notice, suggested.then(|| RunsOn::now(app)))
+            })
+            .collect(),
         Err(e) => {
             tracing::warn!(target: "shodh::inbox", error = %e, "notices not read");
             Vec::new()
@@ -609,3 +885,7 @@ mod tests;
 #[cfg(test)]
 #[path = "day_tests.rs"]
 mod day_tests;
+
+#[cfg(test)]
+#[path = "habit_tests.rs"]
+mod habit_tests;

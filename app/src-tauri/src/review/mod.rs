@@ -40,6 +40,7 @@ use crate::calendar_store::{is_closed, CalendarStore, TodoItem};
 use crate::task_db::{ProjectSummary, TaskDb, TaskLinkView};
 use crate::task_repeat::tasks_named_by;
 use help::{Ending, ModelHelp};
+pub(crate) use rules::same_words;
 use rules::{Facts, RepeatWait, Rules, MAX_FINDINGS};
 pub(crate) use store::{sha_hex, FindingMove};
 use store::{Cause, FindingState, NewFinding, ReviewRun, ReviewStore, Rule};

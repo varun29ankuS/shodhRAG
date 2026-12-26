@@ -522,6 +522,8 @@ export interface FormPrefill {
   answerOnly: boolean;
   /** One line under the form's buttons (why a draft was not used). */
   note: string | null;
+  /** Shodh's suggestion the form changes: saving it is the Yes to that notice. */
+  noticeId?: string;
 }
 
 /** An automation the model drafted (`Drafted`). */

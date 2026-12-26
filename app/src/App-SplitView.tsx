@@ -85,6 +85,7 @@ import { isBlankConversation } from './lib/conversationGroups';
 import type { ViewTab } from './lib/viewTabs';
 import { useTheme } from './contexts/ThemeContext';
 import { useSidebar } from './contexts/SidebarContext';
+import { useOpenedResult } from './features/notices/useOpenedResult';
 import { useQueuedQuestionSender } from './features/setup/useQueuedQuestion';
 import { useTextSizeShortcuts } from './hooks/useTextSize';
 import { ChatSessionProvider, useChatShell } from './features/ask/ChatSessionContext';
@@ -213,6 +214,7 @@ function AppSplitView() {
     sideRun,
   } = useChatShell();
   // A question asked before Shodh was ready goes out once it is, whichever view is open.
+  useOpenedResult(activeConversation?.automation?.id ?? null, activeConversationId);
   useQueuedQuestionSender(activeConversationId, streamingConversationId !== null || sideRun !== null);
 
   // Workspaces: the sidebar groups chats by them, new chats start in the current one.

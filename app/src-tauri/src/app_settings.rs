@@ -660,6 +660,9 @@ pub struct NoticePrefs {
     pub suggestions: bool,
     /// Automations whose results nobody opens.
     pub unread: bool,
+    /// Automations Shodh suggested may use a model off this computer. Off: they run with
+    /// one on it, whatever the automations' model is.
+    pub cloud_model: bool,
 }
 
 impl Default for NoticePrefs {
@@ -673,6 +676,7 @@ impl Default for NoticePrefs {
             mail: true,
             suggestions: true,
             unread: true,
+            cloud_model: false,
         }
     }
 }
@@ -974,7 +978,8 @@ pub fn denied_reason(key: &str) -> Option<&'static str> {
 /// Settings (failing closed, like every reader of an unreadable policy).
 /// Library sharing is off for the same reason, until the user turns it on again.
 /// Desktop control is off with no app allowed and its mode back to Ask, as the
-/// missing change may have narrowed it. The daily review's model help is off.
+/// missing change may have narrowed it. The daily review's model help is off, and
+/// the automations Shodh suggested run with a model on this computer.
 /// Keys found in the environment are not copied into the credential store
 /// again: a key the user removed stays removed.
 fn recovered(mut settings: AppSettings) -> AppSettings {
@@ -983,6 +988,7 @@ fn recovered(mut settings: AppSettings) -> AppSettings {
     settings.models.env_keys_migrated = true;
     settings.desktop_control = DesktopControlPrefs::default();
     settings.review = ReviewPrefs::default();
+    settings.notices.cloud_model = false;
     settings
 }
 
@@ -2124,6 +2130,10 @@ mod tests {
         let old: AppSettings = serde_json::from_str(r#"{"notices": {"prep": false}}"#).unwrap();
         assert!(!old.notices.prep);
         assert!(old.notices.brief && old.notices.suggestions);
+        assert!(!old.notices.cloud_model, "a cloud model is asked for");
+        let mut allowed = old.clone();
+        allowed.notices.cloud_model = true;
+        assert!(!recovered(allowed).notices.cloud_model);
         assert_eq!(old.notices.brief_at, "08:30");
         assert_eq!(old.notices.prep_minutes, 15);
         assert!(old.notices.validate().is_ok());

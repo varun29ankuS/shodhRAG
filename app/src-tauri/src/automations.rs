@@ -96,6 +96,8 @@ pub const MODEL_RETRY_MINUTES: i64 = 15;
 pub const SHORT_LIMIT_SECS: i64 = 60;
 /// Runs a list or a page reads.
 pub const RUNS_SHOWN: usize = 20;
+/// How the summary of a run begins that took the last one's result: there is no new one.
+pub const NOTHING_NEW: &str = "Nothing new since the last run.";
 
 /// Emitted when an automation or one of its runs changed (the view refreshes).
 pub const AUTOMATIONS_CHANGED_EVENT: &str = "automations-changed";
@@ -138,6 +140,12 @@ pub struct Playbook {
     /// tools: one model call, and nothing it reads leaves the computer but that call.
     #[serde(default)]
     pub answer_only: bool,
+    /// Shodh suggested it: it runs with a model on this computer only, whatever the
+    /// automations' model is, unless the user allows a cloud one for these
+    /// ([`AutomationEnv::allows_cloud`]). Only [`Automations::create_on_laptop`] sets it, and
+    /// no edit takes it off.
+    #[serde(default)]
+    pub laptop_only: bool,
 }
 
 impl Playbook {
@@ -321,6 +329,8 @@ pub struct AgentRequest {
     pub planned: u32,
     /// The agent has no tools: it answers from the instruction alone.
     pub answer_only: bool,
+    /// Refused by a session whose model is off this computer.
+    pub laptop_only: bool,
 }
 
 /// A source of a workspace and when it last changed.
@@ -400,6 +410,11 @@ pub trait CallMeter: Send + Sync {
 pub trait AutomationEnv: Send + Sync {
     /// The automations' model now, checked.
     fn run_model(&self) -> Result<RunModel, ModelBlock>;
+    /// The model on this computer an automation that is [`Playbook::laptop_only`] runs with;
+    /// `None` when there is none.
+    fn laptop_model(&self) -> Option<RunModel>;
+    /// The user let those automations use the automations' model wherever it is.
+    fn allows_cloud(&self) -> bool;
     /// Whether one of the user's own answers is running.
     fn user_answering(&self) -> bool;
     /// Until when automations on `pool` wait after a rate limit or used-up quota.
@@ -930,9 +945,7 @@ impl PlaybookHandler {
             match blocking(move || store.cached(&job_id, &input_key)).await {
                 Ok(Some(cached)) => {
                     let before = cached["summary"].as_str().unwrap_or("").to_string();
-                    let summary = format!("Nothing new since the last run. {before}")
-                        .trim()
-                        .to_string();
+                    let summary = format!("{NOTHING_NEW} {before}").trim().to_string();
                     self.put_step(
                         &run.id,
                         agent_idx,
@@ -960,7 +973,20 @@ impl PlaybookHandler {
                 Err(e) => tracing::warn!(error = %e, "a step's cached result could not be read"),
             }
         }
-        let model = match self.env.run_model() {
+        let laptop_only = playbook.laptop_only && !self.env.allows_cloud();
+        let chosen = if laptop_only {
+            match self.env.laptop_model() {
+                Some(model) => Ok(model),
+                None => {
+                    return Handled::Skipped {
+                        summary: "Skipped: no model on this computer.".to_string(),
+                    }
+                }
+            }
+        } else {
+            self.env.run_model()
+        };
+        let model = match chosen {
             Ok(model) => model,
             Err(ModelBlock::LocalOnly) => {
                 return Handled::Skipped {
@@ -1023,6 +1049,7 @@ impl PlaybookHandler {
             model: model.model.clone(),
             planned,
             answer_only: playbook.answer_only,
+            laptop_only,
         };
         if let Err(e) = self.env.prepare_conversation(&request).await {
             return Handled::Transient {
@@ -1366,6 +1393,8 @@ pub struct AutomationView {
     pub trigger: Option<EventTrigger>,
     /// Its agent answers from what the run gives it, with no tools.
     pub answer_only: bool,
+    /// It runs with a model on this computer only.
+    pub laptop_only: bool,
     /// When it runs, in words.
     pub when: String,
     pub next_due_at: Option<String>,
@@ -1472,6 +1501,7 @@ impl Automations {
             when: when_text(job.schedule.as_ref(), trigger.as_ref()),
             planned_calls: playbook.planned(),
             answer_only: playbook.answer_only,
+            laptop_only: playbook.laptop_only,
             id: job.id,
             name: playbook.name,
             instruction: playbook.instruction,
@@ -1518,6 +1548,26 @@ impl Automations {
         created_by: CreatedBy,
         provenance: Value,
     ) -> Result<AutomationView, String> {
+        self.save_new(draft, created_by, provenance, false)
+    }
+
+    /// Saves an automation Shodh suggested and the user said yes to: it runs with a model on
+    /// this computer only ([`Playbook::laptop_only`]).
+    pub fn create_on_laptop(
+        &self,
+        draft: Draft,
+        provenance: Value,
+    ) -> Result<AutomationView, String> {
+        self.save_new(draft, CreatedBy::User, provenance, true)
+    }
+
+    fn save_new(
+        &self,
+        draft: Draft,
+        created_by: CreatedBy,
+        provenance: Value,
+        laptop_only: bool,
+    ) -> Result<AutomationView, String> {
         let draft = draft.checked()?;
         let count = self
             .engine
@@ -1537,6 +1587,7 @@ impl Automations {
             workspace_id: draft.workspace_id,
             revision: 1,
             answer_only: draft.answer_only,
+            laptop_only,
         };
         let trigger = draft.trigger;
         let job = self
@@ -1810,6 +1861,7 @@ impl Automations {
             name: playbook.name,
             conversation_id: conversation_of(&run.id),
             answer_only: playbook.answer_only,
+            laptop_only: playbook.laptop_only,
             instruction: playbook.instruction,
             workspace_id: playbook.workspace_id,
             model: None,
@@ -2479,6 +2531,10 @@ pub(crate) mod testing {
     #[derive(Default)]
     pub struct FakeEnv {
         pub model: Mutex<Option<Result<RunModel, ModelBlock>>>,
+        /// The model on this computer (`None`: there is none), and whether a cloud one may
+        /// stand in for it.
+        pub laptop: Mutex<Option<RunModel>>,
+        pub cloud_allowed: Mutex<bool>,
         pub answering: Mutex<bool>,
         pub cooldowns: Mutex<HashMap<String, DateTime<Utc>>>,
         pub pool: Mutex<Option<PoolToday>>,
@@ -2531,6 +2587,12 @@ pub(crate) mod testing {
             lock(&self.model)
                 .clone()
                 .unwrap_or_else(|| Ok(Self::free_model()))
+        }
+        fn laptop_model(&self) -> Option<RunModel> {
+            lock(&self.laptop).clone()
+        }
+        fn allows_cloud(&self) -> bool {
+            *lock(&self.cloud_allowed)
         }
         fn user_answering(&self) -> bool {
             *lock(&self.answering)
@@ -2599,6 +2661,7 @@ mod tests {
     use crate::task_repeat::testing::TestClock;
     use chrono::{NaiveTime, TimeZone};
     use shodh_rag::engine::store::EngineStore;
+    use shodh_rag::harness::model_catalog::ProviderId;
     use shodh_rag::harness::RiskTier;
 
     struct Env {
@@ -3136,6 +3199,63 @@ mod tests {
                 .failure_streak,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn an_automation_shodh_suggested_refuses_a_cloud_model() {
+        let e = env();
+        *e.env.model.lock().unwrap() = Some(Ok(RunModel {
+            model: Some(ModelRef {
+                provider: ProviderId::OpenRouter,
+                model: "cloud".into(),
+            }),
+            pool: "openrouter".into(),
+            shares_chat: false,
+        }));
+        let made = e
+            .automations
+            .create_on_laptop(draft(None), json!({ "via": "notice" }))
+            .unwrap();
+        assert!(made.laptop_only);
+        let run = run_now(&e, &made.id).await;
+        assert_eq!(run.state, RunState::Skipped);
+        assert_eq!(e.env.requests(), 0, "nothing was sent");
+
+        // An edit does not take the limit off.
+        let edited = e.automations.update(&made.id, draft(None)).unwrap();
+        assert!(edited.laptop_only);
+
+        let on_laptop = RunModel {
+            model: Some(ModelRef {
+                provider: ProviderId::BuiltIn,
+                model: "small".into(),
+            }),
+            pool: "builtin".into(),
+            shares_chat: true,
+        };
+        *e.env.laptop.lock().unwrap() = Some(on_laptop.clone());
+        run_now(&e, &made.id).await;
+        {
+            let requests = e.env.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].model, on_laptop.model);
+            assert!(requests[0].laptop_only, "its session checks it again");
+        }
+
+        // The user's own switch, and only that, lets it use the automations' model.
+        *e.env.cloud_allowed.lock().unwrap() = true;
+        run_now(&e, &made.id).await;
+        let requests = e.env.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_ne!(requests[1].model, on_laptop.model);
+        assert!(!requests[1].laptop_only);
+    }
+
+    #[test]
+    fn an_automation_saved_before_the_limit_has_none() {
+        let old = json!({ "name": "Digest", "instruction": "Say what is new" });
+        let playbook: Playbook = serde_json::from_value(old).unwrap();
+        assert!(!playbook.laptop_only);
     }
 
     #[tokio::test]
@@ -4012,6 +4132,7 @@ mod tests {
             workspace_id: None,
             revision: 1,
             answer_only: false,
+            laptop_only: false,
         };
         assert_eq!(instruction_for(&playbook, None, None), "Do it.");
         let long = "a".repeat(MAX_ABSTRACT_CHARS + 20);
@@ -4045,6 +4166,7 @@ mod tests {
             workspace_id: Some("thesis".into()),
             revision: 2,
             answer_only: false,
+            laptop_only: false,
         };
         assert_eq!(inputs_key(&playbook, 0, "2026-11-25", None, None), None);
         let empty = EventInput::default();

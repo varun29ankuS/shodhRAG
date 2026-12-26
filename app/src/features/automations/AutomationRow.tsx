@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
 import { agentItemKey } from '../../lib/agentHighlight';
+import { noticesApi } from '../notices/api';
 import { automationsApi, errorText } from './api';
 import { runOutcome, runsKey, stateChip } from './model';
 import type { Automation, Run } from './model';
@@ -76,6 +77,11 @@ export function AutomationRow(props: RowProps) {
       live = false;
     };
   }, [a.id, key]);
+
+  // An open card shows what its runs came to: they are read, also one that ends meanwhile.
+  useEffect(() => {
+    if (open) noticesApi.opened(a.id);
+  }, [open, a.id, key]);
 
   useEffect(() => {
     if (!focus || editing) return;

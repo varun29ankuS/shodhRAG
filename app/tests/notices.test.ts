@@ -1,9 +1,10 @@
 /** Notices: read from an Inbox item, put into words, and their settings. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evidenceLink, evidenceWords, noticeOf, noticeWords, parseNoticeSettings, prepChoices, whenWords } from '../src/features/notices/model.ts';
+import { evidenceLink, evidenceWords, noticeOf, noticeWords, parseNoticeSettings, prepChoices, suggestionForm, whenWords } from '../src/features/notices/model.ts';
 import type { Evidence, NoticeFacts } from '../src/features/notices/model.ts';
 import { parseTarget } from '../src/features/agent/navigation.ts';
+import { formOf } from '../src/features/automations/model.ts';
 import { momentWords } from '../src/features/automations/timeline.ts';
 
 const NOW = new Date(2026, 11, 14, 9, 0).getTime();
@@ -46,6 +47,11 @@ test('a suggestion says what it would do and when, or is not shown as one', () =
   assert.equal(notice.facts.instruction, 'any new papers on HNSW?');
   assert.equal(noticeWords(notice.facts, NOW).detail, 'Asked on 3 days');
   assert.match(whenWords(notice.facts, NOW), /^Weekdays at /);
+  assert.equal(whenWords({ ...notice.facts, workspace: 'Thesis' }, NOW), `${whenWords(notice.facts, NOW)} · Thesis`);
+  assert.deepEqual(suggestionForm('n1', { ...notice.facts, workspaceId: 'w1' }), {
+    name: 'New papers', instruction: 'any new papers on HNSW?', when: formOf({ kind: 'weekdays', at: '09:00' }, null),
+    workspaceId: 'w1', answerOnly: false, note: null, noticeId: 'n1',
+  });
   assert.equal(noticeOf(itemOf({ ...facts, schedule: null })), null, 'no time and no event');
   const onEvent = noticeOf(itemOf({ ...facts, schedule: null, trigger: { kind: 'files_added', sourceId: 's' }, source: 'Papers' }));
   assert.ok(onEvent && onEvent.facts.kind === 'suggested_automation');
@@ -75,7 +81,7 @@ test('evidence opens where it is, by a target the app knows', () => {
 });
 
 test('the settings are read whole, and an unusual time before a meeting stays a choice', () => {
-  const prefs = { brief: true, briefAt: '08:30', prep: true, prepMinutes: 15, clashes: true, mail: true, suggestions: true, unread: true };
+  const prefs = { brief: true, briefAt: '08:30', prep: true, prepMinutes: 15, clashes: true, mail: true, suggestions: true, unread: true, cloudModel: false };
   assert.deepEqual(parseNoticeSettings({ prefs, refused: 2 }), { prefs, refused: 2 });
   assert.equal(parseNoticeSettings({ prefs: { ...prefs, brief: 'yes' }, refused: 0 }), null);
   assert.equal(parseNoticeSettings(null), null);

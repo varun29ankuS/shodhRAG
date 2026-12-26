@@ -64,6 +64,8 @@
     "notice_settings_get": { "excluded": "Shows Settings → General's Notices; when Shodh speaks by itself is a user-only setting." },
     "notice_settings_set": { "excluded": "What Shodh says by itself, and when it interrupts, is the user's decision." },
     "notice_dismiss": { "excluded": "The user's No to what Shodh noticed; the assistant must not answer its own suggestions." },
+    "notice_accept": { "excluded": "The user's Yes to what Shodh noticed; the assistant must not answer its own suggestions." },
+    "notice_result_opened": { "excluded": "Records that the user has an automation's result before them; the assistant reading one is not that." },
     "notice_ask_again": { "excluded": "Takes back the user's own No to earlier suggestions; only the user does that." },
     "review_settings_set": { "excluded": "Model help spends a model call every day and sends issue titles to the model; spending is the user's decision." },
     "task_issue_key_get": { "tool": "list_tasks" },

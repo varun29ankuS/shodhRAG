@@ -7,8 +7,8 @@
  */
 import { pluralCategory } from '../../i18n/format.ts';
 import { tr } from '../../i18n/tr.ts';
-import { readTrigger } from '../automations/model.ts';
-import type { EventTrigger, Schedule } from '../automations/model.ts';
+import { formOf, readTrigger } from '../automations/model.ts';
+import type { EventTrigger, FormPrefill, Schedule } from '../automations/model.ts';
 import { momentWords, scheduleWords } from '../automations/timeline.ts';
 
 export type NoticeFacts =
@@ -16,7 +16,7 @@ export type NoticeFacts =
   | { kind: 'meeting_prep'; title: string; startsAt: string; documents: number; mail: number }
   | { kind: 'clash'; title: string; startsAt: string; with: 'task' | 'meeting'; other: string }
   | { kind: 'mail_waiting'; since: string }
-  | { kind: 'suggested_automation'; name: string; instruction: string; schedule: Schedule | null; trigger: EventTrigger | null; source: string | null; days: number }
+  | { kind: 'suggested_automation'; name: string; instruction: string; schedule: Schedule | null; trigger: EventTrigger | null; source: string | null; workspaceId: string | null; workspace: string | null; days: number }
   | { kind: 'unread_automation'; automationId: string; name: string; results: number };
 
 export type EvidenceKind = 'task' | 'event' | 'file' | 'chat' | 'mail' | 'run';
@@ -30,12 +30,18 @@ export interface Evidence {
   at: string | null;
 }
 
+/** Where a suggested automation would run (`notices/mod.rs::RunsOn`). */
+export type RunsOn = 'laptop' | 'no_model' | 'anywhere';
+
 export interface Notice {
   id: string;
   facts: NoticeFacts;
   evidence: Evidence[];
+  /** Said of a suggested automation only. */
+  runsOn: RunsOn | null;
 }
 
+const RUNS_ON: readonly RunsOn[] = ['laptop', 'no_model', 'anywhere'];
 const EVIDENCE_KINDS: readonly EvidenceKind[] = ['task', 'event', 'file', 'chat', 'mail', 'run'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,7 +74,7 @@ function parseFacts(value: unknown): NoticeFacts | null {
       const trigger = readTrigger(value.trigger);
       // Without its time or its event the card could not say when it would run.
       if (!name || !instruction || (!schedule && !trigger)) return null;
-      return { kind: 'suggested_automation', name, instruction, schedule, trigger, source: text(value.source), days: count(value.days) };
+      return { kind: 'suggested_automation', name, instruction, schedule, trigger, source: text(value.source), workspaceId: text(value.workspaceId), workspace: text(value.workspace), days: count(value.days) };
     }
     case 'unread_automation': {
       const [automationId, name] = [text(value.automationId), text(value.name)];
@@ -93,7 +99,8 @@ export function noticeOf(item: { kind: string; data: Record<string, unknown> }):
   const { id, facts, evidence } = item.data.notice;
   const [readId, read] = [text(id), parseFacts(facts)];
   if (!readId || !read) return null;
-  return { id: readId, facts: read, evidence: Array.isArray(evidence) ? evidence.map(parseEvidence).filter((e): e is Evidence => e !== null) : [] };
+  const runsOn = RUNS_ON.find(r => r === item.data.runsOn) ?? null;
+  return { id: readId, facts: read, runsOn, evidence: Array.isArray(evidence) ? evidence.map(parseEvidence).filter((e): e is Evidence => e !== null) : [] };
 }
 
 function moment(iso: string, now: number): string {
@@ -133,10 +140,25 @@ export function noticeWords(facts: NoticeFacts, now: number): { title: string; d
   }
 }
 
-/** When a suggested automation would run. */
-export function whenWords(facts: Extract<NoticeFacts, { kind: 'suggested_automation' }>, now: number): string {
-  if (facts.schedule) return scheduleWords(facts.schedule, now);
-  return tr('shell.notices.sourceArrives', { source: facts.source ?? '' });
+type Suggested = Extract<NoticeFacts, { kind: 'suggested_automation' }>;
+
+/** When a suggested automation would run, and in which workspace. */
+export function whenWords(facts: Suggested, now: number): string {
+  const when = facts.schedule ? scheduleWords(facts.schedule, now) : tr('shell.notices.sourceArrives', { source: facts.source ?? '' });
+  return line([when, facts.workspace]);
+}
+
+/** The editor's form filled with the suggestion `id`: saving it is the Yes. */
+export function suggestionForm(id: string, facts: Suggested): FormPrefill {
+  return {
+    name: facts.name,
+    instruction: facts.instruction,
+    when: formOf(facts.schedule, facts.trigger),
+    workspaceId: facts.workspaceId,
+    answerOnly: false,
+    note: null,
+    noticeId: id,
+  };
 }
 
 /** What a piece of evidence is called: its title, and when it was where that is the point. */
@@ -185,6 +207,8 @@ export interface NoticePrefs {
   mail: boolean;
   suggestions: boolean;
   unread: boolean;
+  /** Suggested automations may use a model off this computer. */
+  cloudModel: boolean;
 }
 
 /** `notices/commands.rs::NoticeSettings`. */
@@ -205,8 +229,8 @@ export function prepChoices(saved: number): number[] {
 /** The command's answer, or null when it is not one. */
 export function parseNoticeSettings(value: unknown): NoticeSettings | null {
   if (!isRecord(value) || !isRecord(value.prefs)) return null;
-  const { brief, briefAt, prep, prepMinutes, clashes, mail, suggestions, unread } = value.prefs;
-  const switches = [brief, prep, clashes, mail, suggestions, unread];
+  const { brief, briefAt, prep, prepMinutes, clashes, mail, suggestions, unread, cloudModel } = value.prefs;
+  const switches = [brief, prep, clashes, mail, suggestions, unread, cloudModel];
   if (!switches.every(on => typeof on === 'boolean') || typeof briefAt !== 'string' || typeof prepMinutes !== 'number') return null;
   return { prefs: value.prefs as unknown as NoticePrefs, refused: count(value.refused) };
 }

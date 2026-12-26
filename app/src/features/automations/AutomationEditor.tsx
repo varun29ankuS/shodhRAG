@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { WorkspaceListing } from '../workspaces/types';
+import { noticesApi } from '../notices/api';
 import { automationsApi, errorText } from './api';
 import { DEFAULT_WHEN, WEEK_DAYS, WEEK_DAY_LABELS, estimateText, formOf, isEventKind, plannedCalls, planOf } from './model';
 import type { Automation, FormPrefill, Given, Run, WhenForm, WhenKind } from './model';
@@ -81,7 +82,9 @@ export function AutomationEditor({ initial, prefill, given, runs, now, workspace
     if ('error' in final) return;
     const draft = { name, instruction, schedule: final.schedule, trigger: final.trigger, workspaceId: workspaceId || null, answerOnly };
     try {
-      onSaved(initial ? await automationsApi.update(initial.id, draft) : await automationsApi.create(draft));
+      if (initial) onSaved(await automationsApi.update(initial.id, draft));
+      else if (prefill?.noticeId) onSaved(await automationsApi.get(await noticesApi.accept(prefill.noticeId, draft)));
+      else onSaved(await automationsApi.create(draft));
     } catch (e) {
       setError(errorText(e));
       setSaving(false);

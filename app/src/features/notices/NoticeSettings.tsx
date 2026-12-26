@@ -133,6 +133,7 @@ export default function NoticeSettings() {
           <SwitchRow label={tr('settings.notices.clashes')} checked={prefs.clashes} disabled={saving} onChange={clashes => save({ clashes })} />
           <SwitchRow label={tr('settings.notices.mail')} checked={prefs.mail} disabled={saving} onChange={mail => save({ mail })} />
           <SwitchRow label={tr('settings.notices.suggestions')} checked={prefs.suggestions} disabled={saving} onChange={suggestions => save({ suggestions })} />
+          <SwitchRow label={tr('settings.notices.cloudModel')} checked={prefs.cloudModel} disabled={saving || !prefs.suggestions} onChange={cloudModel => save({ cloudModel })} />
           <SwitchRow label={tr('settings.notices.unread')} checked={prefs.unread} disabled={saving} onChange={unreadOn => save({ unread: unreadOn })} />
           {settings.refused > 0 && (
             <p className="m-0 text-small text-shodh-text-muted">

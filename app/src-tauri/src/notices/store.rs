@@ -232,6 +232,12 @@ impl NoticeStore {
             .map_err(db_error)
     }
 
+    /// The open notice `id`, when its time is not over.
+    pub fn open_notice(&self, id: &str, now: DateTime<Utc>) -> Result<Option<Notice>, String> {
+        let open = self.open_notices(now)?;
+        Ok(open.into_iter().find(|notice| notice.id == id))
+    }
+
     /// The open notices whose time is not over, newest first. One this version cannot read
     /// is left out.
     pub fn open_notices(&self, now: DateTime<Utc>) -> Result<Vec<Notice>, String> {

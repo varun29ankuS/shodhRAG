@@ -6,6 +6,7 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::app_settings::{NoticePrefs, SettingsStore};
+use crate::automations::Draft;
 
 /// Settings → Notices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -61,6 +62,31 @@ pub async fn notice_dismiss(app: AppHandle, id: String) -> Result<bool, String> 
         .await?
         .refuse(id)
         .await
+}
+
+/// The user's Yes to a suggestion: makes its automation, as they changed it when they did
+/// (`draft`), or turns off the one nobody reads. Returns the automation's id. User-only.
+#[tauri::command]
+pub async fn notice_accept(
+    app: AppHandle,
+    id: String,
+    draft: Option<Draft>,
+) -> Result<String, String> {
+    crate::engine_commands::notices(&app)
+        .await?
+        .accept(id, draft)
+        .await
+}
+
+/// The user has a result of `automation_id` before them.
+#[tauri::command]
+pub async fn notice_result_opened(app: AppHandle, automation_id: String) -> Result<(), String> {
+    crate::engine_commands::notices(&app)
+        .await?
+        .opened(automation_id)
+        .await?;
+    super::look_soon(&app);
+    Ok(())
 }
 
 /// Takes every No to a suggestion back.

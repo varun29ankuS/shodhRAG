@@ -23,7 +23,7 @@ use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use serde_json::{json, Value};
 use shodh_rag::engine::clock::{next_utc_midnight, utc_day};
 use shodh_rag::engine::ledger::Spender;
-use shodh_rag::harness::model_catalog::ModelRef;
+use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
 use shodh_rag::harness::tools::deferred::{DeferredCall, DeferredCalls};
 use shodh_rag::harness::tools::ToolContext;
 use shodh_rag::harness::{AgentEvent, ProviderErrorKind, RunStatus};
@@ -204,6 +204,40 @@ pub fn run_model_for(
     }
 }
 
+/// The model on this computer an automation held to it runs with: the automations' own
+/// choice, else the chat's, else a built-in one. Never a built-in one that would take the
+/// place of the one the chat has or uses (`loaded` is the one in memory).
+pub fn laptop_model_for(
+    chosen: Option<ModelRef>,
+    chat: Option<ModelRef>,
+    loaded: Option<&str>,
+    installed: &[String],
+    on_device: impl Fn(ProviderId) -> bool,
+    usable: impl Fn(&ModelRef) -> bool,
+) -> Option<ModelRef> {
+    let of_chat = chat
+        .as_ref()
+        .filter(|m| m.provider == ProviderId::BuiltIn)
+        .map(|m| m.model.clone());
+    let kept = loaded.map(str::to_string).or(of_chat);
+    let built_in = |model: &str| ModelRef {
+        provider: ProviderId::BuiltIn,
+        model: model.to_string(),
+    };
+    [chosen, chat]
+        .into_iter()
+        .flatten()
+        .chain(loaded.map(built_in))
+        .chain(installed.iter().map(|id| built_in(id)))
+        .find(|m| {
+            m.provider.works_with_agent()
+                && on_device(m.provider)
+                && (m.provider != ProviderId::BuiltIn
+                    || kept.as_deref().is_none_or(|kept| kept == m.model))
+                && usable(m)
+        })
+}
+
 /// The question an automation's run sends: the instruction, with the rules of a run
 /// nobody watches. A run that only answers is told so instead of being told to read.
 fn question_text(name: &str, instruction: &str, answer_only: bool) -> String {
@@ -301,6 +335,47 @@ impl AutomationEnv for TauriEnv {
             .map(|_| ())
             .map_err(|e| (e.code == "local_only", e.message))
         })
+    }
+
+    fn laptop_model(&self) -> Option<RunModel> {
+        let settings = self.settings()?;
+        let prefs = settings.models.clone().sanitized();
+        let llm = self.app.state::<LLMState>();
+        let models = shodh_rag::local_models::shared();
+        let loaded = models.and_then(|models| match models.state() {
+            shodh_rag::local_models::RunState::Starting { model, .. }
+            | shodh_rag::local_models::RunState::Ready { model, .. } => Some(model),
+            shodh_rag::local_models::RunState::Stopped
+            | shodh_rag::local_models::RunState::Failed { .. } => None,
+        });
+        let installed: Vec<String> = models
+            .map(|models| models.usable().into_iter().map(|(id, _)| id).collect())
+            .unwrap_or_default();
+        let model = laptop_model_for(
+            settings.automations.model.clone(),
+            configured_model(&llm),
+            loaded.as_deref(),
+            &installed,
+            |provider| prefs.is_on_device(provider),
+            |model| {
+                let request = ModelOverride {
+                    model: model.clone(),
+                    automatic: false,
+                    failure: None,
+                };
+                override_mode(&self.app, &llm, &request).is_ok()
+            },
+        )?;
+        Some(RunModel {
+            pool: model.quota_pool(),
+            model: Some(model),
+            // It is this computer's work: it waits while the chat answers.
+            shares_chat: true,
+        })
+    }
+
+    fn allows_cloud(&self) -> bool {
+        self.settings().is_some_and(|s| s.notices.cloud_model)
     }
 
     fn user_answering(&self) -> bool {
@@ -490,6 +565,7 @@ impl AutomationEnv for TauriEnv {
             events,
             saved: saved.clone(),
             answer_only: request.answer_only,
+            laptop_only: request.laptop_only,
         };
         let model_override = request.model.clone().map(|model| ModelOverride {
             model,
@@ -701,7 +777,6 @@ impl AutomationEnv for TauriEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shodh_rag::harness::model_catalog::ProviderId;
 
     fn at(h: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 11, 25, h, 0, 0).unwrap()
@@ -737,6 +812,65 @@ mod tests {
         assert_eq!(
             limit_until(ProviderErrorKind::Network, None, None, now),
             None
+        );
+    }
+
+    #[test]
+    fn a_held_automation_takes_a_model_on_this_computer_and_leaves_the_chats_loaded() {
+        let of = |provider, model: &str| ModelRef {
+            provider,
+            model: model.to_string(),
+        };
+        let cloud = of(ProviderId::OpenRouter, "big");
+        let (small, other) = (
+            of(ProviderId::BuiltIn, "small"),
+            of(ProviderId::BuiltIn, "other"),
+        );
+        let studio = of(ProviderId::LmStudio, "qwen");
+        let installed = ["other".to_string(), "small".to_string()];
+        let pick = |chosen: Option<&ModelRef>, chat: Option<&ModelRef>, loaded: Option<&str>| {
+            laptop_model_for(
+                chosen.cloned(),
+                chat.cloned(),
+                loaded,
+                &installed,
+                ProviderId::is_local,
+                |_| true,
+            )
+        };
+        assert_eq!(
+            pick(Some(&studio), Some(&cloud), None),
+            Some(studio.clone())
+        );
+        assert_eq!(pick(None, Some(&studio), None), Some(studio));
+        assert_eq!(pick(Some(&cloud), Some(&cloud), None), Some(other.clone()));
+        // The chat's own built-in model, and the one in memory, are not replaced.
+        assert_eq!(pick(Some(&other), Some(&small), None), Some(small.clone()));
+        assert_eq!(pick(Some(&other), None, Some("small")), Some(small));
+        assert_eq!(
+            laptop_model_for(
+                Some(cloud.clone()),
+                Some(cloud),
+                None,
+                &[],
+                ProviderId::is_local,
+                |_| true
+            ),
+            None
+        );
+        // Ollama answers no agent, and one that cannot be used is passed over.
+        let ollama = of(ProviderId::Ollama, "llama");
+        assert_eq!(
+            laptop_model_for(
+                Some(ollama),
+                None,
+                None,
+                &installed,
+                ProviderId::is_local,
+                |m| m.model != "other"
+            )
+            .map(|m| m.model),
+            Some("small".to_string())
         );
     }
 

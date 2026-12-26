@@ -32,7 +32,11 @@ export function NoticeDetails({ notice, tabbable, onOpen }: {
           <p className="m-0 rounded-md border border-shodh-border bg-shodh-ground px-2.5 py-1.5 text-small text-shodh-text whitespace-pre-wrap break-words" data-testid="notice-instruction">
             {facts.instruction}
           </p>
-          <p className="m-0 text-caption text-shodh-text-secondary">{whenWords(facts, now)}</p>
+          <p className="m-0 text-caption text-shodh-text-secondary" data-testid="notice-when">
+            {whenWords(facts, now)}
+            {notice.runsOn === 'laptop' && ` · ${tr('shell.notices.thisComputer')}`}
+            {notice.runsOn === 'no_model' && <span className="text-shodh-warning">{` · ${tr('shell.notices.needsLocalModel')}`}</span>}
+          </p>
         </>
       )}
       {evidence.length > 0 && (

@@ -20,6 +20,12 @@ pub(super) struct FakeHost {
     /// What was searched for.
     pub searched: Mutex<Vec<String>>,
     pub review_open: Mutex<usize>,
+    pub habits: Mutex<Habits>,
+    pub automations: Mutex<Vec<Watched>>,
+    /// The automations made and turned off by a Yes, and whether that fails.
+    pub made: Mutex<Vec<Draft>>,
+    pub turned_off: Mutex<Vec<String>>,
+    pub fails: Mutex<bool>,
 }
 
 impl Default for FakeHost {
@@ -32,6 +38,11 @@ impl Default for FakeHost {
             library: Mutex::default(),
             searched: Mutex::default(),
             review_open: Mutex::default(),
+            habits: Mutex::default(),
+            automations: Mutex::default(),
+            made: Mutex::default(),
+            turned_off: Mutex::default(),
+            fails: Mutex::default(),
         }
     }
 }
@@ -69,6 +80,27 @@ impl NoticeHost for FakeHost {
 
     async fn review_open(&self) -> usize {
         *self.review_open.lock().unwrap()
+    }
+
+    async fn habits(&self, _since: DateTime<Utc>) -> Result<Habits, String> {
+        Ok(self.habits.lock().unwrap().clone())
+    }
+
+    async fn automations(&self) -> Result<Vec<Watched>, String> {
+        Ok(self.automations.lock().unwrap().clone())
+    }
+
+    async fn make_automation(&self, draft: Draft, _notice: &str) -> Result<String, String> {
+        if *self.fails.lock().unwrap() {
+            return Err("It could not be saved.".to_string());
+        }
+        self.made.lock().unwrap().push(draft);
+        Ok("made".to_string())
+    }
+
+    async fn turn_off(&self, automation: &str) -> Result<(), String> {
+        self.turned_off.lock().unwrap().push(automation.to_string());
+        Ok(())
     }
 }
 
@@ -306,7 +338,7 @@ async fn a_notice_is_an_inbox_item_that_carries_its_facts() {
     let later = local(2026, 12, 20, 9, 0);
     let prefs = NoticePrefs::default();
     e.notices.say(clash("Viva", later), &prefs).await.unwrap();
-    let item = inbox_item(e.notices.shown().await.unwrap().remove(0));
+    let item = inbox_item(e.notices.shown().await.unwrap().remove(0), None);
     assert_eq!(item.kind, InboxKind::Notice);
     assert_eq!(item.status, InboxStatus::NeedsYou);
     assert_eq!(item.detail.as_deref(), Some("Viva · Stand-up"));

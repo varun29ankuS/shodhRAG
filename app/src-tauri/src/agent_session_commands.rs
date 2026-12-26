@@ -1574,6 +1574,8 @@ pub(crate) struct AutomationSession {
     pub saved: Arc<DeferredCalls>,
     /// The run only answers from what it is given: its agent has no tools.
     pub answer_only: bool,
+    /// Only a model on this computer may answer it.
+    pub laptop_only: bool,
 }
 
 /// Starts an automation's agent session for `conversation_id` (one per run): the
@@ -2679,6 +2681,15 @@ async fn start_attempt(
     let local_only = settings.policy.local_only;
     if local_only && !model.is_local {
         return Err(HarnessError::LocalOnlyCloudModel(model.model_arg.clone()).into());
+    }
+    // An automation held to this computer, checked against the address the session uses.
+    if automation.is_some_and(|a| a.laptop_only) && !model.is_local {
+        return Err(AgentCommandError {
+            code: "model_config",
+            message: "This automation uses a model on this computer only.".to_string(),
+            cooling: None,
+            turn_saved: false,
+        });
     }
     // LM Studio or Ollama: the runtime is told of the model before it starts, as of an
     // endpoint's.

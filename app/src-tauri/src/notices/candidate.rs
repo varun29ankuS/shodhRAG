@@ -131,6 +131,11 @@ pub(crate) enum Facts {
         trigger: Option<EventTrigger>,
         /// The folder or the alert it follows, by name.
         source: Option<String>,
+        /// The workspace it was always asked in, and its name.
+        #[serde(default)]
+        workspace_id: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
         /// On how many days it was asked.
         days: usize,
     },

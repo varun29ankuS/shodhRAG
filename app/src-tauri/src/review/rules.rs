@@ -559,6 +559,17 @@ fn title_key(title: &str) -> TitleKey {
     TitleKey { ordered, words }
 }
 
+/// What a text says as one line, by the same rule: two texts say the same when these are
+/// equal.
+pub(crate) fn same_words(text: &str) -> String {
+    let key = title_key(text);
+    format!(
+        "{}{}",
+        if key.ordered { "=" } else { "~" },
+        key.words.join(" ")
+    )
+}
+
 /// Whether `part` is an article before the word `next`. A capital "A", and an "a" with
 /// nothing after it, may be a name ("Write section A").
 fn is_article(part: &str, next: &str) -> bool {

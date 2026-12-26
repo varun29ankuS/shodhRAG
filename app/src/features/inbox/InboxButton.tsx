@@ -42,12 +42,13 @@ import {
   settingsSectionOf,
   tabItems,
 } from './model';
-import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate } from './model';
+import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate, SecondaryAction } from './model';
 import { repeatDecide, repeatGet, repeatSet } from '../tasks/repeatApi';
 import { whatsNewApi } from '../whatsNew/api';
-import { automationsApi } from '../automations/api';
+import { automationsApi, openNewAutomation } from '../automations/api';
 import { noticesApi } from '../notices/api';
-import { noticeOf, noticeWords } from '../notices/model';
+import { noticeOf, noticeWords, suggestionForm } from '../notices/model';
+import type { Notice } from '../notices/model';
 import { NoticeDetails } from '../notices/NoticeDetails';
 import { useWindowedList } from '../../hooks/useWindowedList';
 
@@ -63,7 +64,8 @@ const ACTION =
 
 const CLOSED_PANEL: PanelNav = { open: false, tab: 'attention' };
 
-const PRIMARY_LABEL: Record<PrimaryAction, string> = { approve: 'Approve', accept: 'Accept', install: 'Install' };
+const PRIMARY_LABEL: Record<PrimaryAction, () => string> = { approve: () => 'Approve', accept: () => 'Accept', install: () => 'Install', yes: () => tr('shell.notices.yes') };
+const SECONDARY_LABEL: Record<SecondaryAction, () => string> = { deny: () => 'Deny', dismiss: () => 'Dismiss', no: () => tr('shell.notices.no') };
 
 /** Opened from the command palette ("Inbox"). */
 export const OPEN_INBOX_EVENT = 'shodh:open-inbox';
@@ -289,7 +291,16 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     } else if (action === 'install') {
       // The scan reader is installed with the search models: only its files are missing.
       void run(item, () => invoke('install_search_models'), 'The scan reader was not installed');
+    } else if (action === 'yes') {
+      void run(item, () => noticesApi.accept(noticeId(item)), tr('shell.notices.notDone'));
     }
+  };
+
+  // The suggestion in the automations' own editor; saving it there is the Yes.
+  const change = (notice: Notice) => {
+    if (notice.facts.kind !== 'suggested_automation') return;
+    nav({ type: 'close' });
+    openNewAutomation(suggestionForm(notice.id, notice.facts));
   };
 
   // Answer a repeating task's question, or resume one on hold (saving its repeat again).
@@ -336,7 +347,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       decide(item, false);
       return;
     }
-    if (action !== 'dismiss') return;
+    if (action === null) return;
     const suggestionId = item.kind === 'memory' ? str(item.data.suggestionId) : null;
     // A dismissed suggestion is still pending until the undo window ends: Settings →
     // Memory's batch accept leaves it out meanwhile (shared ids).
@@ -356,7 +367,12 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       commit: async () => {
         if (rejection) await rejection.commit();
         else if (item.kind === 'notice') await noticesApi.dismiss(noticeId(item));
-        else await invoke('inbox_dismiss', { id: item.id });
+        else {
+          await invoke('inbox_dismiss', { id: item.id });
+          // A result dismissed here was read here: its row says what it came to.
+          const automationId = item.kind === 'automation' ? str(item.data.jobId) : null;
+          if (automationId) noticesApi.opened(automationId);
+        }
         await load();
         hide(item.id, false);
       },
@@ -615,7 +631,18 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               className={cn(ACTION, 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover', FOCUS_RING)}
                             >
                               <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                              {PRIMARY_LABEL[actions.primary]}
+                              {PRIMARY_LABEL[actions.primary]()}
+                            </button>
+                          )}
+                          {notice && actions.change && (
+                            <button
+                              type="button"
+                              tabIndex={isSelected ? 0 : -1}
+                              disabled={disabled}
+                              onClick={() => change(notice)}
+                              className={cn(ACTION, 'border border-shodh-border text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
+                            >
+                              {tr('shell.notices.change')}
                             </button>
                           )}
                           {actions.secondary && (
@@ -627,7 +654,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               className={cn(ACTION, 'border border-shodh-border text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
                             >
                               <X className="w-3.5 h-3.5" aria-hidden="true" />
-                              {actions.secondary === 'deny' ? 'Deny' : 'Dismiss'}
+                              {SECONDARY_LABEL[actions.secondary]()}
                             </button>
                           )}
                           {showOpen && (

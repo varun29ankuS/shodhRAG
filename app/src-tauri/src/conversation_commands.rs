@@ -204,8 +204,11 @@ struct OutlineHead<'a> {
     id: String,
     title: String,
     updated_at: String,
+    workspace_id: Option<String>,
     source: Option<serde::de::IgnoredAny>,
     automation: Option<serde::de::IgnoredAny>,
+    seed: Option<serde::de::IgnoredAny>,
+    about_file: Option<serde::de::IgnoredAny>,
     #[serde(borrow)]
     messages: &'a serde_json::value::RawValue,
 }
@@ -230,6 +233,69 @@ fn outlines_in(text: &str, since: DateTime<Utc>) -> Result<Vec<ConversationOutli
             updated_at,
             automation: head.automation.is_some(),
         });
+    }
+    Ok(out)
+}
+
+/// The question a conversation of the user's began with, in the words they typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub workspace_id: Option<String>,
+    pub text: String,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct AskedMessage {
+    id: String,
+    role: String,
+    content: String,
+    timestamp: String,
+    metadata: Option<serde_json::Value>,
+}
+
+/// The [`Question`]s in the file's `text` of conversations updated since `since`. Only words
+/// the user typed by themselves: not of a connector's conversation or one continued from it,
+/// not an automation's run, not one about a file, and not a message with anything attached
+/// or that the app composed (both are marked in its `metadata`).
+fn questions_in(text: &str, since: DateTime<Utc>) -> Result<Vec<Question>, String> {
+    let file: OutlinesFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for head in file.conversations {
+        let recent = DateTime::parse_from_rfc3339(&head.updated_at)
+            .is_ok_and(|at| at.with_timezone(&Utc) >= since);
+        if !recent
+            || head.source.is_some()
+            || head.automation.is_some()
+            || head.seed.is_some()
+            || head.about_file.is_some()
+        {
+            continue;
+        }
+        let messages: Vec<AskedMessage> =
+            serde_json::from_str(head.messages.get()).map_err(|e| e.to_string())?;
+        let Some(first) = messages.into_iter().find(|m| m.role == "user") else {
+            continue;
+        };
+        let plain = match &first.metadata {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Object(marks)) => marks.is_empty(),
+            Some(_) => false,
+        };
+        let Ok(at) = DateTime::parse_from_rfc3339(&first.timestamp) else {
+            continue;
+        };
+        if plain {
+            out.push(Question {
+                conversation_id: head.id,
+                message_id: first.id,
+                workspace_id: head.workspace_id,
+                text: first.content,
+                at: at.with_timezone(&Utc),
+            });
+        }
     }
     Ok(out)
 }
@@ -316,6 +382,15 @@ impl ConversationStore {
     pub fn outlines(&self, since: DateTime<Utc>) -> Result<Vec<ConversationOutline>, String> {
         let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         durable_file::read_with_backup(&self.path, |text| outlines_in(text, since), Vec::new)
+            .map(|loaded| loaded.value)
+            .map_err(|e| format!("The saved conversations could not be read: {e}"))
+    }
+
+    /// What the user's own conversations updated since `since` began with (see
+    /// [`questions_in`]).
+    pub fn questions(&self, since: DateTime<Utc>) -> Result<Vec<Question>, String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        durable_file::read_with_backup(&self.path, |text| questions_in(text, since), Vec::new)
             .map(|loaded| loaded.value)
             .map_err(|e| format!("The saved conversations could not be read: {e}"))
     }
@@ -840,6 +915,57 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.load().unwrap()[0].focus_threads, record.focus_threads);
+    }
+
+    #[test]
+    fn only_what_the_user_typed_to_begin_a_chat_of_their_own_is_a_question() {
+        let chat = |id: &str, more: serde_json::Value, message: serde_json::Value| {
+            let mut first = serde_json::json!({"id": "m1", "role": "user",
+                "content": format!("what {id} asks"), "timestamp": "2026-12-14T09:00:00Z"});
+            for (key, value) in message.as_object().unwrap() {
+                first[key] = value.clone();
+            }
+            let later = serde_json::json!({"id": "m2", "role": "user", "content": "go on",
+                "timestamp": "2026-12-14T09:05:00Z"});
+            let mut chat = serde_json::json!({"id": id, "title": "T",
+                "messages": [first, later], "createdAt": "2026-12-14T09:00:00Z",
+                "updatedAt": "2026-12-14T09:05:00Z", "pinned": false});
+            for (key, value) in more.as_object().unwrap() {
+                chat[key] = value.clone();
+            }
+            chat
+        };
+        let none = || serde_json::json!({});
+        let file = serde_json::json!({"conversations": [
+            chat("plain", serde_json::json!({"workspaceId": "w1"}), none()),
+            chat("slack", serde_json::json!({"source": {"kind": "slack"}}), none()),
+            chat("run", serde_json::json!({"automation": {"id": "a", "name": "A"}}), none()),
+            chat("seeded", serde_json::json!({"seed": {"any": 1}}), none()),
+            chat("file", serde_json::json!({"aboutFile": {"any": 1}}), none()),
+            chat("old", serde_json::json!({"updatedAt": "2026-10-01T00:00:00Z"}), none()),
+            chat("composed", none(), serde_json::json!({"metadata": {"composedBy": "x"}})),
+            chat("bare", none(), serde_json::json!({"metadata": {}})),
+        ]})
+        .to_string();
+        let since = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z").unwrap();
+        let found = questions_in(&file, since.with_timezone(&Utc)).unwrap();
+        let of: Vec<(&str, &str, Option<&str>)> = found
+            .iter()
+            .map(|q| {
+                (
+                    q.conversation_id.as_str(),
+                    q.text.as_str(),
+                    q.workspace_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            of,
+            [
+                ("plain", "what plain asks", Some("w1")),
+                ("bare", "what bare asks", None),
+            ]
+        );
     }
 
     #[test]

@@ -1197,6 +1197,8 @@ pub fn run() {
             notice_commands::notice_settings_get,
             notice_commands::notice_settings_set,
             notice_commands::notice_dismiss,
+            notice_commands::notice_accept,
+            notice_commands::notice_result_opened,
             notice_commands::notice_ask_again,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,

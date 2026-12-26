@@ -86,6 +86,11 @@ async fn the_brief_counts_the_day_and_comes_once() {
 async fn a_brief_missed_by_more_than_three_hours_is_dropped() {
     let late = env_at(local(2026, 12, 14, 11, 30));
     late.host.calendar.lock().unwrap().tasks = vec![task("t1", "Send", "2026-12-14")];
+    // The brief alone: the user's questions are looked through at times of their own.
+    *late.host.prefs.lock().unwrap() = Some(NoticePrefs {
+        suggestions: false,
+        ..NoticePrefs::default()
+    });
     let next = late.notices.look().await.next_due;
     assert!(facts(&late).await.is_empty());
     assert_eq!(next, Some(local(2026, 12, 15, 8, 30)));

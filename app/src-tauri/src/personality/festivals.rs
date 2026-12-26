@@ -4,7 +4,8 @@
 //! each other (Holi on 22 or 23 March, Mahanavami on 8 or 9 October), so a date that was only
 //! found elsewhere is not here. A state's own list goes before the central one. States with
 //! no list of their own among the sources ([`CENTRAL_ONLY`], Kerala and Odisha) follow the
-//! central list, but for what is known to differ there, which is left out.
+//! central list, but for what is known to differ there, which is left out. A row with the
+//! central list alone is a day with one date everywhere, or one of those states' own.
 //!
 //! The table ends on [`LAST_DAY`]: after it no festival is named, and a test fails 60 days
 //! before, so that it is renewed.
@@ -203,9 +204,9 @@ pub(crate) const FESTIVALS: &[Festival] = &[
     on((1, 26), "republic-day", "Republic Day", Joyful, EVERYWHERE, &[DOPT]),
     on((2, 11), "basant-panchami", "Basant Panchami", Joyful, NORTH, &[DOPT, HARYANA]),
     on((2, 11), "basant-panchami", "Saraswati Puja", Joyful, States::of(&[WestBengal]), &[WEST_BENGAL]),
-    on((3, 6), "maha-shivratri", "Maha Shivratri", Solemn, EVERYWHERE.but(&[Assam, Puducherry, TamilNadu]), &[DOPT, MAHARASHTRA, ANDHRA_PRADESH, TELANGANA, GUJARAT, GOA, WEST_BENGAL, HARYANA]),
+    on((3, 6), "maha-shivratri", "Maha Shivratri", Solemn, EVERYWHERE.but(&[Assam, Puducherry, TamilNadu]), &[DOPT, MAHARASHTRA, KARNATAKA, ANDHRA_PRADESH, TELANGANA, GUJARAT, GOA, WEST_BENGAL, HARYANA]),
     // Kerala is left out: Puducherry's list has 9 March for Mahe, beside it.
-    on((3, 10), "eid-al-fitr", "Eid", Quiet, EVERYWHERE.but(&[Kerala]), &[DOPT, MAHARASHTRA, TAMIL_NADU, PUDUCHERRY, ANDHRA_PRADESH, TELANGANA, GUJARAT, GOA, ASSAM, WEST_BENGAL, HARYANA]),
+    on((3, 10), "eid-al-fitr", "Eid", Quiet, EVERYWHERE.but(&[Kerala]), &[DOPT, MAHARASHTRA, TAMIL_NADU, PUDUCHERRY, KARNATAKA, ANDHRA_PRADESH, TELANGANA, GUJARAT, GOA, ASSAM, WEST_BENGAL, HARYANA]),
     on((3, 22), "holi", "Holi", Joyful, States::of(&[AndhraPradesh, Goa, Maharashtra, Telangana]), &[ANDHRA_PRADESH, GOA, MAHARASHTRA, TELANGANA]),
     on((3, 22), "dol-jatra", "Dol Jatra", Joyful, States::of(&[Assam, WestBengal]), &[ASSAM, WEST_BENGAL]),
     on((3, 23), "holi", "Holi", Joyful, NORTH.and(&[Gujarat, Karnataka, WestBengal]), &[DOPT, GUJARAT, HARYANA, KARNATAKA, WEST_BENGAL]),
@@ -218,14 +219,14 @@ pub(crate) const FESTIVALS: &[Festival] = &[
     on((4, 14), "baisakhi", "Baisakhi", Joyful, States::of(&[Chandigarh, Delhi, Haryana, Punjab]), &[DOPT, HARYANA]),
     on((4, 14), "bohag-bihu", "Bohag Bihu", Joyful, States::of(&[Assam]), &[ASSAM]),
     on((4, 15), "bengali-new-year", "Bengali New Year", Joyful, States::of(&[WestBengal]), &[WEST_BENGAL]),
-    on((4, 15), "ram-navami", "Ram Navami", Quiet, NORTH.and(&[AndhraPradesh, Goa, Gujarat, Karnataka, Maharashtra, Odisha, Telangana]), &[DOPT, ANDHRA_PRADESH, GOA, GUJARAT, HARYANA, MAHARASHTRA, TELANGANA]),
-    on((4, 19), "mahavir-jayanti", "Mahavir Jayanti", Quiet, NORTH.and(&[Gujarat, Karnataka, Maharashtra, TamilNadu, WestBengal]), &[DOPT, GUJARAT, HARYANA, MAHARASHTRA, TAMIL_NADU, WEST_BENGAL]),
+    on((4, 15), "ram-navami", "Ram Navami", Quiet, NORTH.and(&[AndhraPradesh, Goa, Gujarat, Karnataka, Maharashtra, Odisha, Telangana]), &[DOPT, ANDHRA_PRADESH, GOA, GUJARAT, HARYANA, KARNATAKA, MAHARASHTRA, TELANGANA]),
+    on((4, 19), "mahavir-jayanti", "Mahavir Jayanti", Quiet, NORTH.and(&[Gujarat, Karnataka, Maharashtra, TamilNadu, WestBengal]), &[DOPT, GUJARAT, HARYANA, KARNATAKA, MAHARASHTRA, TAMIL_NADU, WEST_BENGAL]),
     on((5, 1), "maharashtra-day", "Maharashtra Day", Joyful, States::of(&[Maharashtra]), &[MAHARASHTRA]),
-    on((5, 17), "eid-al-adha", "Eid al-Adha", Quiet, EVERYWHERE, &[DOPT, MAHARASHTRA, TAMIL_NADU, PUDUCHERRY, TELANGANA, GUJARAT, GOA, ASSAM, WEST_BENGAL, HARYANA]),
+    on((5, 17), "eid-al-adha", "Eid al-Adha", Quiet, EVERYWHERE, &[DOPT, MAHARASHTRA, TAMIL_NADU, PUDUCHERRY, KARNATAKA, ANDHRA_PRADESH, TELANGANA, GUJARAT, GOA, ASSAM, WEST_BENGAL, HARYANA]),
     on((5, 20), "buddha-purnima", "Buddha Purnima", Quiet, NORTH.and(&[Assam, Maharashtra, Odisha, WestBengal]), &[DOPT, ASSAM, HARYANA, MAHARASHTRA, WEST_BENGAL]),
     on((6, 15), "muharram", "Muharram", Solemn, States::of(&[TamilNadu]), &[TAMIL_NADU]),
     // Kerala is left out: no list of its own was found, and others there say the 15th.
-    on((6, 16), "muharram", "Muharram", Solemn, EVERYWHERE.but(&[Assam, Kerala, Puducherry, TamilNadu]), &[DOPT, GOA, GUJARAT, HARYANA, MAHARASHTRA, TELANGANA, WEST_BENGAL]),
+    on((6, 16), "muharram", "Muharram", Solemn, EVERYWHERE.but(&[Assam, Kerala, Puducherry, TamilNadu]), &[DOPT, ANDHRA_PRADESH, GOA, GUJARAT, HARYANA, KARNATAKA, MAHARASHTRA, TELANGANA, WEST_BENGAL]),
     on((7, 5), "rath-yatra", "Rath Yatra", Joyful, States::of(&[Odisha, WestBengal]), &[DOPT, WEST_BENGAL]),
     on((8, 2), "bonalu", "Bonalu", Joyful, States::of(&[Telangana]), &[TELANGANA]),
     on((8, 15), "independence-day", "Independence Day", Joyful, EVERYWHERE, &[DOPT]),
@@ -263,6 +264,23 @@ pub(crate) fn on_day(date: NaiveDate, state: State) -> Option<&'static Festival>
         .iter()
         .find(|f| (f.month, f.day) == (date.month(), date.day()) && f.states.has(state))
 }
+
+/// The states whose own list was read, with it.
+#[cfg(test)]
+pub(crate) const OWN_LISTS: [(State, Source); 12] = [
+    (AndhraPradesh, ANDHRA_PRADESH),
+    (Assam, ASSAM),
+    (Goa, GOA),
+    (Gujarat, GUJARAT),
+    (Haryana, HARYANA),
+    (Karnataka, KARNATAKA),
+    (Maharashtra, MAHARASHTRA),
+    (Puducherry, PUDUCHERRY),
+    (TamilNadu, TAMIL_NADU),
+    (Telangana, TELANGANA),
+    (WestBengal, WEST_BENGAL),
+    (Delhi, DOPT),
+];
 
 #[cfg(test)]
 impl Festival {

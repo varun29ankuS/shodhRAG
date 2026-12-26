@@ -32,10 +32,8 @@ test('the levels and the lengths are those Rust keeps', () => {
   assert.match(settings, new RegExp(`MAX_CITY_CHARS: usize = ${MAX_CITY_CHARS};`));
 });
 
-test('every word of the page is one to three words, or says what failed', () => {
+test('every word of the page is one to three words', () => {
   const words = Object.entries(en).filter(([key]) => key.startsWith('settings.personality.'));
   assert.ok(words.length >= 8);
-  for (const [key, value] of words) {
-    if (!key.endsWith('couldNotSave')) assert.ok(value.split(' ').length <= 3, `${key}: ${value}`);
-  }
+  for (const [key, value] of words) assert.ok(value.split(' ').length <= 3, `${key}: ${value}`);
 });

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::{Datelike, Days, NaiveDate, Utc, Weekday};
 
-use super::festivals::{on_day, Tone, FESTIVALS, LAST_DAY};
+use super::festivals::{on_day, Tone, FESTIVALS, LAST_DAY, OWN_LISTS};
 use super::lines::{When, LINES};
 use super::pick::{says_boss, MAX_LINE_CHARS};
 use super::places::{find, PLACES};
@@ -333,6 +333,30 @@ fn the_table_is_in_order_and_every_row_has_its_document() {
         for place in kept {
             // Another row of the same day would hide this one.
             assert_eq!(on_day(day, place.state), Some(festival), "{}", place.name);
+        }
+    }
+}
+
+/// A state's own list goes before the central one: a row that has the state names its list.
+#[test]
+fn a_state_with_a_list_of_its_own_is_named_by_it() {
+    /// One date everywhere, whatever a list says or leaves out.
+    const ONE_DATE: [&str; 7] = [
+        "new-year",
+        "republic-day",
+        "good-friday",
+        "easter",
+        "independence-day",
+        "gandhi-jayanti",
+        "christmas",
+    ];
+    for festival in FESTIVALS.iter().filter(|f| !ONE_DATE.contains(&f.id)) {
+        for (state, list) in &OWN_LISTS {
+            assert!(
+                !festival.is_kept_in(*state) || festival.sources.contains(list),
+                "{} in {state:?}",
+                festival.id
+            );
         }
     }
 }

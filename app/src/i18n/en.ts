@@ -345,7 +345,7 @@ export const en = {
   "settings.notificationSettings.whenNotificationsShow": "When notifications show",
   "settings.personality.city": "City",
   "settings.personality.couldNotLoad": "Couldn’t load.",
-  "settings.personality.couldNotSave": "Couldn’t save. Try again.",
+  "settings.personality.couldNotSave": "Couldn’t save.",
   "settings.personality.light": "Light",
   "settings.personality.name": "Name",
   "settings.personality.noFestivals": "No local festivals",

@@ -3,7 +3,6 @@
  * Only the user changes these; the assistant has no tool for them.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { onAppSettingsChanged } from '../../lib/appSettings';
 import { cn } from '../../lib/utils';
@@ -36,7 +35,8 @@ export default function PersonalitySettings() {
   const pending = useRef(0);
   /** Saves go one after the other, so the last choice is the one that stays. */
   const queue = useRef<Promise<void>>(Promise.resolve());
-  const [labelId, listId] = [useId(), useId()];
+  const id = useId();
+  const [labelId, listId] = [`${id}-label`, `${id}-cities`];
 
   const load = useCallback(() => {
     const mine = ++turn.current;
@@ -63,6 +63,7 @@ export default function PersonalitySettings() {
   }, [load]);
 
   const prefs = settings?.prefs;
+  const unknownCity = !!settings && settings.prefs.city !== '' && !settings.cityKnown && typed.city === undefined && saving === 0;
   const save = (patch: Partial<PersonalityPrefs>) => {
     if (!settings || !prefs) return;
     const wanted = { ...prefs, ...patch };
@@ -82,8 +83,10 @@ export default function PersonalitySettings() {
       pending.current -= 1;
       setSaving(pending.current);
       if (pending.current > 0) return;
-      if (kept) setSettings(kept);
-      else load();
+      if (!kept) return load();
+      // It holds every choice before it too, so one that failed is made up for.
+      setSettings(kept);
+      setFailed(false);
     });
   };
 
@@ -93,12 +96,14 @@ export default function PersonalitySettings() {
     if (value.trim() !== prefs?.[field]) save({ [field]: value });
   };
 
-  const field = (name: 'name' | 'city', label: string, maxLength: number, extra?: ReactNode) => (
-    <label className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
-      <span className="text-body font-semibold text-shodh-text">{label}</span>
+  const field = (name: 'name' | 'city', label: string, maxLength: number, hint?: string) => (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5">
+      <label htmlFor={`${id}-${name}`} className="text-body font-semibold text-shodh-text">{label}</label>
       <span className="flex max-w-full flex-col gap-1">
         <input
+          id={`${id}-${name}`}
           type="text"
+          aria-describedby={hint ? `${id}-${name}-hint` : undefined}
           autoComplete="off"
           spellCheck={false}
           maxLength={maxLength}
@@ -114,9 +119,9 @@ export default function PersonalitySettings() {
           onKeyDown={e => { if (e.key === 'Enter') saveField(name); }}
           className={cn(FIELD, FOCUS_RING)}
         />
-        {extra}
+        {hint && <span id={`${id}-${name}-hint`} className="text-caption text-shodh-text-muted">{hint}</span>}
       </span>
-    </label>
+    </div>
   );
 
   return (
@@ -173,9 +178,7 @@ export default function PersonalitySettings() {
             })}
           </div>
           {field('name', tr('settings.personality.name'), MAX_NAME_CHARS)}
-          {field('city', tr('settings.personality.city'), MAX_CITY_CHARS, prefs.city !== '' && !settings.cityKnown && typed.city === undefined && saving === 0 && (
-            <span className="text-caption text-shodh-text-muted">{tr('settings.personality.noFestivals')}</span>
-          ))}
+          {field('city', tr('settings.personality.city'), MAX_CITY_CHARS, unknownCity ? tr('settings.personality.noFestivals') : undefined)}
           <datalist id={listId}>
             {settings.cities.map(city => <option key={city} value={city} />)}
           </datalist>

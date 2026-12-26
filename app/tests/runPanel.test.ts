@@ -79,7 +79,7 @@ test('the plan panel and the docked plan are gone: the run view holds the plan',
   assert.ok(!existsSync(join(appDir, 'src', 'features', 'agent', 'PlanPanel.tsx')));
   const ask = withoutComments(source('features/ask/AskView.tsx'));
   assert.doesNotMatch(ask, /PlanPanel|inlinePlan|planDocked/);
-  assert.doesNotMatch(source('features/ask/wideBlock.ts'), /PLAN_DOCK|planDocks/);
+  assert.doesNotMatch(source('features/ask/textColumn.ts'), /PLAN_DOCK|planDocks/);
 });
 
 test('a done plan item strikes its own words only; what it found is cited with pills', () => {

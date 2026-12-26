@@ -1158,6 +1158,20 @@ export const en = {
   "ask.voice.notInstalled": "Voice not installed",
   "ask.voice.speak": "Speak",
   "ask.voice.stop": "Stop",
+  "ask.welcomeCard.afternoon": "Good afternoon",
+  "shell.welcomeTour.start": "Start",
+  "ask.welcomeCard.evening": "Good evening",
+  "ask.welcomeCard.intro": "I'm Shodh. Shall I show you what is what?",
+  "ask.welcomeCard.morning": "Good morning",
+  "shell.welcomeTour.next": "Next",
+  "ask.welcomeCard.notNow": "Not now",
+  "ask.welcomeCard.showAround": "Show me around",
+  "shell.welcomeTour.skip": "Skip",
+  "shell.welcomeTour.ask": "And this is where we talk. Ask me anything.",
+  "shell.welcomeTour.automations": "Work I do for you on a schedule. Say it once, in plain words.",
+  "shell.welcomeTour.connectors": "Your mail, calendar and Slack. Nothing is sent without your click.",
+  "shell.welcomeTour.library": "Add a folder and I can answer from your files, with sources.",
+  "shell.welcomeTour.tasks": "What is due and when. I remind you, so you can forget.",
 } as const;
 
 /** A message's key. */

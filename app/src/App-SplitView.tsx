@@ -135,6 +135,8 @@ import { clearViewCache } from './lib/viewCache';
 import { shownView } from './lib/viewSwitch';
 import { useSearchConfig } from './components/SearchSettings';
 import { FirstRunFlow } from './features/setup/FirstRunFlow';
+import { tr } from './i18n/tr';
+import { useWelcomeTour, WelcomeTour } from './features/welcome/WelcomeTour';
 import { firstRunStart, hasSavedFirstRun, readFirstRun, resumeStep, writeFirstRun } from './features/setup/firstRun';
 import { reconcileFirstRun, reconcileSources as reconcileStoredSources } from './lib/durableState';
 import type { DurableKey, StoredRead } from './lib/durableState';
@@ -247,6 +249,7 @@ function AppSplitView() {
   const [initError, setInitError] = useState<string | null>(null);
   // The view asked for: the sidebar, the palette and new chats follow it at once.
   const [activeTab, setActiveTab] = useState<ViewTab>('ask');
+  const tour = useWelcomeTour(activeTab, setActiveTab);
   // The view shown (lib/viewSwitch): at once when its code has loaded, else
   // the current view stays until it can render.
   const deferredTab = useDeferredValue(activeTab);
@@ -775,6 +778,7 @@ function AppSplitView() {
     { id: 'new-chat-plain', label: 'New chat outside workspaces', description: 'Searches your whole library', icon: MessageCircle, keywords: 'new chat no workspace library all', run: () => startChat(null) },
     { id: 'new-workspace', label: 'New workspace', description: 'Sources, instructions and chats for one piece of work', icon: Layers, keywords: 'new create workspace project template', run: newItemActions['new-workspace'] },
     { id: 'add-folder', label: 'Add folder to Library', description: 'Index a folder of documents', icon: FolderPlus, keywords: 'add source folder documents index import', run: newItemActions['add-folder'] },
+    { id: 'show-around', label: tr('ask.welcomeCard.showAround'), icon: Sparkles, keywords: 'tour welcome help guide what is what intro', run: tour.start },
     { id: 'new-task', label: 'New task', description: 'Add a task without leaving this view', icon: ListTodo, keywords: 'new create task todo reminder due', run: newItemActions['new-task'] },
     { id: 'new-event', label: 'New event', description: 'Add an event without leaving this view', icon: CalendarDays, keywords: 'new create event calendar meeting schedule', run: newItemActions['new-event'] },
     { id: 'choose-model', label: 'Choose model', description: 'Provider and model that answer', icon: Bot, keywords: 'model llm provider ai settings api key', run: () => setActiveTab('settings') },
@@ -1922,6 +1926,7 @@ function AppSplitView() {
               llmStatus={llmStatus}
               onNavigate={setActiveTab}
               onAddFolder={() => void handleAddSource()}
+              onShowAround={tour.start}
               onPickImage={handlePickImage}
               onPasteImage={image => void handlePasteImage(image)}
               draftRequest={askDraft}
@@ -2079,6 +2084,7 @@ function AppSplitView() {
       {dockLayerActive
         ? <DockBridge active sources={askSources} onExpand={() => setActiveTab('ask')} />
         : <ConversationDock activeTab={viewTab} sources={askSources} onExpand={() => setActiveTab('ask')} />}
+      <WelcomeTour tour={tour} />
       <MailSky />
       <VoiceHost />
 

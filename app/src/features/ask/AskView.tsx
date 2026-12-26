@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, Copy, CornerLeftUp, FileDown, FileText, FolderPlus
 import { useTheme } from '../../contexts/ThemeContext';
 import { invoke } from '@tauri-apps/api/core';
 import { cn } from '../../lib/utils';
-import { COLUMN_GUTTER_PX, TEXT_COLUMN_PX, WIDE_BLOCK_HOST_CLASS } from './wideBlock';
+import { COLUMN_GUTTER_PX, TEXT_COLUMN_PX } from './textColumn';
 import { QuestionRail } from './QuestionRail';
 import { BuildInCreatorCard } from './BuildInCreatorCard';
 import { asksToBuild } from './buildRequest';
@@ -62,6 +62,8 @@ import { MessageContentRenderer } from './MessageContentRenderer';
 import { RunChip } from './RunChip';
 import { SourcePreview } from './SourcePreview';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
+import { useFirstUse } from '../../lib/useFirstUse';
+import { WelcomeCard } from '../welcome/WelcomeCard';
 import { appRecordKind, citedNumbers, documentHit, fileExtensionOf, formatLocation, groupSources, shownPath, sourceLabel, toSearchHits, webHost } from './searchResults';
 import type { SourceGroup } from './searchResults';
 import { openExternal } from '../agent/WebSources';
@@ -167,6 +169,8 @@ export interface AskViewProps {
   onNavigate: (tab: ViewTab) => void;
   /** Pick a folder for the Library: it is indexed, and its new files are found. */
   onAddFolder: () => void;
+  /** Starts the welcome's tour of the app. */
+  onShowAround: () => void;
   /** Pick an image whose text is read (OCR) and attached to the next question. */
   onPickImage?: () => void;
   /** An image was pasted into the composer: its text is read and attached to the next question. */
@@ -573,7 +577,6 @@ function AssistantMessageView({
                 activeCitation={activeCitation}
                 onOpenCitation={handleOpen}
                 onOpenArtifact={onOpenArtifact}
-                wide
               />
             </div>
           )}
@@ -747,7 +750,7 @@ function SystemNotice({ message }: { message: ChatMessage }) {
  * (centred 800px column) with a floating composer and a source preview
  * slide-over.
  */
-export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder, onPickImage, onPasteImage, isDraggingFile = false, dropHandlers, draftRequest = null, onDraftApplied, topBarSlot = null }: AskViewProps) {
+export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder, onShowAround, onPickImage, onPasteImage, isDraggingFile = false, dropHandlers, draftRequest = null, onDraftApplied, topBarSlot = null }: AskViewProps) {
   const { theme } = useTheme();
   const session = useChatSession();
   const { messages, isStreaming, streamingConversationId, sideRun, send, retry, continueAnswer, cancel, steer, approve, setRuntimeInstalled, updateMessage } = session;
@@ -1197,6 +1200,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   // ref so the callback stays the same while answers stream (every answer is memoised on it).
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const [welcome, dismissWelcome] = useFirstUse('welcome');
   const correctionsRef = useRef(new CorrectionGuard());
   const citeInstead = useCallback(async (messageId: string, check: ClaimCheck): Promise<boolean> => {
     const rewriteOf = () => {
@@ -1676,18 +1680,22 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   // structure audit, rule 3): nothing the user just used moves when they send.
   const empty = messages.length === 0;
   // Known to be a new chat, not one whose messages are still being read.
-  const startScreen = empty && session.conversationsLoaded && (activeConversation?.messages.length ?? 0) === 0;
+  const startScreen = empty && session.conversationsLoaded && (activeConversation?.messages.length ?? 0) === 0 && !welcome;
   const emptyChat = (
     // Placed from the top, by the window's height: what arrives below (Today) grows downward
     // and moves nothing already drawn.
     <div className="min-h-full flex items-start justify-center px-7 pb-6" style={{ paddingTop: EMPTY_CHAT_TOP }} data-testid="ask-empty">
       <div className="ask-rise w-full flex flex-col gap-7" style={{ maxWidth: TEXT_COLUMN_PX }}>
-        <h1 className="m-0 text-center text-display font-semibold tracking-[-0.01em] text-shodh-text">
-          {tr('ask.askView.askAnythingAboutYourFiles')}
-        </h1>
+        {welcome ? (
+          <WelcomeCard onShowAround={() => { dismissWelcome(); onShowAround(); }} onDismiss={dismissWelcome} />
+        ) : (
+          <h1 className="m-0 text-center text-display font-semibold tracking-[-0.01em] text-shodh-text">
+            {tr('ask.askView.askAnythingAboutYourFiles')}
+          </h1>
+        )}
         <SetupCard brief waiting={queued.waiting} onCancelWaiting={queued.cancel} />
         {seedNotice}
-        {!hasSources ? (
+        {welcome ? null : !hasSources ? (
           <div className="flex flex-col items-center gap-3 text-center">
             <p className="text-body text-shodh-text-muted">
               {tr('ask.askView.shodhAnswersFromTheFiles')}
@@ -1738,7 +1746,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         ref={setScrollerRef}
         onFocus={onFocusIn}
         onBlur={onFocusOut}
-        className={cn('flex-1 overflow-y-auto scrollbar-thin', WIDE_BLOCK_HOST_CLASS)}
+        className="flex-1 overflow-y-auto scrollbar-thin"
         // A new chat keeps the scrollbar's room, so rows that arrive later (Today) and need
         // it do not move the heading and starters sideways.
         style={{ paddingTop: CONVERSATION_TOP_PX, paddingBottom: composerSpace, scrollbarGutter: empty ? 'stable' : undefined }}
@@ -1766,7 +1774,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
           questions={questions}
           current={currentQuestion(questions, inView)}
           onJump={jumpToQuestion}
-          // In the gutter wide blocks leave right of the conversation, below the find box,
+          // In the gutter right of the conversation, below the find box,
           // above the message box.
           style={{
             insetInlineEnd: hostBox.scrollbar + (COLUMN_GUTTER_PX - RAIL_WIDTH_PX) / 2,

@@ -11,7 +11,6 @@ import { CodeHighlight } from '../../components/CodeHighlight';
 import { ReviewableSnippet } from '../code/ReviewThisButton';
 import { HtmlPreviewBlock } from './HtmlPreviewBlock';
 import { isHtmlLanguage } from './htmlPreview';
-import { WIDE_BLOCK_CLASS } from './wideBlock';
 import { TableArtifact } from '../../components/TableArtifact';
 import { ArtifactPreviewCard } from '../../components/ArtifactPreviewCard';
 import { ANSWER_MARKDOWN, answerPieces } from './answerPieces';
@@ -81,8 +80,6 @@ function isCitationOnly(line: string): boolean {
 
 /** Fenced languages drawn as visuals, which draw their own frame. */
 const VISUAL_LANGUAGES = new Set(['chart', 'svg', 'plot', 'simulation', 'figure', 'derivation', 'symbols', 'diagram']);
-/** The visuals that are wide blocks in an answer (the others read with the text). */
-const WIDE_VISUAL_LANGUAGES = new Set(['chart', 'svg', 'plot', 'simulation', 'figure', 'diagram']);
 
 /** Target of a rendered table (header row first). */
 function tableFromElement(el: HTMLElement) {
@@ -196,12 +193,6 @@ export interface MessageContentRendererProps {
    * printed Sources list, and numbers without a source stay plain text.
    */
   print?: boolean;
-  /**
-   * The answer's own blocks (code, tables, charts and diagrams, a previewed page) break
-   * out of the text column, up to the wide width (`wideBlock.ts`). Only for an answer in
-   * the conversation; a question, a notice or a side thread keeps them in its own box.
-   */
-  wide?: boolean;
 }
 
 /**
@@ -247,7 +238,6 @@ function MessageContent({
   onCiteInstead,
   flagUnknownCitations = false,
   print = false,
-  wide = false,
   mathEnabled,
 }: MessageContentRendererProps & { mathEnabled: boolean }) {
   const { theme } = useTheme();
@@ -443,12 +433,8 @@ function MessageContent({
       const lang = React.isValidElement<{ className?: string }>(child)
         ? /language-([\w-]+)/.exec(child.props.className || '')?.[1] ?? ''
         : '';
-      // Charts and diagrams break out of the text column (index.css, .ask-wide); math,
-      // derivations and symbol tables read with the text.
-      if (WIDE_VISUAL_LANGUAGES.has(lang) || isMermaidLanguage(lang)) return wide ? <div className={WIDE_BLOCK_CLASS}>{children}</div> : <>{children}</>;
-      if (VISUAL_LANGUAGES.has(lang) || lang === 'math') return <>{children}</>;
-      // Code, and a previewed page, are wide blocks too.
-      return <div className={cn('my-4 rounded-xl overflow-hidden border border-shodh-border bg-shodh-surface', wide && WIDE_BLOCK_CLASS)}>{children}</div>;
+      if (VISUAL_LANGUAGES.has(lang) || isMermaidLanguage(lang) || lang === 'math') return <>{children}</>;
+      return <div className="my-4 rounded-xl overflow-hidden border border-shodh-border bg-shodh-surface">{children}</div>;
     },
     code: ({ children, className }) => {
       const match = /language-([\w-]+)/.exec(className || '');
@@ -515,7 +501,7 @@ function MessageContent({
         <code className="px-1.5 py-0.5 rounded-md bg-shodh-raised-2 font-mono text-[0.875em] text-shodh-text">{children}</code>
       );
     },
-  }), [isDark, theme, print, wide]);
+  }), [isDark, theme, print]);
 
   // The renderers below must keep their identity: a new renderer is a new
   // component type to ReactMarkdown, which would remount every block of the
@@ -558,7 +544,7 @@ function MessageContent({
         <blockquote className="my-4 ps-4 border-s-2 border-shodh-border-strong text-shodh-text-tertiary">{children}</blockquote>
       ),
       table: ({ children }) => (
-        <FocusFrame noun="table" getTarget={tableFromElement} doubleClick={false} placement="above" className={cn('my-4', wide && WIDE_BLOCK_CLASS)}>
+        <FocusFrame noun="table" getTarget={tableFromElement} doubleClick={false} placement="above" className="my-4">
           <div className="overflow-x-auto rounded-xl border border-shodh-border">
             <table className="w-full text-body border-collapse">{children}</table>
           </div>
@@ -588,7 +574,7 @@ function MessageContent({
       tr: ({ children }) => <tr>{children}</tr>,
       hr: () => <hr className="my-6 border-shodh-border" />,
     };
-  }, [codeComponents, processLatest, wide]);
+  }, [codeComponents, processLatest]);
 
   const citationNumbers = useMemo<ReadonlySet<number> | null>(
     () => (citations ? new Set(hitsByNumber.keys()) : null),
@@ -642,7 +628,7 @@ function MessageContent({
       )}
 
       {charts.map(artifact => (
-        <FocusFrame key={artifact.id} noun="chart" getTarget={() => chartTarget(String(artifact.content ?? ''), artifact.title)} className={cn(wide && WIDE_BLOCK_CLASS)}>
+        <FocusFrame key={artifact.id} noun="chart" getTarget={() => chartTarget(String(artifact.content ?? ''), artifact.title)}>
           <div className="rounded-2xl overflow-hidden border border-shodh-border">
             <ChartArtifact artifact={artifact} theme={theme} />
           </div>
@@ -650,7 +636,7 @@ function MessageContent({
       ))}
 
       {tables.map(artifact => (
-        <FocusFrame key={artifact.id} noun="table" getTarget={tableFromElement} doubleClick={false} placement="above" className={cn(wide && WIDE_BLOCK_CLASS)}>
+        <FocusFrame key={artifact.id} noun="table" getTarget={tableFromElement} doubleClick={false} placement="above">
           <div className="rounded-2xl overflow-hidden border border-shodh-border">
             <TableArtifact artifact={artifact} theme={theme} />
           </div>

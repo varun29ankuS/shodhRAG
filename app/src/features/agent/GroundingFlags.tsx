@@ -1,6 +1,5 @@
-import React, { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { firstUseStore } from '../../lib/firstUse';
-import type { FirstUseHint } from '../../lib/firstUse';
+import React, { useId, useMemo, useRef, useState } from 'react';
+import { useFirstUse } from '../../lib/useFirstUse';
 import { AlertTriangle, ChevronRight, CircleCheck, CircleHelp, Pencil, ShieldCheck } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { SearchHit } from '../ask/types';
@@ -226,14 +225,6 @@ interface GroundingChipProps {
  * Expands into the flagged statements, each with the passage that comes
  * closest, and the parts of the question no passage covered.
  */
-/** Whether a one-time hint is still to be shown (shared by every chip on screen). */
-function useFirstUse(hint: FirstUseHint): [boolean, () => void] {
-  const store = firstUseStore();
-  const seen = useSyncExternalStore(store.subscribe, () => store.seen(hint), () => true);
-  const dismiss = useCallback(() => store.dismiss(hint), [store, hint]);
-  return [!seen, dismiss];
-}
-
 export function GroundingChip({ report, hits, onOpenCitation, onCiteInstead, compact = false }: GroundingChipProps) {
   const listId = useId();
   const detailsRef = useRef<HTMLDetailsElement>(null);

@@ -39,7 +39,7 @@ export function drawAnswer(content: string, props: Partial<MessageContentRendere
     return { hits: hits(), onOpenCitation: (hit: SearchHit) => { opened.push([hit.number, at]); } };
   };
   let update: (change: Partial<MessageContentRendererProps>) => void = () => undefined;
-  const first: MessageContentRendererProps = { content, wide: true, flagUnknownCitations: true, ...given(), ...props };
+  const first: MessageContentRendererProps = { content, flagUnknownCitations: true, ...given(), ...props };
   function Host() {
     const [shown, setShown] = useState(first);
     update = change => setShown(before => ({ ...before, ...change }));

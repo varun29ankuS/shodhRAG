@@ -11,7 +11,7 @@ import {
 import type { ChatMessage } from './types';
 
 import { CONVERSATION_TOP_PX, MESSAGE_INDEX_ATTR } from './windowLayout';
-import { TEXT_COLUMN_PX } from './wideBlock';
+import { TEXT_COLUMN_PX } from './textColumn';
 import { tr } from '../../i18n/tr';
 
 /** Messages rendered beyond the visible ones, above and below. */

@@ -13,4 +13,7 @@ Second run: the ids are a closed list (the first run lost right answers to "[c1]
 second way asks narrow yes/no questions. Weeks marked `held` were written before that run and the wording was not
 changed after seeing them. The pass mark is unchanged and counts on the held-back weeks.
 
+Third run: mail that its own headers mark as sent to a list is dropped by code, one sentence was added to the mail
+question, and the weeks named `n-` are new. The pass mark counts on those only.
+
 A model that misses any of the four does not ship as the one that decides.

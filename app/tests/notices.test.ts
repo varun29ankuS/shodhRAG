@@ -67,6 +67,7 @@ test('evidence opens where it is, by a target the app knows', () => {
     assert.ok(link && parseTarget(link.target), evidence.kind);
   }
   assert.deepEqual(parseTarget(evidenceLink(of('event'))?.target), { kind: 'calendar', date: '2026-12-14', taskId: null, eventId: 'x', highlightOnly: false });
+  assert.deepEqual(parseTarget(evidenceLink(of('event', 'work'))?.target), { kind: 'calendar', date: '2026-12-14', taskId: null, eventId: null, highlightOnly: false }, 'a linked event: its day');
   assert.equal(evidenceLink(of('mail')), null);
   assert.equal(evidenceLink(of('chat')), null, 'a message without its conversation');
   assert.equal(evidenceWords(of('file'), NOW), 'L');

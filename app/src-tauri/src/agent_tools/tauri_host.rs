@@ -348,6 +348,8 @@ impl HostEffects for TauriEffects {
         crate::task_repeat::on_calendar_change(&self.app, &change);
         // The first open task may be what the daily review waits for.
         crate::review::on_calendar_change(&self.app, &change);
+        // A meeting may be near, or two things at once.
+        crate::notices::look_soon(&self.app);
         // A reminder that rang for a task now done or deleted waits on nothing.
         if let Some(id) = settled_reminder(&change) {
             let app = self.app.clone();

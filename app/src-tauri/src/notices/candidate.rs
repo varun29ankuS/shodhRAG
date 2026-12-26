@@ -232,6 +232,7 @@ pub(crate) fn title_fact(title: &str) -> String {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EvidenceKind {
     Task,
+    /// `parent` is the linked calendar it is from, none for the user's own.
     Event,
     File,
     /// A message of the user's in a chat; `parent` is its conversation.

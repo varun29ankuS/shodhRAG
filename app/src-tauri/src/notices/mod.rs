@@ -15,8 +15,11 @@
 //!   ([`window_ready`]), and in a launch probe for good.
 //! - **Code finds.** No model is asked, and everything works with none installed.
 
+mod brief;
 mod candidate;
 pub mod commands;
+mod meetings;
+mod prep;
 mod store;
 
 use std::path::Path;
@@ -24,18 +27,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use async_trait::async_trait;
+use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::json;
 use shodh_rag::audit::AuditKey;
 use shodh_rag::engine::runner::Engine;
 use shodh_rag::engine::store::parse_instant;
 use shodh_rag::inbox::{InboxItem, InboxKind, InboxLink, InboxStatus};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::app_settings::{NoticePrefs, SettingsStore};
+use crate::calendar_store::{CalendarData, CalendarStore};
 use crate::notifications::Category;
+use crate::rag_commands::RagState;
 use crate::system_jobs::{SystemWork, WorkDone};
-use candidate::{Candidate, EvidenceKind, Facts};
+use candidate::{Candidate, EvidenceKind, Facts, NoticeKind};
+use meetings::Meeting;
+use prep::Hit;
 use store::{LocalDay, Notice, NoticeStore, Offered};
 
 /// How long after the window is up a search warm-up may still start before the notices
@@ -43,14 +51,44 @@ use store::{LocalDay, Notice, NoticeStore, Offered};
 const WARM_UP_GRACE: Duration = Duration::from_secs(30);
 /// How long after a look that failed the next one is.
 const RETRY_MINUTES: i64 = 15;
+/// How often linked calendars are looked at again: their services tell nobody of a change.
+const LINKED_MINUTES: i64 = 60;
+/// How many days ahead meetings are read.
+const DAYS_AHEAD: u64 = 14;
+/// How many passages the search for a meeting is asked for.
+const PASSAGES: usize = 20;
+/// Marks in `notice_look`: when the brief was last worked out.
+const BRIEF_LOOK: &str = "brief";
+
+/// The meetings of the linked calendars.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Linked {
+    pub meetings: Vec<Meeting>,
+    /// There is a calendar that can be fetched again.
+    pub fetched: bool,
+}
 
 /// What the notices need of the app.
+#[async_trait]
 pub(crate) trait NoticeHost: Send + Sync {
     /// The user's switches; `None` when the settings cannot be read, and nothing is said.
     fn prefs(&self) -> Option<NoticePrefs>;
     fn notify(&self, category: Category, title: &str, body: String);
     /// What the Inbox shows of the notices changed.
     fn changed(&self);
+    /// The user's tasks and events.
+    async fn calendar(&self) -> Result<CalendarData, String>;
+    /// The linked calendars' meetings from `first` to `last`, both included.
+    async fn linked(
+        &self,
+        first: NaiveDate,
+        last: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Result<Linked, String>;
+    /// What the library's search finds for `words`, best first.
+    async fn search(&self, words: &str) -> Result<Vec<Hit>, String>;
+    /// How many suggestions of the daily review are open.
+    async fn review_open(&self) -> usize;
 }
 
 /// The app.
@@ -58,6 +96,7 @@ pub(crate) struct AppHost {
     pub app: AppHandle,
 }
 
+#[async_trait]
 impl NoticeHost for AppHost {
     fn prefs(&self) -> Option<NoticePrefs> {
         let dir = crate::profile::app_data_dir(&self.app).ok()?;
@@ -76,6 +115,66 @@ impl NoticeHost for AppHost {
 
     fn changed(&self) {
         crate::inbox_commands::broadcast(&self.app);
+    }
+
+    async fn calendar(&self) -> Result<CalendarData, String> {
+        let dir = crate::profile::app_data_dir(&self.app).map_err(|e| e.to_string())?;
+        blocking(move || {
+            CalendarStore::in_dir(&dir)
+                .load()
+                .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    async fn linked(
+        &self,
+        first: NaiveDate,
+        last: NaiveDate,
+        now: DateTime<Utc>,
+    ) -> Result<Linked, String> {
+        let (events, fetched) =
+            crate::connectors::calendar::for_notices(&self.app, first, last, now).await?;
+        Ok(Linked {
+            meetings: events.iter().filter_map(Meeting::linked).collect(),
+            fetched,
+        })
+    }
+
+    async fn search(&self, words: &str) -> Result<Vec<Hit>, String> {
+        let rag = self
+            .app
+            .try_state::<RagState>()
+            .ok_or_else(|| "The library is not ready yet.".to_string())?
+            .rag
+            .clone();
+        let found = rag
+            .read()
+            .await
+            .search_comprehensive(words, PASSAGES, None)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(found
+            .into_iter()
+            .map(|r| Hit {
+                source: r.metadata.get("source_file").cloned().unwrap_or_default(),
+                title: r.citation.title,
+                text: r.snippet,
+            })
+            .collect())
+    }
+
+    async fn review_open(&self) -> usize {
+        let Some(review) = crate::engine_commands::review_if_open(&self.app) else {
+            return 0;
+        };
+        match review.today().await {
+            Ok(today) => today.findings.len(),
+            Err(e) => {
+                tracing::warn!(error = %e, "the review's suggestions are left out of the brief");
+                0
+            }
+        }
     }
 }
 
@@ -175,7 +274,130 @@ impl Notices {
         if self.stored(|store, now| store.sweep(now)).await? {
             self.host.changed();
         }
-        self.stored(|store, now| store.next_end(now)).await
+        let mut next = vec![self.stored(|store, now| store.next_end(now)).await?];
+        if let Some(prefs) = self.host.prefs() {
+            next.extend(self.look_at_the_day(&prefs).await?);
+        }
+        let now = self.engine.now();
+        Ok(next.into_iter().flatten().filter(|at| *at > now).min())
+    }
+
+    /// The brief and the meetings. Returns when each has something to look at again.
+    async fn look_at_the_day(
+        &self,
+        prefs: &NoticePrefs,
+    ) -> Result<Vec<Option<DateTime<Utc>>>, String> {
+        if !(prefs.brief || prefs.prep) {
+            return Ok(Vec::new());
+        }
+        let now = self.engine.now();
+        let calendar = self.host.calendar().await?;
+        let first = LocalDay::of(now, &Local).date;
+        let last = first
+            .checked_add_days(Days::new(DAYS_AHEAD))
+            .unwrap_or(first);
+        let linked = self
+            .host
+            .linked(first, last, now)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the notices go without the linked calendars");
+                Linked::default()
+            });
+        let own = calendar
+            .events
+            .iter()
+            .filter_map(|e| Meeting::own(e, &Local));
+        let meetings = meetings::gather(own.chain(linked.meetings).collect());
+        let mut next = vec![linked
+            .fetched
+            .then(|| now + TimeDelta::minutes(LINKED_MINUTES))];
+        // What is about to begin comes before the day as a whole: the first to be said
+        // has the places in the day's budget.
+        if prefs.prep {
+            next.push(self.prepare(&meetings, prefs).await?);
+        }
+        if prefs.brief {
+            next.push(self.brief(&calendar, &meetings, prefs).await?);
+        }
+        Ok(next)
+    }
+
+    /// The meetings about to begin, each looked into once.
+    async fn prepare(
+        &self,
+        meetings: &[Meeting],
+        prefs: &NoticePrefs,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        let (due, next) = prep::due(meetings, self.engine.now(), prefs.prep_minutes);
+        for meeting in due {
+            let key = meeting.key();
+            if self
+                .stored(move |store, _| store.is_settled(NoticeKind::MeetingPrep, &key))
+                .await?
+            {
+                continue;
+            }
+            let topic = prep::topic(&meeting.title);
+            let hits = if topic.is_empty() {
+                Vec::new()
+            } else {
+                match self.host.search(&topic.join(" ")).await {
+                    Ok(hits) => hits,
+                    Err(e) => {
+                        // Also when no search model is installed: there is nothing to say.
+                        tracing::info!(error = %e, "no search for a meeting's papers");
+                        continue;
+                    }
+                }
+            };
+            match prep::prep(meeting, &topic, hits) {
+                Some(candidate) => {
+                    self.say(candidate, prefs).await?;
+                }
+                None => {
+                    let (key, until) = (meeting.key(), meeting.start);
+                    self.stored(move |store, now| {
+                        store.hush(NoticeKind::MeetingPrep, &key, until, now)
+                    })
+                    .await?;
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    /// The day's brief, worked out once a day: when there is nothing to say at its time,
+    /// nothing is said later.
+    async fn brief(
+        &self,
+        calendar: &CalendarData,
+        meetings: &[Meeting],
+        prefs: &NoticePrefs,
+    ) -> Result<Option<DateTime<Utc>>, String> {
+        let at = NaiveTime::parse_from_str(&prefs.brief_at, "%H:%M")
+            .map_err(|e| format!("the brief's time: {e}"))?;
+        let now = self.engine.now();
+        let (due, next) = brief::due(now, at, &Local);
+        let today = LocalDay::of(now, &Local).date;
+        let looked = self
+            .stored(|store, _| store.looked_at(BRIEF_LOOK))
+            .await?
+            .is_some_and(|at| LocalDay::of(at, &Local).date == today);
+        if due && !looked {
+            let sources = brief::Sources {
+                calendar,
+                meetings,
+                mail: 0,
+                suggestions: self.host.review_open().await,
+            };
+            if let Some(candidate) = brief::brief(&sources, now, &Local) {
+                self.say(candidate, prefs).await?;
+            }
+            self.stored(|store, now| store.looked(BRIEF_LOOK, now))
+                .await?;
+        }
+        Ok(next)
     }
 
     /// The notices the Inbox shows: open, in time, of a kind that is on.
@@ -214,6 +436,8 @@ fn link_of(notice: &Notice) -> Option<InboxLink> {
             .evidence
             .iter()
             .find(|e| e.kind == EvidenceKind::Event)?;
+        // Only the user's own event has a page; a linked one is shown on its day.
+        let own = event.parent.is_none().then_some(&event.id);
         let day = event
             .at
             .as_deref()
@@ -221,7 +445,7 @@ fn link_of(notice: &Notice) -> Option<InboxLink> {
             .map(|at| at.with_timezone(&Local).format("%Y-%m-%d").to_string());
         Some(InboxLink::new(
             "tasks",
-            Some(json!({ "kind": "calendar", "eventId": event.id, "date": day })),
+            Some(json!({ "kind": "calendar", "eventId": own, "date": day })),
         ))
     };
     match &notice.facts {
@@ -302,3 +526,7 @@ pub fn look_soon(app: &AppHandle) {
 #[cfg(test)]
 #[path = "notices_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "day_tests.rs"]
+mod day_tests;

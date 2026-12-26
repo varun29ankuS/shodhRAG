@@ -8,7 +8,9 @@
 //!   random id, name, colour, server and reminder.
 //! - **Copies** are in `linked_calendars` in the app's folder. They are fetched again when
 //!   the calendar is on screen or the assistant asks and the copy is [`PATIENCE`] old, when
-//!   the person says so, and hourly for calendars with reminders. Nothing runs otherwise.
+//!   the person says so, hourly for calendars with reminders, and hourly for all of them
+//!   while the brief, meeting prep or clashes are on ([`for_notices`]). The service itself
+//!   can take hours to pass a change on.
 //! - **Local-only mode** fetches nothing; the copies stay readable.
 //! - **Reminders** are off until the person turns them on for a calendar. Events that last
 //!   whole days have none.
@@ -43,7 +45,7 @@ const BUTTON_PATIENCE: Duration = Duration::seconds(10);
 const REMINDER_REFRESH: Duration = Duration::hours(1);
 /// How long after it started an event is still worth a reminder (the computer slept).
 const LATE_REMINDER: Duration = Duration::minutes(10);
-/// Longest the assistant waits for a newer copy.
+/// Longest the assistant and the notices wait for a newer copy.
 const ASSISTANT_WAIT: Wait = Wait::from_secs(8);
 const MAX_CALENDARS: usize = 20;
 const MAX_NAME_CHARS: usize = 80;
@@ -717,6 +719,36 @@ pub async fn system_plan(app: &AppHandle) -> WorkDone {
     }
 }
 
+/// The linked events from `first` to `last` for the notices, after a short wait for copies
+/// no older than an hour. The flag says whether there is a calendar to fetch again later.
+pub async fn for_notices(
+    app: &AppHandle,
+    first: NaiveDate,
+    last: NaiveDate,
+    now: DateTime<Utc>,
+) -> Result<(Vec<LinkedEvent>, bool), String> {
+    let Some(service) = service(app) else {
+        return Ok((Vec::new(), false));
+    };
+    let (calendars, local_only) = service.calendars().await?;
+    if calendars.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let (fetcher, window) = (service.clone(), app.clone());
+    let fetch = tokio::spawn(async move {
+        match fetcher.refresh(REMINDER_REFRESH, now, |_| true).await {
+            Ok(true) => emit_status(&window, &fetcher).await,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(target: "shodh::calendar", error = %e, "linked calendars could not be refreshed")
+            }
+        }
+    });
+    // Late or failed, the copies held answer.
+    let _ = tokio::time::timeout(ASSISTANT_WAIT, fetch).await;
+    Ok((service.agenda(first, last).await?.events, !local_only))
+}
+
 /// After a change: windows, the reminders and the status hear of it.
 async fn changed(
     app: &AppHandle,
@@ -814,6 +846,7 @@ pub async fn linked_calendars_refresh(
         .refresh(BUTTON_PATIENCE, Utc::now(), |_| true)
         .await?;
     emit_status(&app, &state.0).await;
+    crate::notices::look_soon(&app);
     state.0.status().await
 }
 
@@ -831,7 +864,10 @@ pub async fn linked_calendar_events(
     let service = state.0.clone();
     tauri::async_runtime::spawn(async move {
         match service.refresh(PATIENCE, Utc::now(), |_| true).await {
-            Ok(true) => emit_status(&app, &service).await,
+            Ok(true) => {
+                emit_status(&app, &service).await;
+                crate::notices::look_soon(&app);
+            }
             Ok(false) => {}
             Err(e) => {
                 tracing::warn!(target: "shodh::calendar", error = %e, "linked calendars could not be refreshed")

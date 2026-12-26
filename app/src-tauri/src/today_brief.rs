@@ -24,7 +24,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::agent_session_commands::AgentSessions;
 use crate::agent_tools::proposals::{DETAIL_KIND, KINDS};
-use crate::calendar_store::{is_closed, CalendarData, CalendarStore};
+use crate::calendar_store::{is_closed, CalendarData, CalendarStore, TodoItem};
 use crate::conversation_commands::{ConversationOutline, ConversationStore, FileStamp};
 use crate::task_db::ProposalRow;
 use crate::task_risk::stored_day;
@@ -214,24 +214,26 @@ pub fn rows_of(inputs: TodayInputs) -> Vec<TodayRow> {
 
 // ── Tasks and reminders ──────────────────────────────────────────
 
-/// The user's own open tasks due on `today` and before it: those My issues lists, which is
-/// what the row opens. A task for someone else, or for Shodh, is not counted.
+/// The user's own open tasks due on `today` and before it, with the day each was due: those
+/// My issues lists, which is what the row opens. A task for someone else, or for Shodh, is
+/// not among them.
+pub fn due_tasks(data: &CalendarData, today: NaiveDate) -> Vec<(&TodoItem, NaiveDate)> {
+    data.tasks
+        .iter()
+        .filter(|task| !is_closed(&task.status) && task.owner.is_me())
+        .filter_map(|task| Some((task, stored_day(task.due_date.as_deref())?)))
+        .filter(|(_, due)| *due <= today)
+        .collect()
+}
+
+/// How many of [`due_tasks`] are due today, and how many overdue.
 pub fn tasks_due(data: &CalendarData, today: NaiveDate) -> TasksDue {
-    let mut out = TasksDue::default();
-    for task in &data.tasks {
-        if is_closed(&task.status) || !task.owner.is_me() {
-            continue;
-        }
-        let Some(due) = stored_day(task.due_date.as_deref()) else {
-            continue;
-        };
-        if due == today {
-            out.due += 1;
-        } else if due < today {
-            out.overdue += 1;
-        }
+    let tasks = due_tasks(data, today);
+    let due = tasks.iter().filter(|(_, due)| *due == today).count();
+    TasksDue {
+        due,
+        overdue: tasks.len() - due,
     }
-    out
 }
 
 /// The reminders still to ring on the day of `now` in `tz`, the next first.

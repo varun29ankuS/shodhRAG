@@ -2,18 +2,24 @@
 
 use std::sync::Mutex;
 
-use chrono::{FixedOffset, NaiveDate, TimeZone};
+use chrono::{FixedOffset, TimeZone};
 use shodh_rag::engine::store::EngineStore;
 
-use super::candidate::{ClashWith, NoticeKind};
+use super::candidate::ClashWith;
 use super::store::INTERRUPTIONS_A_DAY;
 use super::*;
 use crate::task_repeat::testing::{local, TestClock};
 
-/// A host that keeps what it was told.
+/// A host that keeps what it was told, over what the test puts in it.
 pub(super) struct FakeHost {
     pub prefs: Mutex<Option<NoticePrefs>>,
     pub notified: Mutex<Vec<(Category, String, String)>>,
+    pub calendar: Mutex<CalendarData>,
+    pub linked: Mutex<Linked>,
+    pub library: Mutex<Vec<Hit>>,
+    /// What was searched for.
+    pub searched: Mutex<Vec<String>>,
+    pub review_open: Mutex<usize>,
 }
 
 impl Default for FakeHost {
@@ -21,10 +27,16 @@ impl Default for FakeHost {
         Self {
             prefs: Mutex::new(Some(NoticePrefs::default())),
             notified: Mutex::default(),
+            calendar: Mutex::default(),
+            linked: Mutex::default(),
+            library: Mutex::default(),
+            searched: Mutex::default(),
+            review_open: Mutex::default(),
         }
     }
 }
 
+#[async_trait]
 impl NoticeHost for FakeHost {
     fn prefs(&self) -> Option<NoticePrefs> {
         self.prefs.lock().unwrap().clone()
@@ -36,6 +48,28 @@ impl NoticeHost for FakeHost {
     }
 
     fn changed(&self) {}
+
+    async fn calendar(&self) -> Result<CalendarData, String> {
+        Ok(self.calendar.lock().unwrap().clone())
+    }
+
+    async fn linked(
+        &self,
+        _first: NaiveDate,
+        _last: NaiveDate,
+        _now: DateTime<Utc>,
+    ) -> Result<Linked, String> {
+        Ok(self.linked.lock().unwrap().clone())
+    }
+
+    async fn search(&self, words: &str) -> Result<Vec<Hit>, String> {
+        self.searched.lock().unwrap().push(words.to_string());
+        Ok(self.library.lock().unwrap().clone())
+    }
+
+    async fn review_open(&self) -> usize {
+        *self.review_open.lock().unwrap()
+    }
 }
 
 pub(super) struct Env {
@@ -70,11 +104,11 @@ pub(super) fn env_at(now: DateTime<Utc>) -> Env {
 
 impl Env {
     /// Shodh closed and opened again.
-    fn restart(&mut self) {
+    pub fn restart(&mut self) {
         self.notices = start(self.dir.path(), &self.clock, &self.host);
     }
 
-    fn interruptions(&self) -> usize {
+    pub fn interruptions(&self) -> usize {
         self.host.notified.lock().unwrap().len()
     }
 }

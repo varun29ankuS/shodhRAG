@@ -24,7 +24,7 @@ export type EvidenceKind = 'task' | 'event' | 'file' | 'chat' | 'mail' | 'run';
 export interface Evidence {
   kind: EvidenceKind;
   id: string;
-  /** The conversation of a chat message, the automation of a result. */
+  /** The conversation of a chat message, the automation of a result, the linked calendar of an event. */
   parent: string | null;
   label: string;
   at: string | null;
@@ -156,7 +156,7 @@ export function evidenceLink(evidence: Evidence): { view: string; target: unknow
     case 'task':
       return { view: 'tasks', target: { kind: 'issues', taskId: evidence.id } };
     case 'event':
-      return { view: 'tasks', target: { kind: 'calendar', eventId: evidence.id, date: evidence.at ? localDay(evidence.at) : null } };
+      return { view: 'tasks', target: { kind: 'calendar', eventId: evidence.parent ? null : evidence.id, date: evidence.at ? localDay(evidence.at) : null } };
     case 'run':
       return evidence.parent ? { view: 'automations', target: { kind: 'automation', automationId: evidence.parent, runId: evidence.id } } : null;
     case 'mail':

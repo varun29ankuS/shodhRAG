@@ -47,6 +47,8 @@ jobs:
         run: cargo test --package shodh-rag-app --all-targets --no-fail-fast
       - if: matrix.what == 'test' && runner.os == 'macOS'
         run: cargo test --package shodh-rag-app --lib --no-fail-fast -- personality slack app_settings acl
+      - if: matrix.what == 'test' && runner.os == 'Linux'
+        run: cargo test --package shodh-rag --lib --no-fail-fast -- harness::model
   browser:
     name: Browser tests
     runs-on: ubuntu-latest

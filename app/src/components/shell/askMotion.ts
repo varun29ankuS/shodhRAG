@@ -7,7 +7,7 @@
  * Its width and height change as it opens. That lays out nothing but the box itself: the
  * box is contained (`.ask-box`), and what is in it has sizes of its own.
  */
-import { ANCHORS, BUTTON_HEIGHT, HOME, NEAR, TOOLBAR_RESERVE, around, boxAt, choosePlace, clearTop, distance, overlaps, panelSize } from '../../lib/dockPlacement';
+import { ANCHORS, BUTTON_HEIGHT, HOME, NEAR, TOOLBAR_RESERVE, boxAt, choosePlace, clearTop, distance, overlaps, panelSize, passes } from '../../lib/dockPlacement';
 import type { Anchor, Box, Point } from '../../lib/dockPlacement';
 import { atRest, springStep } from '../../lib/spring';
 import type { Sprung } from '../../lib/spring';
@@ -165,7 +165,7 @@ export class AskMotion {
       this.go();
       return;
     }
-    if (this.pointer && distance(this.pointer, around(this.goal, this.boxOn(next.anchor, next.top))) < NEAR) {
+    if (this.pointer && passes(this.pointer, this.goal, this.boxOn(next.anchor, next.top)) < NEAR) {
       this.due = true;
       return;
     }

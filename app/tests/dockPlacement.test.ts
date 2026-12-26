@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANCHORS, BUTTON_HEIGHT, CLEAR, EDGE, HOME, TOOLBAR_RESERVE, TOP_LIMIT, around, boxAt, choosePlace, clearTop, distance, grown, overlaps, panelSize } from '../src/lib/dockPlacement.ts';
+import { ANCHORS, BUTTON_HEIGHT, CLEAR, EDGE, HOME, NEAR, TOOLBAR_RESERVE, TOP_LIMIT, boxAt, choosePlace, clearTop, distance, grown, overlaps, panelSize, passes } from '../src/lib/dockPlacement.ts';
 import type { Anchor, Box } from '../src/lib/dockPlacement.ts';
 
 const AREA = { x: 220, y: 40, w: 1000, h: 760 };
@@ -81,12 +81,28 @@ test('it never goes where the pointer or the focus is', () => {
   assert.equal(choosePlace(HOME, places({}, [...ANCHORS])), HOME);
 });
 
-test('distance, the way between two boxes, and overlap', () => {
+test('distance and overlap', () => {
   const box = { x: 100, y: 100, w: 50, h: 40 };
   assert.equal(distance({ x: 120, y: 120 }, box), 0);
   assert.equal(distance({ x: 90, y: 120 }, box), 10);
   assert.equal(distance({ x: 153, y: 144 }, box), 5);
-  assert.deepEqual(around(box, { x: 0, y: 120, w: 10, h: 100 }), { x: 0, y: 100, w: 150, h: 120 });
   assert.equal(overlaps(box, { x: 149, y: 139, w: 5, h: 5 }), true);
   assert.equal(overlaps(box, { x: 150, y: 100, w: 5, h: 5 }), false);
+});
+
+test('only a hand on the way holds a move back, not one beside a diagonal', () => {
+  // Tasks at 1280 by 860: from under its toolbar to the empty corner across the page.
+  const view = { x: 248, y: 44, w: 1032, h: 816 };
+  const size = { w: 154, h: BUTTON_HEIGHT };
+  const top = boxAt('top-end', size, view);
+  const start = boxAt('bottom-start', size, view);
+  assert.ok(passes({ x: 764, y: 244 }, top, start) >= NEAR, 'a pointer well off the line holds it');
+  const middle = { x: (top.x + start.x) / 2 + 77, y: (top.y + start.y) / 2 + 20 };
+  assert.equal(passes(middle, top, start), 0);
+  // Along the bottom edge, and at either end.
+  const end = boxAt('bottom-end', size, view);
+  assert.equal(passes({ x: 764, y: end.y + 5 }, end, start), 0);
+  assert.equal(passes({ x: 764, y: end.y - 50 }, end, start), 50);
+  assert.equal(passes({ x: end.x + size.w + 30, y: end.y + 5 }, end, start), 30);
+  assert.equal(passes({ x: start.x - 10, y: start.y + 5 }, end, start), 10);
 });

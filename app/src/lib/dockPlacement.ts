@@ -89,11 +89,25 @@ export function distance(point: Point, box: Box): number {
   );
 }
 
-/** The smallest box around both: what is crossed on the way from one to the other. */
-export function around(a: Box, b: Box): Box {
-  const x = Math.min(a.x, b.x);
-  const y = Math.min(a.y, b.y);
-  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+/**
+ * How near a box comes to `point` on its way from `a` to `b`. Both sides are on the same
+ * spring, so it goes in a straight line: a page's diagonal passes few of the points between
+ * its corners. The distance has one lowest stretch along the way, found by thirds.
+ */
+export function passes(point: Point, a: Box, b: Box): number {
+  const at = (t: number) => distance(point, {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    w: a.w + (b.w - a.w) * t,
+    h: a.h + (b.h - a.h) * t,
+  });
+  let [from, to] = [0, 1];
+  for (let i = 0; i < 30; i += 1) {
+    const third = (to - from) / 3;
+    if (at(from + third) <= at(to - third)) to -= third;
+    else from += third;
+  }
+  return Math.min(at(0), at((from + to) / 2), at(1));
 }
 
 export function overlaps(a: Box, b: Box): boolean {

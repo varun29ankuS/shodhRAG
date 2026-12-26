@@ -332,6 +332,7 @@ pub fn run() {
             app.manage(audit_state);
             // Desktop notifications, before anything that sends one.
             app.manage(notifications::NotificationState::load(&app_data_dir));
+            notifications::start(app.handle());
 
             app.manage(search_models_commands::SearchModelsState::new(
                 model_dir.clone(),
@@ -969,6 +970,8 @@ pub fn run() {
             notifications::set_notification_preferences,
             notifications::send_test_notification,
             notifications::open_notification_settings,
+            notifications::notification_status,
+            notifications::take_notification_open,
             // Updates (Settings → Privacy)
             updater::get_update_status,
             updater::set_update_checks,

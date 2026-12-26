@@ -150,6 +150,8 @@ pub fn release_everything(app: &AppHandle, reason: &'static str) {
     // Evidence table fills held by this process go back to the queue, so the next
     // start takes them up at once.
     crate::table_commands::release_on_exit(app);
+    // A notification's buttons end with the program that answers them (bounded wait).
+    crate::notifications::shutdown(app);
     // Slack connections are closed (a close frame, bounded wait).
     crate::connectors::slack::shutdown(app);
     // Telegram polling ends (bounded wait).

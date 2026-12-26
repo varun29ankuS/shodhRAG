@@ -319,6 +319,7 @@ export const en = {
   "settings.modelSettingsSection.model": "Model",
   "settings.notificationSettings.loading": "Loading…",
   "settings.notificationSettings.notificationsNameATaskA": "Notifications name a task, a folder, a paper or a conversation, never what your documents or answers say.",
+  "settings.notificationSettings.offInSystem": "Off in system",
   "settings.notificationSettings.openSystemNotificationSettings": "Open system notification settings",
   "settings.notificationSettings.sendATestNotification": "Send a test notification",
   "settings.notificationSettings.shodhShowsADesktopNotification": "Shodh shows a desktop notification only while its window is minimised, in the tray or behind another window. While you look at it, the Inbox and the messages in the window say the same.",

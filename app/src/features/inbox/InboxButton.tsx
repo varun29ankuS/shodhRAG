@@ -10,13 +10,10 @@ import { relativeTime } from '../../utils/time';
 import { InfoPopover } from '../../components/ui/InfoPopover';
 import { acceptSuggestion, errorText, rejectSuggestion } from '../memory/api';
 import { pendingRejections } from '../memory/rejecting';
-import { parseTarget, publishTarget } from '../agent/navigation';
 import { announceApproval } from './approvalBus';
 import { approvalGuard } from '../agent/approvalGuard';
-import { normalizeViewTab } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
-import { requestSettingsSection } from '../memory/navigation';
-import { parseConnectorTarget, requestConnectorPage } from '../connectors/navigation';
+import { NOTIFICATION_OPEN_EVENT, followNotification, openLink } from './openLink';
 import {
   CHOICE_LABEL,
   EMPTY_COPY,
@@ -39,7 +36,6 @@ import {
   pointerDownCloses,
   requestGate,
   retryButton,
-  settingsSectionOf,
   tabItems,
 } from './model';
 import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate } from './model';
@@ -152,6 +148,30 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     };
   }, [load]);
 
+  // A click on a desktop notification opens what the item's Open would.
+  const hostRef = useRef({ onNavigate, onOpenConversation });
+  useEffect(() => {
+    hostRef.current = { onNavigate, onOpenConversation };
+  });
+  useEffect(() => {
+    const follow = () =>
+      followNotification(invoke, {
+        onNavigate: view => {
+          nav({ type: 'close' });
+          hostRef.current.onNavigate(view);
+        },
+        onOpenConversation: id => {
+          nav({ type: 'close' });
+          hostRef.current.onOpenConversation(id);
+        },
+        openInbox: () => nav({ type: 'open' }),
+      }).catch(err => notify.error('The notification could not be opened', { description: errorText(err) }));
+    const unlisten = listen(NOTIFICATION_OPEN_EVENT, () => void follow());
+    // The click may have come before the page was there to hear it.
+    void unlisten.then(follow, follow);
+    return () => void unlisten.then(off => off());
+  }, []);
+
   // Opening lands on Attention (panelNav) and focuses its selected row.
   useEffect(() => {
     if (open) focusRowRef.current = true;
@@ -228,22 +248,9 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     });
 
   const openItem = (item: InboxItem) => {
-    const link = item.link;
-    if (!link) return;
-    const view = normalizeViewTab(link.view);
-    const target = parseTarget(link.target);
+    if (!item.link) return;
     nav({ type: 'close' });
-    if (target?.kind === 'conversation') {
-      onOpenConversation(target.conversationId);
-      return;
-    }
-    if (target) publishTarget(target);
-    // A connector's item opens its page, at the tab it names.
-    const connectorPage = view === 'connectors' ? parseConnectorTarget(link.target) : null;
-    if (connectorPage) requestConnectorPage(connectorPage);
-    const section = settingsSectionOf(item);
-    if (section) requestSettingsSection(section);
-    if (view) onNavigate(view);
+    openLink(item.link, item.kind, { onNavigate, onOpenConversation });
   };
 
   const run = async (item: InboxItem, action: () => Promise<unknown>, failure: string) => {

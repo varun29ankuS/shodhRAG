@@ -61,7 +61,7 @@ use shodh_rag::harness::profile::AUTOMATION_MAX_TOOL_CALLS;
 use shodh_rag::harness::tools::deferred::DeferredCall;
 use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 
-use crate::notifications::Category;
+use crate::notifications::{About, Category, Offer, Open};
 
 /// The model calls one agent step plans: its tool calls and its answer.
 pub const AGENT_STEP_CALLS: u32 = AUTOMATION_MAX_TOOL_CALLS + 1;
@@ -111,6 +111,14 @@ fn approval_item(id: &str) -> String {
 
 fn hold_item(job_id: &str) -> String {
     format!("automation-hold:{job_id}")
+}
+
+/// The automation `job_id`, at its run `run_id`.
+fn automation_link(job_id: &str, run_id: Option<&str>) -> InboxLink {
+    InboxLink::new(
+        "automations",
+        Some(json!({ "kind": "automation", "automationId": job_id, "runId": run_id })),
+    )
 }
 
 fn run_item(run_id: &str) -> String {
@@ -429,7 +437,7 @@ pub trait AutomationEnv: Send + Sync {
     ) -> Result<String, String>;
     async fn post(&self, item: NewInboxItem);
     async fn resolve(&self, id: &str);
-    fn notify(&self, category: Category, title: &str, body: String);
+    fn notify(&self, category: Category, about: About, title: &str, body: String);
     fn changed(&self);
 }
 
@@ -1186,6 +1194,11 @@ impl PlaybookHandler {
         self.post_approval(job, playbook, &approval).await;
         self.env.notify(
             Category::NeedsYou,
+            About::new(
+                approval_item(&approval.id),
+                Open::link(automation_link(&job.id, Some(&approval.run_id))),
+            )
+            .offering(Offer::Review),
             &playbook.name,
             format!("{title}. Review it in Automations."),
         );
@@ -1202,14 +1215,7 @@ impl PlaybookHandler {
                 status: InboxStatus::NeedsYou,
                 title: format!("{}: {}", playbook.name, approval.title),
                 detail: None,
-                link: Some(InboxLink::new(
-                    "automations",
-                    Some(json!({
-                        "kind": "automation",
-                        "automationId": job.id,
-                        "runId": approval.run_id,
-                    })),
-                )),
+                link: Some(automation_link(&job.id, Some(&approval.run_id))),
                 data: json!({
                     "jobId": job.id,
                     "runId": approval.run_id,
@@ -1300,15 +1306,19 @@ impl JobHandler for PlaybookHandler {
                 status: InboxStatus::NeedsYou,
                 title: format!("{name} is on hold"),
                 detail: Some(why.clone()),
-                link: Some(InboxLink::new(
-                    "automations",
-                    Some(json!({ "kind": "automation", "automationId": job.id, "runId": null })),
-                )),
+                link: Some(automation_link(&job.id, None)),
                 data: json!({ "jobId": job.id, "fix": "resume", "resume": "automation", "model": model }),
             })
             .await;
-        self.env
-            .notify(Category::Problems, &format!("{name} is on hold"), why);
+        self.env.notify(
+            Category::Problems,
+            About::new(
+                hold_item(&job.id),
+                Open::link(automation_link(&job.id, None)),
+            ),
+            &format!("{name} is on hold"),
+            why,
+        );
         self.env.changed();
     }
 }
@@ -1682,15 +1692,16 @@ impl Automations {
                     status: InboxStatus::NeedsYou,
                     title: format!("{name} is on hold"),
                     detail: Some(why.to_string()),
-                    link: Some(InboxLink::new(
-                        "automations",
-                        Some(json!({ "kind": "automation", "automationId": job.id, "runId": null })),
-                    )),
+                    link: Some(automation_link(&job.id, None)),
                     data: json!({ "jobId": job.id, "fix": "resume", "resume": "automation", "model": false }),
                 })
                 .await;
             self.env.notify(
                 Category::Problems,
+                About::new(
+                    hold_item(&job.id),
+                    Open::link(automation_link(&job.id, None)),
+                ),
                 &format!("{name} is on hold"),
                 why.to_string(),
             );
@@ -2585,7 +2596,7 @@ pub(crate) mod testing {
         async fn resolve(&self, id: &str) {
             lock(&self.resolved).push(id.to_string());
         }
-        fn notify(&self, category: Category, title: &str, _body: String) {
+        fn notify(&self, category: Category, _about: About, title: &str, _body: String) {
             lock(&self.notified).push((category, title.to_string()));
         }
         fn changed(&self) {}

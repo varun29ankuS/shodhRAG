@@ -42,6 +42,45 @@ export const destructive = (stepId, preview = {}) => ({
   on: { group: 'Approval needed: Delete a task', yes: 'Approve', no: 'Deny', mark: stepId },
 });
 
+/** In the page: the calendar starts at `at` and goes on from there. Timers are the browser's own. */
+function startAt(at) {
+  const Real = Date;
+  const offset = at - Real.now();
+  window.Date = class extends Real {
+    constructor(...args) {
+      if (args.length === 0) super(Real.now() + offset);
+      else super(...args);
+    }
+    static now() {
+      return Real.now() + offset;
+    }
+  };
+}
+
+/**
+ * Opens the app over its stand-in backend, with `extra` (run in the page after it, given
+ * `arg`) for what a test adds. `context` is the browser context's options.
+ */
+export async function openApp(t, { context: options = {}, extra, arg, at } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...options });
+  context.setDefaultTimeout(15_000);
+  const page = await context.newPage();
+  const problems = [];
+  page.on('pageerror', error => problems.push(String(error)));
+  t.after(() => context.close());
+  if (at !== undefined) await page.addInitScript(startAt, at);
+  await page.addInitScript(backend);
+  if (extra) await page.addInitScript(extra, arg);
+  await page.goto(url);
+  try {
+    await page.getByText('Test chat', { exact: true }).first().waitFor();
+  } catch (error) {
+    const shown = await page.evaluate(() => document.body.innerText.slice(0, 400));
+    throw new Error(`the app did not open. Errors: ${problems.join(' | ') || 'none'}. On screen: ${shown || 'nothing'}`, { cause: error });
+  }
+  return { page, problems };
+}
+
 /** Opens the app, asks a question, and leaves its answer waiting at the first of `prompts`. */
 export async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 1300 }, hasTouch: touch });

@@ -70,6 +70,9 @@ export function backend() {
       return null;
     },
   };
+  /** For a test's own stand-ins: more commands, and the events they send. */
+  shodh.commands = commands;
+  shodh.emit = emit;
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
     plugins: { path: { sep: '/', delimiter: ':' } },

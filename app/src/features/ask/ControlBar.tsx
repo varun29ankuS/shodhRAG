@@ -87,7 +87,7 @@ export function ControlBar() {
           type="button"
           onClick={stop}
           title={tr('ask.controlBar.escStops')}
-          className={cn('inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-shodh-raised-2 px-2.5 font-medium text-shodh-text hover:bg-shodh-raised-3', FOCUS_RING)}
+          className={cn('inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-shodh-raised-2 px-2.5 font-medium text-shodh-text hover:bg-shodh-pressed', FOCUS_RING)}
         >
           <Square size={11} aria-hidden="true" />
           {tr('ask.controlBar.stop')}

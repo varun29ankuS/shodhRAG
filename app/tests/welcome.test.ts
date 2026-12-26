@@ -11,12 +11,13 @@ test('the tour opens each view once, and ends in Ask', () => {
   const views = TOUR_STOPS.map(s => s.view);
   assert.equal(new Set(views).size, views.length);
   assert.ok(views.every(v => VIEW_TABS.includes(v)));
-  assert.equal(views.at(-1), 'ask');
+  // Down the sidebar, then Ask.
+  assert.deepEqual(views, [...VIEW_TABS.filter(v => v !== 'ask' && views.includes(v)), 'ask']);
   for (const stop of TOUR_STOPS) assert.ok(stop.text().length < 80, stop.text());
 });
 
 test('the tour follows the user to another stop, and ends when they go elsewhere', () => {
-  assert.equal(stopAt('tasks'), 1);
+  assert.equal(stopAt('tasks'), 2);
   assert.equal(stopAt('settings'), null);
 });
 

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { openApp } from './harness.mjs';
 
-const STOPS = ['Library', 'Tasks', 'Automations', 'Connectors', 'Ask'];
+const STOPS = ['Library', 'Connectors', 'Tasks', 'Automations', 'Ask'];
 
 /** In the page: Shodh has found the name itself. */
 function foundName(level) {
@@ -42,6 +42,7 @@ test('Shodh greets by name, then opens each part of the app and says what it is'
       return card.left >= item.right && card.top <= middle && card.bottom >= middle
         && card.top >= 0 && card.bottom <= window.innerHeight && card.right <= window.innerWidth;
     }, name.toLowerCase());
+    assert.deepEqual(await page.locator('[data-assistant-here]').evaluateAll(all => all.map(e => e.dataset.navView)), [name.toLowerCase()], 'one item is pointed at');
     await tour.getByRole('button', { name: i === STOPS.length - 1 ? 'Start' : 'Next' }).press('Enter');
   }
   await tour.waitFor({ state: 'detached' });
@@ -79,8 +80,9 @@ test('no name is said with the personality off', async t => {
 
 for (const theme of ['light', 'dark']) {
   test(`the welcome and each stop at 760 px, ${theme}`, async t => {
-    const { page, start, tour } = await open(t, { context: { viewport: { width: 760, height: 700 }, colorScheme: theme } });
-    await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), theme === 'dark');
+    const { page, start, tour } = await open(t, { context: { viewport: { width: 760, height: 700 } } });
+    if (theme === 'light') await page.getByRole('button', { name: 'Switch to light theme' }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
     const shot = async name => {
       if (!process.env.SHOTS) return;
       mkdirSync(process.env.SHOTS, { recursive: true });

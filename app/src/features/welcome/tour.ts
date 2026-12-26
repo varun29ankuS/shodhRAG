@@ -12,12 +12,12 @@ export interface TourStop {
   text: () => string;
 }
 
-/** Ask is last: the tour ends where the user goes on. */
+/** Down the sidebar, and Ask last: the tour ends where the user goes on. */
 export const TOUR_STOPS: readonly TourStop[] = [
   { view: 'library', text: () => tr('shell.welcomeTour.library') },
+  { view: 'connectors', text: () => tr('shell.welcomeTour.connectors') },
   { view: 'tasks', text: () => tr('shell.welcomeTour.tasks') },
   { view: 'automations', text: () => tr('shell.welcomeTour.automations') },
-  { view: 'connectors', text: () => tr('shell.welcomeTour.connectors') },
   { view: 'ask', text: () => tr('shell.welcomeTour.ask') },
 ];
 

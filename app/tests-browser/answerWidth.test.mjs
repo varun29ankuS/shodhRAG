@@ -53,12 +53,13 @@ test('tables, code and diagrams are as wide as the text, however much they hold'
       while (at.parentElement && getComputedStyle(at).overflowX === 'visible') at = at.parentElement;
       return at;
     };
+    const code = [...element.querySelectorAll('*')].filter(e => e.textContent.includes('value_39')).at(-1);
     return {
       text: span(element.querySelector('p')),
-      blocks: [...element.querySelectorAll('table, pre, svg.flowchart')].map(e => [e.tagName, span(framed(e))]),
+      blocks: [...element.querySelectorAll('table, svg.flowchart'), code].map(e => [e.tagName, span(framed(e))]),
     };
   });
-  assert.ok(blocks.length >= 4, JSON.stringify(blocks));
+  assert.ok(blocks.length === 4, JSON.stringify(blocks));
   for (const [tag, [left, right]] of blocks) {
     assert.ok(left >= text[0] - 1 && right <= text[1] + 1, `${tag} from ${left} to ${right}, the text from ${text[0]} to ${text[1]}`);
   }

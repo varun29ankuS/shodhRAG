@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
 import { tr } from '../../i18n/tr';
 import { cn } from '../../lib/utils';
 import { announce } from '../../lib/announcer';
 import { insideOtherDialog } from '../../lib/escapeScope';
-import { highlightElement } from '../../lib/agentHighlight';
-import { ENTER_TRANSITION } from '../../lib/motion';
+import { ASSISTANT_HERE_ATTRIBUTE, highlightElement } from '../../lib/agentHighlight';
 import { VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import { cardTop, stopAt, TOUR_STOPS } from './tour';
@@ -46,6 +44,9 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
   const cardRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
   const [place, setPlace] = useState<{ x: number; y: number; arrow: number } | null>(null);
+  // It appears in its place, and glides from there to the next.
+  const first = useRef<number | null>(stop);
+  if (first.current !== stop) first.current = null;
   const { view, text } = TOUR_STOPS[stop];
   const last = stop === TOUR_STOPS.length - 1;
 
@@ -71,6 +72,8 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
     return () => {
       sizes.disconnect();
       window.removeEventListener('resize', measure);
+      // One item is pointed at, also when the user goes on quickly.
+      item.removeAttribute(ASSISTANT_HERE_ATTRIBUTE);
     };
   }, [view, end]);
 
@@ -97,16 +100,16 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
   }, [end]);
 
   return (
-    <motion.div
+    <div
       ref={cardRef}
       role="dialog"
       aria-label={tr('ask.welcomeCard.showAround')}
       data-testid="welcome-tour"
-      className="fixed start-0 top-0 z-[70] w-[300px] rounded-xl border border-shodh-border-strong bg-shodh-surface shadow-xl"
-      style={{ visibility: place ? 'visible' : 'hidden' }}
-      initial={false}
-      animate={place ? { x: place.x, y: place.y } : undefined}
-      transition={ENTER_TRANSITION}
+      className={cn(
+        'fixed start-0 top-0 z-[70] w-[300px] rounded-xl border border-shodh-border-strong bg-shodh-surface shadow-xl',
+        first.current === null && 'transition-transform duration-panel ease-standard',
+      )}
+      style={place ? { transform: `translate(${place.x}px, ${place.y}px)` } : { visibility: 'hidden' }}
     >
       {place && (
         <span
@@ -142,6 +145,6 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
           {last ? tr('shell.welcomeTour.start') : tr('shell.welcomeTour.next')}
         </button>
       </div>
-    </motion.div>
+    </div>
   );
 }

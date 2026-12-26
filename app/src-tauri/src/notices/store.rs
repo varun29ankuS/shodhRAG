@@ -17,11 +17,12 @@ use shodh_rag::engine::lease::timestamp;
 use shodh_rag::engine::store::parse_instant;
 
 use super::candidate::{Candidate, Evidence, Facts, NoticeKind};
+use crate::personality::Shown;
 use crate::review::sha_hex;
 
 /// The most notices a day that are also a desktop notification.
 pub(crate) const INTERRUPTIONS_A_DAY: i64 = 3;
-/// Days a notice stays in the table after its time.
+/// Days a notice stays in the table after its time: longer than a brief's line rests.
 const KEPT_DAYS: i64 = 90;
 
 /// A day on this computer: its date and when it began.
@@ -293,6 +294,36 @@ impl NoticeStore {
                                 tracing::warn!(id = %id, error = %e, "a notice could not be read");
                                 None
                             }
+                        }
+                    })
+                    .collect()
+            })
+            .map_err(db_error)
+    }
+
+    /// The lines the briefs still in the table had, each with its day.
+    pub fn brief_lines(&self) -> Result<Vec<Shown>, String> {
+        self.conn
+            .read()
+            .and_then(|conn| {
+                conn.prepare(
+                    "SELECT subject_key, facts_json FROM notice
+                      WHERE kind = ?1 AND facts_json IS NOT NULL",
+                )?
+                .query_map(params![NoticeKind::MorningBrief.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<Vec<(String, String)>, _>>()
+            })
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|(day, facts)| {
+                        let date = NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok()?;
+                        match serde_json::from_str::<Facts>(&facts).ok()? {
+                            Facts::MorningBrief {
+                                line: Some(line), ..
+                            } => Some(Shown { date, line }),
+                            _ => None,
                         }
                     })
                     .collect()

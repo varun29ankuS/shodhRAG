@@ -1,7 +1,7 @@
 /** Notices: read from an Inbox item, put into words, and their settings. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evidenceLink, evidenceWords, noticeOf, noticeWords, parseNoticeSettings, prepChoices, suggestionForm, whenWords } from '../src/features/notices/model.ts';
+import { evidenceLink, evidenceWords, lineUnder, noticeOf, noticeWords, parseNoticeSettings, prepChoices, suggestionForm, whenWords } from '../src/features/notices/model.ts';
 import type { Evidence, NoticeFacts } from '../src/features/notices/model.ts';
 import { parseTarget } from '../src/features/agent/navigation.ts';
 import { formOf } from '../src/features/automations/model.ts';
@@ -35,6 +35,22 @@ test('each kind has its words, and a count of none is left out', () => {
     title: 'Turn off Digest?',
     detail: '5 results not opened',
   });
+});
+
+test('a brief keeps its line apart from its counts, and reads without one', () => {
+  const counts = { kind: 'morning_brief', meetings: 1, due: 2, overdue: 0, mail: 0, suggestions: 0 };
+  const under = (line: unknown) => {
+    const notice = noticeOf(itemOf({ ...counts, line }));
+    assert.ok(notice);
+    assert.equal(noticeWords(notice.facts, NOW).detail, '1 meeting · 2 due', 'the counts never change');
+    return lineUnder(notice.facts);
+  };
+  assert.equal(under({ id: 'day-tea', text: 'Tea first.' }), 'Tea first.');
+  // An older brief, or a line this build cannot read: the brief stays.
+  for (const line of [undefined, null, 'Tea first.', { id: 'day-tea' }, { text: '  ' }]) assert.equal(under(line), null);
+  const other = noticeOf(itemOf({ kind: 'mail_waiting', since: AT, line: { id: 'x', text: 'No.' } }));
+  assert.ok(other);
+  assert.equal(lineUnder(other.facts), null, 'only a brief has one');
 });
 
 test('a suggestion says what it would do and when, or is not shown as one', () => {

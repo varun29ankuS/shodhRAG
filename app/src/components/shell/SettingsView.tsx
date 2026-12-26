@@ -7,6 +7,7 @@ import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
 import ReviewSettings from '../ReviewSettings';
 import NoticeSettings from '../../features/notices/NoticeSettings';
+import PersonalitySettings from '../../features/personality/PersonalitySettings';
 import ScreenSettings from '../ScreenSettings';
 import { screenReadable } from '../../features/screen/screenSettingsModel';
 import { THIS_PLATFORM } from '../../lib/startupText';
@@ -239,6 +240,7 @@ export default function SettingsView({
                   <ReviewSettings />
                   <VoiceSettings />
                   <NoticeSettings />
+                  <PersonalitySettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
                   <DesktopControlSettings />
                 </div>

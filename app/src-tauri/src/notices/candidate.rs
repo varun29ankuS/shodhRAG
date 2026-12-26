@@ -10,6 +10,7 @@ use shodh_rag::engine::schedule::Schedule;
 
 use crate::app_settings::NoticePrefs;
 use crate::notifications::Category;
+use crate::personality::BriefLine;
 
 /// Longest title or name kept in a fact, in characters.
 const MAX_TITLE_CHARS: usize = 120;
@@ -104,6 +105,9 @@ pub(crate) enum Facts {
         mail: usize,
         /// Suggestions of the daily review still open.
         suggestions: usize,
+        /// The line under the counts ([`crate::personality`]), when there is one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<BriefLine>,
     },
     MeetingPrep {
         title: String,
@@ -169,6 +173,7 @@ impl Facts {
                 overdue,
                 mail,
                 suggestions,
+                line,
             } => {
                 let parts: Vec<String> = [
                     (*meetings, "meeting", "meetings"),
@@ -181,7 +186,12 @@ impl Facts {
                 .filter(|(n, _, _)| *n > 0)
                 .map(|(n, one, many)| counted(n, one, many))
                 .collect();
-                ("Your day".to_string(), parts.join(" · "))
+                let mut body = parts.join(" · ");
+                if let Some(line) = line {
+                    body.push('\n');
+                    body.push_str(&line.text);
+                }
+                ("Your day".to_string(), body)
             }
             Self::MeetingPrep {
                 title,

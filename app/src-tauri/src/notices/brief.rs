@@ -61,6 +61,7 @@ pub(crate) fn brief<Z: TimeZone>(
         overdue,
         mail: sources.mail,
         suggestions: sources.suggestions,
+        line: None,
     };
     if meetings.is_empty() && tasks.is_empty() && sources.mail == 0 && sources.suggestions == 0 {
         return None;

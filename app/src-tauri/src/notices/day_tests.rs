@@ -6,7 +6,9 @@ use shodh_rag::harness::web::relevance::query_terms;
 use super::prep::{prep, topic};
 use super::tests::{env_at, Env};
 use super::*;
+use crate::app_settings::PersonalityLevel;
 use crate::calendar_store::{CalendarEvent, TodoItem};
+use crate::personality::BriefLine;
 use crate::task_repeat::testing::local;
 
 pub(super) fn task(id: &str, title: &str, due: &str) -> TodoItem {
@@ -44,6 +46,8 @@ pub(super) async fn facts(e: &Env) -> Vec<Facts> {
 #[tokio::test]
 async fn the_brief_counts_the_day_and_comes_once() {
     let mut e = env_at(local(2026, 12, 14, 7, 0));
+    *e.host.personality.lock().unwrap() =
+        Some(PersonalityPrefs::new(PersonalityLevel::Off, "", ""));
     {
         let mut calendar = e.host.calendar.lock().unwrap();
         calendar.tasks = vec![
@@ -66,6 +70,7 @@ async fn the_brief_counts_the_day_and_comes_once() {
         overdue: 1,
         mail: 0,
         suggestions: 2,
+        line: None,
     };
     assert_eq!(facts(&e).await, [brief.clone()]);
     assert_eq!(e.interruptions(), 1);
@@ -80,6 +85,72 @@ async fn the_brief_counts_the_day_and_comes_once() {
 
     e.clock.set(local(2026, 12, 15, 0, 0));
     assert!(facts(&e).await.is_empty(), "a day's brief ends with it");
+}
+
+fn line_of(facts: &Facts) -> Option<BriefLine> {
+    match facts {
+        Facts::MorningBrief { line, .. } => line.clone(),
+        _ => None,
+    }
+}
+
+/// One line, under the counts, the same in the Inbox, on the desktop and after a restart.
+#[tokio::test]
+async fn a_brief_has_one_line_and_keeps_it() {
+    let mut e = env_at(local(2026, 12, 14, 8, 30));
+    e.host.calendar.lock().unwrap().tasks = vec![task("t1", "Read HNSW", "2026-12-12")];
+    e.notices.look().await;
+    let shown = e.notices.shown().await.unwrap();
+    let line = line_of(&shown[0].facts).unwrap();
+    assert!(line.id.starts_with("one-"), "one task is overdue: {line:?}");
+    let detail = inbox_item(shown[0].clone(), None, None).detail.unwrap();
+    assert_eq!(detail, format!("1 overdue\n{}", line.text));
+    let told = e.host.notified.lock().unwrap()[0].2.clone();
+    assert_eq!(told, detail);
+
+    // Another name changes what comes next, not what was said.
+    *e.host.personality.lock().unwrap() = Some(PersonalityPrefs::new(
+        PersonalityLevel::Playful,
+        "Asha",
+        "Pune",
+    ));
+    e.restart();
+    e.notices.look().await;
+    assert_eq!(line_of(&facts(&e).await[0]), Some(line.clone()));
+
+    // The next day has another, also when this one was dismissed.
+    assert!(e.notices.refuse(shown[0].id.clone()).await.unwrap());
+    e.clock.set(local(2026, 12, 15, 8, 30));
+    e.notices.look().await;
+    let next = line_of(&facts(&e).await[0]).unwrap();
+    assert_ne!(next.id, line.id);
+}
+
+#[tokio::test]
+async fn a_brief_goes_without_a_line_when_the_settings_cannot_be_read() {
+    let e = env_at(local(2026, 12, 14, 8, 30));
+    *e.host.personality.lock().unwrap() = None;
+    e.host.calendar.lock().unwrap().tasks = vec![task("t1", "Send", "2026-12-14")];
+    e.notices.look().await;
+    let said = facts(&e).await;
+    assert!(matches!(
+        said[..],
+        [Facts::MorningBrief {
+            due: 1,
+            line: None,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_brief_from_before_there_were_lines_still_reads_and_none_is_written() {
+    let old =
+        r#"{"kind":"morning_brief","meetings":1,"due":2,"overdue":0,"mail":0,"suggestions":0}"#;
+    let facts: Facts = serde_json::from_str(old).unwrap();
+    assert_eq!(line_of(&facts), None);
+    assert_eq!(serde_json::to_string(&facts).unwrap(), old);
+    assert_eq!(facts.words().1, "1 meeting · 2 tasks due");
 }
 
 #[tokio::test]

@@ -43,7 +43,7 @@ import { repeatDecide, repeatGet, repeatSet } from '../tasks/repeatApi';
 import { whatsNewApi } from '../whatsNew/api';
 import { automationsApi, openNewAutomation } from '../automations/api';
 import { noticesApi } from '../notices/api';
-import { noticeOf, noticeWords, suggestionForm } from '../notices/model';
+import { lineUnder, noticeOf, noticeWords, suggestionForm } from '../notices/model';
 import type { Notice } from '../notices/model';
 import { NoticeDetails } from '../notices/NoticeDetails';
 import { useWindowedList } from '../../hooks/useWindowedList';
@@ -573,6 +573,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                   const review = isReviewWaiting(item);
                   const notice = noticeOf(item);
                   const { title, detail } = notice ? noticeWords(notice.facts, Date.now()) : item;
+                  const under = notice && lineUnder(notice.facts);
                   return (
                     <li
                       key={row.key}
@@ -606,6 +607,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                             )}
                             {item.updatedAt ? ` · ${relativeTime(item.updatedAt)}` : ''}
                           </span>
+                          {under && <span className="text-caption text-shodh-text-secondary break-words" data-testid="brief-line">{under}</span>}
                         </span>
                       </button>
                       {notice && <NoticeDetails notice={notice} tabbable={isSelected} onOpen={link => openItem({ ...item, link })} />}

@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-review', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'inbox-review', 'issue-history-review', 'today-block', 'today-empty', 'email-setup', 'email-refused', 'email-connected', 'email-tiles', 'email-send', 'connector-calendar-setup', 'connector-calendar', 'connector-calendar-error', 'connector-zotero-setup', 'connector-zotero', 'connector-zotero-error', 'tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-review', 'settings-personality', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'inbox-review', 'issue-history-review', 'inbox-brief', 'today-block', 'today-empty', 'email-setup', 'email-refused', 'email-connected', 'email-tiles', 'email-send', 'connector-calendar-setup', 'connector-calendar', 'connector-calendar-error', 'connector-zotero-setup', 'connector-zotero', 'connector-zotero-error', 'tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -86,7 +86,7 @@ test('desktop control has its scenes, its sample settings and state only while t
 
 test('Settings → Model\'s "Your own API" cards have their scenes, the sample server only in its own', () => {
   // Each scene opens Settings at Model with the sidebar shown, its card opened by a click.
-  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-review",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*"inbox-review",\s*"today-block",\s*"today-empty",\s*\];/);
+  assert.match(probe, /const SCENES_WITHOUT_CONVERSATION: &\[&str\] = &\[\s*"settings-background",\s*"settings-review",\s*"settings-personality",\s*"settings-screen",\s*"settings-control",\s*"own-api-connected",\s*"own-api-sarvam",\s*"own-api-refused",\s*"sign-in-antigravity",\s*"sign-in-antigravity-warning",\s*"built-in-model",\s*"built-in-model-downloading",\s*"built-in-model-starting",\s*"built-in-model-preparing",\s*"built-in-model-ready",\s*"built-in-model-failed",\s*"inbox-sign-in-removed",\s*"library-sharing",\s*"library-sharing-connect",\s*"task-sheet",\s*"inbox-review",\s*"inbox-brief",\s*"today-block",\s*"today-empty",\s*\];/);
   assert.match(host, /\['own-api-connected', 'custom'\],\s*\['own-api-sarvam', 'sarvam'\],\s*\['own-api-refused', 'custom'\],/);
   assert.match(host, /payload\.kind === 'show' && typeof payload\.view === 'string' && OWN_API_SCENES\.has\(payload\.view\)/);
   assert.match(host, /requestSettingsSection\('models'\);\s*window\.dispatchEvent\(new CustomEvent\('switchTab', \{ detail: 'settings' \}\)\);\s*announceModelChange\(\);/);
@@ -213,6 +213,19 @@ test("the daily review's model help has its scenes: the setting on, and the stri
   assert.match(tour, /set_sample_help\(app, data_dir, view, true\)\?;[\s\S]*captured\.exists\(\)[\s\S]*set_sample_help\(app, data_dir, view, false\)\?;/);
   assert.match(probe, /if view != "settings-review" \{\s*return Ok\(\(\)\);/);
   assert.match(probe, /sample::add_help\(&engine, &dir, &SAMPLE_HELP\)\?;/);
+});
+
+test('the personality has its scenes: its part of Settings, and a brief with its line', () => {
+  for (const scene of ['settings-personality', 'inbox-brief']) {
+    assert.ok(list('TOUR_SCENES').includes(scene), scene);
+    assert.ok(list('SCENES_WITHOUT_CONVERSATION').includes(scene), scene);
+  }
+  assert.match(host, /payload\.kind === 'show' && payload\.view === 'settings-personality'/);
+  assert.match(host, /\[data-testid="\$\{PERSONALITY_SETTINGS\}"\]`, part => part\.scrollIntoView\(\{ block: 'start' \}\)\)/);
+  assert.match(host, /const INBOX_BRIEF_SCENE = 'inbox-brief';/);
+  // Each sample is there for its own scene only.
+  const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// Shows (`on`)'));
+  assert.match(tour, /set_sample_personality\(app, data_dir, view, true\)\.await\?;[\s\S]*captured\.exists\(\)[\s\S]*set_sample_personality\(app, data_dir, view, false\)\.await\?;/);
 });
 
 test('the start screen has its scenes: Today with rows, and the offer of a new install', () => {

@@ -477,11 +477,12 @@ test('A on the Info tab never approves an approval in Attention', () => {
   assert.equal(keyAction(command!, focusZone(tabButton, panel)), null);
 });
 
-test('a press in the Why pop-up keeps the Inbox open; a press elsewhere outside closes it', () => {
+test('a press in the Why pop-up or on a notice keeps the Inbox open; a press elsewhere outside closes it', () => {
   const bell = el('bell');
   const root = box(bell, row, rowButton, tabButton, why);
   const page = el('page');
   assert.equal(pointerDownCloses(popover, root), false);
+  assert.equal(pointerDownCloses(el('undo', '[data-sonner-toaster]'), root), false, 'Undo brings an item back to the open Inbox');
   assert.equal(pointerDownCloses(row, root), false);
   assert.equal(pointerDownCloses(bell, root), false, 'the bell toggles it itself');
   assert.equal(pointerDownCloses(page, root), true);

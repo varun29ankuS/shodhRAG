@@ -55,6 +55,7 @@ import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
 import { REVIEW_SETTINGS } from '../issues/reviewAnchor';
+import { PERSONALITY_SETTINGS } from '../personality/model';
 import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
 import { CONTROL_SETTINGS } from '../../components/DesktopControlSettings';
 import { requestSettingsSection } from '../memory/navigation';
@@ -188,6 +189,9 @@ const INBOX_SCENE = 'inbox-sign-in-removed';
 
 /** The scene of the Inbox's daily review item (`launch_probe::TOUR_SCENES`). */
 const INBOX_REVIEW_SCENE = 'inbox-review';
+
+/** The scene of the Inbox's morning brief (`launch_probe::TOUR_SCENES`). */
+const INBOX_BRIEF_SCENE = 'inbox-brief';
 
 /** The Inbox's bell while its panel is open (`features/inbox/InboxButton.tsx`). */
 const OPEN_INBOX_BELL = 'button[title="Inbox"][aria-expanded="true"]';
@@ -562,6 +566,21 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${REVIEW_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-personality') {
+        // Settings at its Personality part, the same way.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current(`[data-testid="${PERSONALITY_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && LIBRARY_SHARING_SCENES.has(payload.view)) {
         // Settings → Tools & connections at Library sharing, with Claude Code's Connect clicked or not.
         reviewRef.current?.close();
@@ -627,8 +646,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || CONNECTOR_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
-        // Settings → Model's sign-ins or built-in model, a connector's page, or the Inbox on the removed sign-ins' notice or the daily review.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || CONNECTOR_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_BRIEF_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, a connector's page, or the Inbox on the removed sign-ins' notice, the morning brief or the daily review.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -641,7 +660,7 @@ export function LaunchProbeHost(): null {
         }
         if (payload.view === INBOX_SCENE) {
           if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
-        } else if (payload.view === INBOX_REVIEW_SCENE) {
+        } else if (payload.view === INBOX_BRIEF_SCENE || payload.view === INBOX_REVIEW_SCENE) {
           // A panel left open was closed above, so it opens on Attention.
           window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
         } else if (CONNECTOR_SCENES.has(payload.view)) {

@@ -87,6 +87,7 @@ Shodh checks for updates once a day and installs one only when you choose to. Up
 ## Privacy
 
 - **Your documents** (their text, OCR results and embeddings) stay on your computer. Indexing makes no network calls.
+- **Your name and city** for greetings: Shodh reads your first name from your computer's account and asks your system's location service where you are, at most once a day. It keeps only the city's name and the day, never your position, and does not tell a cloud model either one unless you type it in Settings.
 - **Your questions, and the passages retrieved to answer them,** go to the model provider you choose, with workspace instructions and any memories recalled for that answer. With a local model and web access off, they stay on your computer.
 - **Other connections** happen only for features you use: web search, paper lookups, model downloads, the update check, and the Slack, Telegram, GitHub, email and phone connections once you set them up. If you turn on **Find waiting mail**, Shodh looks in your mailbox about once an hour; what it finds stays on your computer. Tally is read on this computer only. With a cloud provider, the agent runtime has also been observed fetching public model metadata from its catalog.
 - **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models and the update check.

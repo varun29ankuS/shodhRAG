@@ -360,6 +360,8 @@ pub struct Notices {
     open: AtomicBool,
     /// What the open mail notices' cards show, by notice id: kept here and nowhere else.
     mail_words: Mutex<HashMap<String, mail::Words>>,
+    /// Those were looked up once before the hour was over, as after a start: not twice.
+    words_sought: AtomicBool,
     /// There is a mailbox to look in: only then are its notices known to be so, and shown.
     mail_on: AtomicBool,
     /// Held from asking for the mailbox to what came of it: a refused sign-in is not tried a
@@ -381,6 +383,7 @@ impl Notices {
             host,
             open: AtomicBool::new(false),
             mail_words: Mutex::default(),
+            words_sought: AtomicBool::new(false),
             mail_on: AtomicBool::new(false),
             mail_use: tokio::sync::Mutex::default(),
         })
@@ -722,6 +725,7 @@ impl Notices {
         }
         let (Some(prefs), Some(mailbox)) = (prefs, mailbox) else {
             self.words_of_mail().clear();
+            self.words_sought.store(false, Ordering::SeqCst);
             self.stored(|store, _| store.forget_written_to(None))
                 .await?;
             return Ok(None);
@@ -742,7 +746,9 @@ impl Notices {
         let mark = look.clone();
         let looked = self.stored(move |store, _| store.looked_at(&mark)).await?;
         // After a start the cards have no words: they are looked up again.
-        let wordless = !open.is_empty() && self.words_of_mail().is_empty();
+        let wordless = !open.is_empty()
+            && self.words_of_mail().is_empty()
+            && !self.words_sought.swap(true, Ordering::SeqCst);
         if let Some(looked) = looked.filter(|at| !wordless && *at <= now && now - *at < every) {
             return Ok(Some(looked + every));
         }

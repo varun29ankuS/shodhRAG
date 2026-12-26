@@ -383,6 +383,21 @@ async fn a_passing_problem_is_tried_again_an_hour_later_and_not_before() {
     assert_eq!(waiting(&e).await.len(), 1);
 }
 
+/// After a start the cards' words are looked up before the hour is over, but once.
+#[tokio::test]
+async fn a_failed_look_for_the_words_is_not_repeated_within_the_hour() {
+    let (mut e, mail) = env(vec![letter(7, 10)]);
+    e.notices.look_at_mail().await;
+    assert_eq!(waiting(&e).await.len(), 1);
+    e.restart();
+    *mail.fails.lock().unwrap() = Some(MailError::Offline);
+    let before = *mail.asked.lock().unwrap();
+    e.notices.look_at_mail().await;
+    e.notices.look_at_mail().await;
+    e.notices.look_at_mail().await;
+    assert_eq!(*mail.asked.lock().unwrap(), before + 1);
+}
+
 #[tokio::test]
 async fn mail_is_shown_only_while_shodh_may_look_and_comes_back_with_its_words() {
     let (mut e, mail) = env(vec![letter(7, 10)]);

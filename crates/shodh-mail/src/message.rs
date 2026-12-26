@@ -160,17 +160,22 @@ pub fn headers(raw: &[u8]) -> Headers {
 /// that cannot be parsed counts as such: nobody is asked to answer it.
 pub fn is_automatic(raw: &[u8]) -> bool {
     with_parsed(raw, true, |parsed| {
-        parsed.headers_raw().any(|(name, value)| {
-            // The value's first word, without what may follow it: `auto-replied; owner=...`.
-            let value = value.trim().to_ascii_lowercase();
-            let word = value.split([';', ' ', '\t', '(']).next().unwrap_or("");
-            match name.trim().to_ascii_lowercase().as_str() {
-                "list-unsubscribe" | "list-id" => true,
-                "precedence" => matches!(word, "bulk" | "list" | "junk"),
-                "auto-submitted" => word != "no",
-                _ => false,
-            }
-        })
+        // By name alone: a list's own name may be in any charset.
+        let of_a_list = parsed.headers().iter().any(|header| {
+            let name = header.name.as_str();
+            name.eq_ignore_ascii_case("List-Id") || name.eq_ignore_ascii_case("List-Unsubscribe")
+        });
+        of_a_list
+            || parsed.headers_raw().any(|(name, value)| {
+                // The value's first word, without what may follow it: `auto-replied; owner=...`.
+                let value = value.trim().to_ascii_lowercase();
+                let word = value.split([';', ' ', '\t', '(']).next().unwrap_or("");
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "precedence" => matches!(word, "bulk" | "list" | "junk"),
+                    "auto-submitted" => word != "no",
+                    _ => false,
+                }
+            })
     })
     .unwrap_or(true)
 }
@@ -431,6 +436,9 @@ mod tests {
         ] {
             assert!(!is_automatic(&with(header)), "{header}");
         }
+        let mut latin = msg("From: a@example.com\nList-Id: Caf");
+        latin.extend(b"\xe9 <cafe.example.com>\r\n\r\nHello\r\n");
+        assert!(is_automatic(&latin), "a name in an old charset");
         let said = msg("From: a@example.com\n\nList-Id: <in.the.text>\n");
         assert!(!is_automatic(&said), "what the text says is no header");
         assert!(is_automatic(b""), "what cannot be read");

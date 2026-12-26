@@ -1,0 +1,38 @@
+name: Notices model spike
+on:
+  push:
+    branches: [spike/notices-model]
+permissions:
+  contents: read
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        order: [0, 1, 2]
+        model:
+          - { id: 2b, repo: unsloth/Qwen3.5-2B-GGUF, rev: f6d5376be1edb4d416d56da11e5397a961aca8ae, file: Qwen3.5-2B-Q4_K_M.gguf, sha: aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 }
+          - { id: 4b, repo: ggml-org/Qwen3.5-4B-GGUF, rev: 8d43d974efc48399cb58957ad49c8b26bf5a109c, file: Qwen3.5-4B-Q4_K_M.gguf, sha: 217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14 }
+          - { id: 9b, repo: unsloth/Qwen3.5-9B-GGUF, rev: 3885219b6810b007914f3a7950a8d1b469d598a5, file: Qwen3.5-9B-Q4_K_M.gguf, sha: 03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8 }
+    env:
+      URL: https://huggingface.co/${{ matrix.model.repo }}/resolve/${{ matrix.model.rev }}/${{ matrix.model.file }}
+      SHA: ${{ matrix.model.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: |
+          curl -fsSL --retry 3 -o engine.tgz https://github.com/ggml-org/llama.cpp/releases/download/b13642/llama-b13642-bin-ubuntu-vulkan-x64.tar.gz
+          echo "67486149d89cde5212721e86f3fb8fa10a6f9355162f908f5e93db69fb76d1bc  engine.tgz" | sha256sum -c
+          mkdir engine && tar xzf engine.tgz -C engine
+          curl -fsSL --retry 3 -o model.gguf "$URL"
+          echo "$SHA  model.gguf" | sha256sum -c
+          sudo apt-get install -y -q libvulkan1 libgomp1 > /dev/null
+      - run: |
+          server=$(find engine -name llama-server -type f | head -1)
+          LD_LIBRARY_PATH=$(dirname "$server") node run.mjs "$server" model.gguf ${{ matrix.order }} 2> server.log || { tail -40 server.log; exit 1; }
+          cat out.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.model.id }}-order${{ matrix.order }}
+          path: out.jsonl

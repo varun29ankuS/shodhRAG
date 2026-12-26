@@ -2799,14 +2799,21 @@ async fn start_attempt(
         },
         crate::connectors::tally::usable(&settings),
     );
-    let personality = crate::personality::is_own_chat(Chat {
+    let chat = Chat {
         origin,
         side_thread: parent_conversation_id.is_some(),
         automation: automation.is_some(),
         code: code_folder.is_some(),
-    })
-    .then(|| crate::personality::passage(&settings.personality))
-    .flatten();
+    };
+    let personality = crate::personality::is_own_chat(chat)
+        .then(|| {
+            // What Shodh found itself is for a model on this computer alone.
+            let found = crate::personality::may_say_found(chat, on_device, &model_arg)
+                .then(|| crate::personality::automatic(&app_data_dir))
+                .unwrap_or_default();
+            crate::personality::passage(&settings.personality, &found)
+        })
+        .flatten();
     // Turning control on or off, connecting a mailbox or Tally, or another personality,
     // name or city starts the next answer's session anew.
     let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint)
@@ -2959,7 +2966,7 @@ async fn start_attempt(
                 books,
             );
             // Side threads and automations have prompts of their own, each used once. The
-            // personality is not in the fixed text: it holds what the user typed, comes after
+            // personality is not in the fixed text: it holds the user's name and city, comes after
             // that text and is read with the question, so another name reads none of it anew.
             if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
                 prefix = Some(Arc::new(fixed));
@@ -5461,7 +5468,7 @@ mod tests {
         let base = || "The rules.".to_string();
         let with = |level, instructions| {
             let prefs = PersonalityPrefs::new(level, "Asha", "Pune");
-            let passage = crate::personality::passage(&prefs);
+            let passage = crate::personality::passage(&prefs, &Default::default());
             session_prompt(base(), passage.as_deref(), instructions)
         };
         assert_eq!(with(PersonalityLevel::Off, None), base());

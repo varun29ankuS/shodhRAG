@@ -65,6 +65,7 @@
     "notice_settings_set": { "excluded": "What Shodh says by itself, and when it interrupts, is the user's decision." },
     "personality_get": { "excluded": "Shows Settings → General's Personality; how Shodh talks to the user is a user-only setting." },
     "personality_set": { "excluded": "How Shodh talks to the user, and what it calls them, is the user's decision." },
+    "open_location_settings": { "excluded": "Opens the operating system's location settings for the user to allow Shodh; changing system settings is the user's call about their computer." },
     "notice_dismiss": { "excluded": "The user's No to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_accept": { "excluded": "The user's Yes to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_result_opened": { "excluded": "Records that the user has an automation's result before them; the assistant reading one is not that." },

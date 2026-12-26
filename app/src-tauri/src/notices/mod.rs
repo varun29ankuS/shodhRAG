@@ -166,7 +166,11 @@ impl NoticeHost for AppHost {
     fn personality(&self) -> Option<PersonalityPrefs> {
         let dir = crate::profile::app_data_dir(&self.app).ok()?;
         match SettingsStore::in_dir(&dir).load() {
-            Ok(settings) => Some(settings.personality),
+            // The brief stays on this computer, so it may have what Shodh found itself.
+            Ok(settings) => {
+                let found = personality::automatic(&dir);
+                Some(personality::with_found(&settings.personality, &found))
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "settings unreadable; the brief goes without a line");
                 None

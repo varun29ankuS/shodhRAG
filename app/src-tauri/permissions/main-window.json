@@ -236,6 +236,7 @@
           "notice_settings_get",
           "notice_settings_set",
           "notification_status",
+          "open_location_settings",
           "open_notification_settings",
           "optimize_storage",
           "paper_alert_create",

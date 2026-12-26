@@ -176,6 +176,11 @@ fn window_state(app: &AppHandle) -> WindowState {
     }
 }
 
+/// Whether the user has Shodh's main window in front of them.
+pub(crate) fn in_front(app: &AppHandle) -> bool {
+    matches!(window_state(app), WindowState::Focused)
+}
+
 /// Longest body text taken from a name or label.
 const MAX_NAME_CHARS: usize = 80;
 

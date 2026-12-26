@@ -1240,6 +1240,7 @@ pub fn run() {
             // How Shodh talks to the user (personality/)
             personality_commands::personality_get,
             personality_commands::personality_set,
+            personality_commands::open_location_settings,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,

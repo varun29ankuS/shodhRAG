@@ -310,7 +310,7 @@ impl SlackCredentialStore for KeyringCredentials {
 
 /// The OS account's display name ("Ada Lovelace"), when the OS keeps one: never to appear
 /// in Slack. Read once.
-fn os_display_name() -> Option<String> {
+pub(crate) fn os_display_name() -> Option<String> {
     static NAME: OnceLock<Option<String>> = OnceLock::new();
     NAME.get_or_init(read_os_display_name).clone()
 }
@@ -334,7 +334,15 @@ fn read_os_display_name() -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-#[cfg(not(windows))]
+/// macOS keeps people in its own directory: `/etc/passwd` has only the system's accounts.
+#[cfg(target_os = "macos")]
+fn read_os_display_name() -> Option<String> {
+    let name = objc2_foundation::NSFullUserName().to_string();
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_os_display_name() -> Option<String> {
     let user = std::env::var("USER").ok()?;
     let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
@@ -343,7 +351,7 @@ fn read_os_display_name() -> Option<String> {
 
 /// The display name of `user` in an `/etc/passwd` text (the first part of the GECOS
 /// field).
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 fn passwd_display_name(passwd: &str, user: &str) -> Option<String> {
     passwd.lines().find_map(|line| {
         let fields: Vec<&str> = line.split(':').collect();

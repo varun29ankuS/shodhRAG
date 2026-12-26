@@ -61,7 +61,7 @@ use shodh_rag::harness::profile::AUTOMATION_MAX_TOOL_CALLS;
 use shodh_rag::harness::tools::deferred::DeferredCall;
 use shodh_rag::inbox::{InboxKind, InboxLink, InboxStatus, NewInboxItem};
 
-use crate::notifications::Category;
+use crate::notifications::{About, Category, Offer, Open};
 
 /// The model calls one agent step plans: its tool calls and its answer.
 pub const AGENT_STEP_CALLS: u32 = AUTOMATION_MAX_TOOL_CALLS + 1;
@@ -96,6 +96,8 @@ pub const MODEL_RETRY_MINUTES: i64 = 15;
 pub const SHORT_LIMIT_SECS: i64 = 60;
 /// Runs a list or a page reads.
 pub const RUNS_SHOWN: usize = 20;
+/// How the summary of a run begins that took the last one's result: there is no new one.
+pub const NOTHING_NEW: &str = "Nothing new since the last run.";
 
 /// Emitted when an automation or one of its runs changed (the view refreshes).
 pub const AUTOMATIONS_CHANGED_EVENT: &str = "automations-changed";
@@ -111,6 +113,14 @@ fn approval_item(id: &str) -> String {
 
 fn hold_item(job_id: &str) -> String {
     format!("automation-hold:{job_id}")
+}
+
+/// The automation `job_id`, at its run `run_id`.
+fn automation_link(job_id: &str, run_id: Option<&str>) -> InboxLink {
+    InboxLink::new(
+        "automations",
+        Some(json!({ "kind": "automation", "automationId": job_id, "runId": run_id })),
+    )
 }
 
 fn run_item(run_id: &str) -> String {
@@ -138,6 +148,12 @@ pub struct Playbook {
     /// tools: one model call, and nothing it reads leaves the computer but that call.
     #[serde(default)]
     pub answer_only: bool,
+    /// Shodh suggested it: it runs with a model on this computer only, whatever the
+    /// automations' model is, unless the user allows a cloud one for these
+    /// ([`AutomationEnv::allows_cloud`]). Only [`Automations::create_on_laptop`] sets it, and
+    /// no edit takes it off.
+    #[serde(default)]
+    pub laptop_only: bool,
 }
 
 impl Playbook {
@@ -321,6 +337,8 @@ pub struct AgentRequest {
     pub planned: u32,
     /// The agent has no tools: it answers from the instruction alone.
     pub answer_only: bool,
+    /// Refused by a session whose model is off this computer.
+    pub laptop_only: bool,
 }
 
 /// A source of a workspace and when it last changed.
@@ -400,6 +418,11 @@ pub trait CallMeter: Send + Sync {
 pub trait AutomationEnv: Send + Sync {
     /// The automations' model now, checked.
     fn run_model(&self) -> Result<RunModel, ModelBlock>;
+    /// The model on this computer an automation that is [`Playbook::laptop_only`] runs with;
+    /// `None` when there is none.
+    fn laptop_model(&self) -> Option<RunModel>;
+    /// The user let those automations use the automations' model wherever it is.
+    fn allows_cloud(&self) -> bool;
     /// Whether one of the user's own answers is running.
     fn user_answering(&self) -> bool;
     /// Until when automations on `pool` wait after a rate limit or used-up quota.
@@ -429,8 +452,77 @@ pub trait AutomationEnv: Send + Sync {
     ) -> Result<String, String>;
     async fn post(&self, item: NewInboxItem);
     async fn resolve(&self, id: &str);
-    fn notify(&self, category: Category, title: &str, body: String);
+    fn notify(&self, category: Category, about: About, title: &str, body: String);
     fn changed(&self);
+}
+
+/// A run waits: until when, and for what. Never a failure, so never an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GateWait {
+    pub at: DateTime<Utc>,
+    pub reason: WaitReason,
+}
+
+/// The chat rules and the provider's reset, before `run` spends `planned_calls` calls of
+/// `model`: when it waits, how. Every kind of background work that calls the automations'
+/// model asks this first.
+pub(crate) async fn chat_first_gate(
+    env: &dyn AutomationEnv,
+    run: &Run,
+    model: &RunModel,
+    planned_calls: u32,
+    now: DateTime<Utc>,
+) -> Option<GateWait> {
+    if let Some(until) = env.cooldown(&model.pool).filter(|u| *u > now) {
+        post_yield(env, until).await;
+        return Some(GateWait {
+            at: until,
+            reason: WaitReason::Quota,
+        });
+    }
+    // The user asked for this run now: it does not wait for their chat.
+    if run.trigger == Trigger::Manual || !model.shares_chat {
+        return None;
+    }
+    if env.user_answering() {
+        return Some(GateWait {
+            at: now + TimeDelta::seconds(YIELD_RECHECK_SECS),
+            reason: WaitReason::Yield,
+        });
+    }
+    if model.pool == FREE_POOL {
+        if let Some(today) = env.pool_today(&model.pool).await {
+            let left = FREE_DAILY_LIMIT.saturating_sub(today.used);
+            let reserve = today.busiest_chat.max(1);
+            if left < planned_calls.saturating_add(reserve) {
+                let until = next_utc_midnight(now);
+                post_yield(env, until).await;
+                return Some(GateWait {
+                    at: until,
+                    reason: WaitReason::Quota,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// The one Info item that says automations wait so chat keeps working (updated, never
+/// repeated).
+async fn post_yield(env: &dyn AutomationEnv, until: DateTime<Utc>) {
+    env.post(NewInboxItem {
+        id: YIELD_ITEM.to_string(),
+        kind: InboxKind::Automation,
+        status: InboxStatus::Working,
+        title: "Automations paused so your chat keeps working".to_string(),
+        detail: Some(format!(
+            "They go on after {}.",
+            until.with_timezone(&Local).format("%H:%M")
+        )),
+        link: Some(InboxLink::new("automations", None)),
+        data: json!({ "paused": "chat", "resumesAt": until.to_rfc3339() }),
+    })
+    .await;
 }
 
 /// The first line of an answer, short: a run's summary.
@@ -676,62 +768,6 @@ impl PlaybookHandler {
         }
     }
 
-    /// The chat rules and the provider's reset, before an agent step.
-    async fn wait_before(&self, run: &Run, model: &RunModel) -> Option<Handled> {
-        let now = self.engine.now();
-        if let Some(until) = self.env.cooldown(&model.pool).filter(|u| *u > now) {
-            self.post_yield(until).await;
-            return Some(Handled::Defer {
-                at: until,
-                reason: WaitReason::Quota,
-            });
-        }
-        // The user asked for this run now: it does not wait for their chat.
-        if run.trigger == Trigger::Manual || !model.shares_chat {
-            return None;
-        }
-        if self.env.user_answering() {
-            return Some(Handled::Defer {
-                at: now + TimeDelta::seconds(YIELD_RECHECK_SECS),
-                reason: WaitReason::Yield,
-            });
-        }
-        if model.pool == FREE_POOL {
-            if let Some(today) = self.env.pool_today(&model.pool).await {
-                let left = FREE_DAILY_LIMIT.saturating_sub(today.used);
-                let reserve = today.busiest_chat.max(1);
-                if left < AGENT_STEP_CALLS.saturating_add(reserve) {
-                    let until = next_utc_midnight(now);
-                    self.post_yield(until).await;
-                    return Some(Handled::Defer {
-                        at: until,
-                        reason: WaitReason::Quota,
-                    });
-                }
-            }
-        }
-        None
-    }
-
-    /// The one Info item that says automations wait so chat keeps working (updated,
-    /// never repeated).
-    async fn post_yield(&self, until: DateTime<Utc>) {
-        self.env
-            .post(NewInboxItem {
-                id: YIELD_ITEM.to_string(),
-                kind: InboxKind::Automation,
-                status: InboxStatus::Working,
-                title: "Automations paused so your chat keeps working".to_string(),
-                detail: Some(format!(
-                    "They go on after {}.",
-                    until.with_timezone(&Local).format("%H:%M")
-                )),
-                link: Some(InboxLink::new("automations", None)),
-                data: json!({ "paused": "chat", "resumesAt": until.to_rfc3339() }),
-            })
-            .await;
-    }
-
     async fn after_approval(&self, job: &Job, playbook: &Playbook, approval: Approval) -> Handled {
         let now = self.engine.now();
         match approval.decision {
@@ -917,9 +953,7 @@ impl PlaybookHandler {
             match blocking(move || store.cached(&job_id, &input_key)).await {
                 Ok(Some(cached)) => {
                     let before = cached["summary"].as_str().unwrap_or("").to_string();
-                    let summary = format!("Nothing new since the last run. {before}")
-                        .trim()
-                        .to_string();
+                    let summary = format!("{NOTHING_NEW} {before}").trim().to_string();
                     self.put_step(
                         &run.id,
                         agent_idx,
@@ -947,7 +981,20 @@ impl PlaybookHandler {
                 Err(e) => tracing::warn!(error = %e, "a step's cached result could not be read"),
             }
         }
-        let model = match self.env.run_model() {
+        let laptop_only = playbook.laptop_only && !self.env.allows_cloud();
+        let chosen = if laptop_only {
+            match self.env.laptop_model() {
+                Some(model) => Ok(model),
+                None => {
+                    return Handled::Skipped {
+                        summary: "Skipped: no model on this computer.".to_string(),
+                    }
+                }
+            }
+        } else {
+            self.env.run_model()
+        };
+        let model = match chosen {
             Ok(model) => model,
             Err(ModelBlock::LocalOnly) => {
                 return Handled::Skipped {
@@ -972,8 +1019,14 @@ impl PlaybookHandler {
                 }
             }
         };
-        if let Some(wait) = self.wait_before(run, &model).await {
-            return wait;
+        let now = self.engine.now();
+        if let Some(wait) =
+            chat_first_gate(self.env.as_ref(), run, &model, AGENT_STEP_CALLS, now).await
+        {
+            return Handled::Defer {
+                at: wait.at,
+                reason: wait.reason,
+            };
         }
         let store = self.engine.store().clone();
         let id = run.id.clone();
@@ -1004,6 +1057,7 @@ impl PlaybookHandler {
             model: model.model.clone(),
             planned,
             answer_only: playbook.answer_only,
+            laptop_only,
         };
         if let Err(e) = self.env.prepare_conversation(&request).await {
             return Handled::Transient {
@@ -1167,6 +1221,11 @@ impl PlaybookHandler {
         self.post_approval(job, playbook, &approval).await;
         self.env.notify(
             Category::NeedsYou,
+            About::new(
+                approval_item(&approval.id),
+                Open::link(automation_link(&job.id, Some(&approval.run_id))),
+            )
+            .offering(Offer::Review),
             &playbook.name,
             format!("{title}. Review it in Automations."),
         );
@@ -1183,14 +1242,7 @@ impl PlaybookHandler {
                 status: InboxStatus::NeedsYou,
                 title: format!("{}: {}", playbook.name, approval.title),
                 detail: None,
-                link: Some(InboxLink::new(
-                    "automations",
-                    Some(json!({
-                        "kind": "automation",
-                        "automationId": job.id,
-                        "runId": approval.run_id,
-                    })),
-                )),
+                link: Some(automation_link(&job.id, Some(&approval.run_id))),
                 data: json!({
                     "jobId": job.id,
                     "runId": approval.run_id,
@@ -1281,15 +1333,19 @@ impl JobHandler for PlaybookHandler {
                 status: InboxStatus::NeedsYou,
                 title: format!("{name} is on hold"),
                 detail: Some(why.clone()),
-                link: Some(InboxLink::new(
-                    "automations",
-                    Some(json!({ "kind": "automation", "automationId": job.id, "runId": null })),
-                )),
+                link: Some(automation_link(&job.id, None)),
                 data: json!({ "jobId": job.id, "fix": "resume", "resume": "automation", "model": model }),
             })
             .await;
-        self.env
-            .notify(Category::Problems, &format!("{name} is on hold"), why);
+        self.env.notify(
+            Category::Problems,
+            About::new(
+                hold_item(&job.id),
+                Open::link(automation_link(&job.id, None)),
+            ),
+            &format!("{name} is on hold"),
+            why,
+        );
         self.env.changed();
     }
 }
@@ -1347,6 +1403,8 @@ pub struct AutomationView {
     pub trigger: Option<EventTrigger>,
     /// Its agent answers from what the run gives it, with no tools.
     pub answer_only: bool,
+    /// It runs with a model on this computer only.
+    pub laptop_only: bool,
     /// When it runs, in words.
     pub when: String,
     pub next_due_at: Option<String>,
@@ -1453,6 +1511,7 @@ impl Automations {
             when: when_text(job.schedule.as_ref(), trigger.as_ref()),
             planned_calls: playbook.planned(),
             answer_only: playbook.answer_only,
+            laptop_only: playbook.laptop_only,
             id: job.id,
             name: playbook.name,
             instruction: playbook.instruction,
@@ -1499,6 +1558,26 @@ impl Automations {
         created_by: CreatedBy,
         provenance: Value,
     ) -> Result<AutomationView, String> {
+        self.save_new(draft, created_by, provenance, false)
+    }
+
+    /// Saves an automation Shodh suggested and the user said yes to: it runs with a model on
+    /// this computer only ([`Playbook::laptop_only`]).
+    pub fn create_on_laptop(
+        &self,
+        draft: Draft,
+        provenance: Value,
+    ) -> Result<AutomationView, String> {
+        self.save_new(draft, CreatedBy::User, provenance, true)
+    }
+
+    fn save_new(
+        &self,
+        draft: Draft,
+        created_by: CreatedBy,
+        provenance: Value,
+        laptop_only: bool,
+    ) -> Result<AutomationView, String> {
         let draft = draft.checked()?;
         let count = self
             .engine
@@ -1518,6 +1597,7 @@ impl Automations {
             workspace_id: draft.workspace_id,
             revision: 1,
             answer_only: draft.answer_only,
+            laptop_only,
         };
         let trigger = draft.trigger;
         let job = self
@@ -1663,15 +1743,16 @@ impl Automations {
                     status: InboxStatus::NeedsYou,
                     title: format!("{name} is on hold"),
                     detail: Some(why.to_string()),
-                    link: Some(InboxLink::new(
-                        "automations",
-                        Some(json!({ "kind": "automation", "automationId": job.id, "runId": null })),
-                    )),
+                    link: Some(automation_link(&job.id, None)),
                     data: json!({ "jobId": job.id, "fix": "resume", "resume": "automation", "model": false }),
                 })
                 .await;
             self.env.notify(
                 Category::Problems,
+                About::new(
+                    hold_item(&job.id),
+                    Open::link(automation_link(&job.id, None)),
+                ),
                 &format!("{name} is on hold"),
                 why.to_string(),
             );
@@ -1791,6 +1872,7 @@ impl Automations {
             name: playbook.name,
             conversation_id: conversation_of(&run.id),
             answer_only: playbook.answer_only,
+            laptop_only: playbook.laptop_only,
             instruction: playbook.instruction,
             workspace_id: playbook.workspace_id,
             model: None,
@@ -2460,6 +2542,10 @@ pub(crate) mod testing {
     #[derive(Default)]
     pub struct FakeEnv {
         pub model: Mutex<Option<Result<RunModel, ModelBlock>>>,
+        /// The model on this computer (`None`: there is none), and whether a cloud one may
+        /// stand in for it.
+        pub laptop: Mutex<Option<RunModel>>,
+        pub cloud_allowed: Mutex<bool>,
         pub answering: Mutex<bool>,
         pub cooldowns: Mutex<HashMap<String, DateTime<Utc>>>,
         pub pool: Mutex<Option<PoolToday>>,
@@ -2512,6 +2598,12 @@ pub(crate) mod testing {
             lock(&self.model)
                 .clone()
                 .unwrap_or_else(|| Ok(Self::free_model()))
+        }
+        fn laptop_model(&self) -> Option<RunModel> {
+            lock(&self.laptop).clone()
+        }
+        fn allows_cloud(&self) -> bool {
+            *lock(&self.cloud_allowed)
         }
         fn user_answering(&self) -> bool {
             *lock(&self.answering)
@@ -2566,7 +2658,7 @@ pub(crate) mod testing {
         async fn resolve(&self, id: &str) {
             lock(&self.resolved).push(id.to_string());
         }
-        fn notify(&self, category: Category, title: &str, _body: String) {
+        fn notify(&self, category: Category, _about: About, title: &str, _body: String) {
             lock(&self.notified).push((category, title.to_string()));
         }
         fn changed(&self) {}
@@ -2580,6 +2672,7 @@ mod tests {
     use crate::task_repeat::testing::TestClock;
     use chrono::{NaiveTime, TimeZone};
     use shodh_rag::engine::store::EngineStore;
+    use shodh_rag::harness::model_catalog::ProviderId;
     use shodh_rag::harness::RiskTier;
 
     struct Env {
@@ -3117,6 +3210,63 @@ mod tests {
                 .failure_streak,
             0
         );
+    }
+
+    #[tokio::test]
+    async fn an_automation_shodh_suggested_refuses_a_cloud_model() {
+        let e = env();
+        *e.env.model.lock().unwrap() = Some(Ok(RunModel {
+            model: Some(ModelRef {
+                provider: ProviderId::OpenRouter,
+                model: "cloud".into(),
+            }),
+            pool: "openrouter".into(),
+            shares_chat: false,
+        }));
+        let made = e
+            .automations
+            .create_on_laptop(draft(None), json!({ "via": "notice" }))
+            .unwrap();
+        assert!(made.laptop_only);
+        let run = run_now(&e, &made.id).await;
+        assert_eq!(run.state, RunState::Skipped);
+        assert_eq!(e.env.requests(), 0, "nothing was sent");
+
+        // An edit does not take the limit off.
+        let edited = e.automations.update(&made.id, draft(None)).unwrap();
+        assert!(edited.laptop_only);
+
+        let on_laptop = RunModel {
+            model: Some(ModelRef {
+                provider: ProviderId::BuiltIn,
+                model: "small".into(),
+            }),
+            pool: "builtin".into(),
+            shares_chat: true,
+        };
+        *e.env.laptop.lock().unwrap() = Some(on_laptop.clone());
+        run_now(&e, &made.id).await;
+        {
+            let requests = e.env.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].model, on_laptop.model);
+            assert!(requests[0].laptop_only, "its session checks it again");
+        }
+
+        // The user's own switch, and only that, lets it use the automations' model.
+        *e.env.cloud_allowed.lock().unwrap() = true;
+        run_now(&e, &made.id).await;
+        let requests = e.env.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_ne!(requests[1].model, on_laptop.model);
+        assert!(!requests[1].laptop_only);
+    }
+
+    #[test]
+    fn an_automation_saved_before_the_limit_has_none() {
+        let old = json!({ "name": "Digest", "instruction": "Say what is new" });
+        let playbook: Playbook = serde_json::from_value(old).unwrap();
+        assert!(!playbook.laptop_only);
     }
 
     #[tokio::test]
@@ -3993,6 +4143,7 @@ mod tests {
             workspace_id: None,
             revision: 1,
             answer_only: false,
+            laptop_only: false,
         };
         assert_eq!(instruction_for(&playbook, None, None), "Do it.");
         let long = "a".repeat(MAX_ABSTRACT_CHARS + 20);
@@ -4026,6 +4177,7 @@ mod tests {
             workspace_id: Some("thesis".into()),
             revision: 2,
             answer_only: false,
+            laptop_only: false,
         };
         assert_eq!(inputs_key(&playbook, 0, "2026-11-25", None, None), None);
         let empty = EventInput::default();
@@ -4051,7 +4203,13 @@ mod tests {
         );
         assert_ne!(
             key,
-            inputs_key(&playbook, 0, "2026-11-25", None, Some(&[a.clone()]))
+            inputs_key(
+                &playbook,
+                0,
+                "2026-11-25",
+                None,
+                Some(std::slice::from_ref(&a))
+            )
         );
         assert_ne!(
             key,

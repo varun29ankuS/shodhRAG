@@ -17,6 +17,28 @@ export interface UpdateInfo {
   date: string | null;
   /** Release notes, when the server gives them. */
   notes: string | null;
+  /** Who installs it: Shodh, or the user (`updater.rs::InstallKind`). */
+  install: InstallKind;
+}
+
+/**
+ * How this copy gets a newer version: `itself` (Shodh installs it), `deb` (installed from a
+ * Linux .deb, so the user installs the new one) or `unpackaged` (Linux, from neither package).
+ */
+export type InstallKind = 'itself' | 'deb' | 'unpackaged';
+
+const RELEASES = 'https://github.com/varun29ankuS/shodhRAG/releases';
+
+/** The release page a version is downloaded from. */
+export function releasePageUrl(version: string): string {
+  return `${RELEASES}/tag/v${encodeURIComponent(version)}`;
+}
+
+/** What the update notice says under its button. */
+export function installNote(install: InstallKind): string {
+  if (install === 'deb') return 'Download the .deb, quit Shodh, then install it.';
+  if (install === 'unpackaged') return 'Download the new version, then replace this one.';
+  return 'Your chats are saved first. Shodh closes while the update installs and opens again when it is done.';
 }
 
 export interface UpdateProgress {

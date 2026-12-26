@@ -26,7 +26,10 @@ const SETTINGS_FILES = [
   'components/TableModelSettings.tsx', 'components/EvidenceTableSettings.tsx', 'components/ScanReaderSettings.tsx',
   'components/ToolsSettings.tsx', 'components/AppearanceSettings.tsx', 'components/SendKeySettings.tsx',
   'features/modelPicker/ModelSettingsSection.tsx', 'features/codeIntel/CodeSkillsSettings.tsx',
-  'features/phone/PhoneSettings.tsx', 'components/ScreenSettings.tsx',
+  'features/phone/PhoneSettings.tsx', 'features/libraryShare/LibrarySharing.tsx', 'components/ScreenSettings.tsx',
+  'components/DesktopControlSettings.tsx',
+  'features/connectors/EmailPage.tsx', 'features/connectors/EmailSetup.tsx', 'features/agent/EmailPrompt.tsx',
+  'features/connectors/TallyPage.tsx', 'features/voice/VoiceSettings.tsx', 'features/voice/SpeakButton.tsx',
 ];
 function migrated(file: string): boolean {
   if (!file.endsWith('.tsx')) return false;
@@ -119,7 +122,7 @@ test('every key read exists, and every key in the catalogue is read', () => {
   assert.deepEqual([...used].filter(k => !(k in en)), []);
   assert.deepEqual(keys.filter(k => !used.has(k)), []);
   // Keys say where they are read: area, file, words.
-  for (const key of keys) assert.match(key, /^(shell|ask|settings|tasks)\.[a-z]\w*\.[a-z]\w*$/, key);
+  for (const key of keys) assert.match(key, /^(shell|ask|settings|tasks|connectors|library)\.[a-z]\w*\.[a-z]\w*$/, key);
 });
 
 test('a message fills its names; a count picks its plural form', () => {

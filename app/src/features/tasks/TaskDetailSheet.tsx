@@ -7,7 +7,7 @@ import { ReminderField } from './ReminderField';
 import { RepeatField, RepeatHistory, useRepeat } from './RepeatField';
 import { TaskHistory } from './TaskHistory';
 import { useTasksStore } from './TasksStore';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
 import { taskTarget } from '../focus/targets';
 import { isTempSubtaskId } from './taskStore';
@@ -229,7 +229,7 @@ function WorkspaceField({ task }: { task: TodoItem }) {
  */
 export function AskAboutTask({ task }: { task: TodoItem }) {
   const focus = useFocus();
-  const { activeConversationId, activeConversation } = useChatSession();
+  const { activeConversationId, activeConversation } = useChatShell();
   if (!focus || !activeConversationId) return null;
   const replies = focus
     .localThreads(activeConversationId)

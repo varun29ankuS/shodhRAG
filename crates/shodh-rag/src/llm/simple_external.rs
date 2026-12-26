@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use crate::compute::contention::GenerationActive;
 use crate::harness::provider_error::ProviderErrorKind;
+use crate::local_models::Connection;
 
 use super::failure::{pump, AnthropicSse, CallContext, OpenAiSse, ProviderFailure, StreamItem};
 use super::{
@@ -106,6 +108,8 @@ impl SimpleExternalProvider {
             ApiProvider::Baseten => "https://inference.baseten.co/v1/chat/completions".to_string(),
             ApiProvider::Ollama => "http://localhost:11434/v1/chat/completions".to_string(),
             ApiProvider::LmStudio => format!("{LM_STUDIO_DEFAULT_BASE_URL}/chat/completions"),
+            // Its address is the running server's: see `target`.
+            ApiProvider::BuiltIn => String::new(),
             // Never called: `generate` refuses subscriptions before any request.
             ApiProvider::Subscription(_) => String::new(),
             ApiProvider::HuggingFace { model_id } => {
@@ -132,6 +136,7 @@ impl SimpleExternalProvider {
             ApiProvider::Baseten => "Baseten",
             ApiProvider::Ollama => "Ollama",
             ApiProvider::LmStudio => "LM Studio",
+            ApiProvider::BuiltIn => "Built-in",
             ApiProvider::Subscription(service) => service.label(),
             ApiProvider::HuggingFace { .. } => "HuggingFace",
             ApiProvider::Sarvam => "Sarvam",
@@ -167,11 +172,37 @@ impl SimpleExternalProvider {
         request
     }
 
+    /// Where an OpenAI-compatible request goes. A built-in model's server is started
+    /// first when it is not running.
+    async fn target(&self) -> Result<Target> {
+        if !matches!(self.provider, ApiProvider::BuiltIn) {
+            return Ok(Target {
+                client: self.client.clone(),
+                endpoint: self.get_endpoint(),
+                headers: Self::bearer(&self.api_key),
+                using: None,
+            });
+        }
+        let models = crate::local_models::shared()
+            .ok_or_else(|| anyhow!("The built-in models are not set up"))?;
+        let connection = models.connect(&self.model).await?;
+        Ok(Target {
+            client: crate::local_models::client().map_err(|e| anyhow!(e))?,
+            endpoint: format!("{}/chat/completions", connection.base_url()),
+            headers: Self::bearer(connection.key().expose()),
+            using: Some((connection, GenerationActive::begin())),
+        })
+    }
+
+    fn auth_headers(&self) -> reqwest::header::HeaderMap {
+        Self::bearer(&self.api_key)
+    }
+
     /// `Authorization: Bearer <key>`, or no header when there is no key (a server of
     /// the person's own that needs none: an empty bearer would be refused).
-    fn auth_headers(&self) -> reqwest::header::HeaderMap {
+    fn bearer(key: &str) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
-        let key = self.api_key.trim();
+        let key = key.trim();
         if !key.is_empty() {
             if let Ok(mut value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
             {
@@ -241,6 +272,15 @@ impl SimpleExternalProvider {
     }
 }
 
+/// Where one OpenAI-compatible request goes.
+struct Target {
+    client: Client,
+    endpoint: String,
+    headers: reqwest::header::HeaderMap,
+    /// A built-in model's server, which stays while this is held.
+    using: Option<(Connection, GenerationActive)>,
+}
+
 /// A completion, and whether the provider stopped it at the token limit (so the text is
 /// cut off: a JSON answer is incomplete).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +309,7 @@ impl SimpleExternalProvider {
             | ApiProvider::Baseten
             | ApiProvider::Ollama
             | ApiProvider::LmStudio
+            | ApiProvider::BuiltIn
             | ApiProvider::Sarvam
             | ApiProvider::Custom { .. } => self.openai_compatible_complete(prompt, config).await,
             ApiProvider::Anthropic => self.anthropic_complete(prompt, config).await,
@@ -365,6 +406,7 @@ impl LLMProvider for SimpleExternalProvider {
             | ApiProvider::Baseten
             | ApiProvider::Ollama
             | ApiProvider::LmStudio
+            | ApiProvider::BuiltIn
             | ApiProvider::Sarvam => self.openai_compatible_generate(prompt, config).await,
             ApiProvider::Subscription(service) => Err(subscription_only(*service)),
             ApiProvider::Anthropic => self.anthropic_generate(prompt, config).await,
@@ -393,6 +435,7 @@ impl LLMProvider for SimpleExternalProvider {
             | ApiProvider::Baseten
             | ApiProvider::Ollama
             | ApiProvider::LmStudio
+            | ApiProvider::BuiltIn
             | ApiProvider::Sarvam
             | ApiProvider::Custom { .. } => self.openai_stream(prompt, config).await,
             ApiProvider::Subscription(service) => Err(subscription_only(*service)),
@@ -442,6 +485,7 @@ impl LLMProvider for SimpleExternalProvider {
                 ApiProvider::Replicate => 4096,
                 ApiProvider::Baseten => 128000,
                 ApiProvider::Ollama | ApiProvider::LmStudio => 32768,
+                ApiProvider::BuiltIn => crate::local_models::catalog::CONTEXT_TOKENS as usize,
                 ApiProvider::Subscription(_) => 200000,
                 ApiProvider::HuggingFace { .. } => 4096,
                 // Sarvam's chat models have a 128K window; a server of the person's own
@@ -461,10 +505,14 @@ impl LLMProvider for SimpleExternalProvider {
                     | ApiProvider::Perplexity
                     | ApiProvider::Ollama
                     | ApiProvider::LmStudio
+                    | ApiProvider::BuiltIn
                     | ApiProvider::Sarvam
                     | ApiProvider::Custom { .. }
             ),
-            is_local: matches!(self.provider, ApiProvider::Ollama | ApiProvider::LmStudio),
+            is_local: matches!(
+                self.provider,
+                ApiProvider::Ollama | ApiProvider::LmStudio | ApiProvider::BuiltIn
+            ),
         }
     }
 
@@ -521,22 +569,24 @@ impl SimpleExternalProvider {
             "stream": true
         });
 
+        let target = self.target().await?;
         let response = self
             .send_stream(
-                self.client
-                    .post(self.get_endpoint())
-                    .headers(self.auth_headers())
+                target
+                    .client
+                    .post(&target.endpoint)
+                    .headers(target.headers)
                     .json(&request),
             )
             .await?;
 
         let (sender, receiver) = tokio::sync::mpsc::channel(256);
-        tokio::spawn(pump(
-            response,
-            OpenAiSse::new(self.call()),
-            sender,
-            token_item,
-        ));
+        let answer = pump(response, OpenAiSse::new(self.call()), sender, token_item);
+        let using = target.using;
+        tokio::spawn(async move {
+            answer.await;
+            drop(using);
+        });
         Ok(TokenStream::new(receiver))
     }
 
@@ -560,7 +610,8 @@ impl SimpleExternalProvider {
         prompt: &str,
         config: &GenerationConfig,
     ) -> Result<BoundedCompletion> {
-        let endpoint = self.get_endpoint();
+        let target = self.target().await?;
+        let endpoint = target.endpoint.clone();
         tracing::debug!(
             endpoint = %endpoint,
             model = %self.model,
@@ -573,9 +624,10 @@ impl SimpleExternalProvider {
 
         let response = self
             .send_checked(
-                self.client
+                target
+                    .client
                     .post(&endpoint)
-                    .headers(self.auth_headers())
+                    .headers(target.headers)
                     .json(&request),
             )
             .await?;
@@ -785,12 +837,14 @@ impl SimpleExternalProvider {
             request["tool_choice"] = json!("auto");
         }
 
-        let endpoint = self.get_endpoint();
+        let target = self.target().await?;
+        let endpoint = target.endpoint.clone();
         let response = self
             .send_checked(
-                self.client
+                target
+                    .client
                     .post(&endpoint)
-                    .headers(self.auth_headers())
+                    .headers(target.headers)
                     .json(&request),
             )
             .await?;
@@ -845,17 +899,24 @@ impl SimpleExternalProvider {
             request["tool_choice"] = json!("auto");
         }
 
+        let target = self.target().await?;
         let response = self
             .send_stream(
-                self.client
-                    .post(self.get_endpoint())
-                    .headers(self.auth_headers())
+                target
+                    .client
+                    .post(&target.endpoint)
+                    .headers(target.headers)
                     .json(&request),
             )
             .await?;
 
         let (tx, rx) = tokio::sync::mpsc::channel::<ChatStreamEvent>(256);
-        tokio::spawn(pump(response, OpenAiSse::new(self.call()), tx, chat_event));
+        let answer = pump(response, OpenAiSse::new(self.call()), tx, chat_event);
+        let using = target.using;
+        tokio::spawn(async move {
+            answer.await;
+            drop(using);
+        });
         Ok(rx)
     }
 

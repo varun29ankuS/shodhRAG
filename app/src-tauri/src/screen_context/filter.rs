@@ -55,7 +55,7 @@ fn words_of(text: &str) -> Vec<String> {
 /// (letters and digits only, any case) starts at a word of the app's name.
 /// "1Password" blocks "1Password 8" and "1password.exe"; "Teams" blocks
 /// "Microsoft Teams"; "Pass" does not block "Bypass Tool".
-fn app_matches(app: &str, blocked: &str) -> bool {
+pub(crate) fn app_matches(app: &str, blocked: &str) -> bool {
     let needle: String = words_of(blocked).concat();
     if needle.is_empty() {
         return false;

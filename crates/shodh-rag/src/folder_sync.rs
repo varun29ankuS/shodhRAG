@@ -68,7 +68,7 @@ impl FileStamp {
     }
 
     /// The stamp of the file at `path` now; `None` when it cannot be read.
-    fn of_file(path: &Path) -> Option<Self> {
+    pub(crate) fn of_file(path: &Path) -> Option<Self> {
         std::fs::metadata(path).ok().map(|meta| Self::of(&meta))
     }
 }
@@ -1320,9 +1320,16 @@ pub async fn upgrade_file_source(
 /// Chunk metadata a file was indexed with by its caller (not read from the
 /// file, not about one chunk): kept when the file is indexed again by
 /// [`upgrade_unowned`].
-const DOCUMENT_KEYS: [&str; 11] = [
+const DOCUMENT_KEYS: [&str; 17] = [
     "space_id",
     "title",
+    // A paper from Zotero (`connectors::zotero::record::about`).
+    "authors",
+    "year",
+    "doi",
+    "tags",
+    "citation_key",
+    "zotero_item",
     "display_path",
     "doc_type",
     "file_name",

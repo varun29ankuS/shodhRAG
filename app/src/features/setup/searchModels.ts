@@ -34,7 +34,7 @@ export interface SearchModelsStatus {
   artifacts: ArtifactStatus[];
 }
 
-export type InstallPhase = 'checking' | 'downloading' | 'verifying' | 'verified';
+export type InstallPhase = 'checking' | 'downloading' | 'waiting' | 'verifying' | 'verified';
 
 export interface InstallProgress {
   artifact: string;
@@ -118,6 +118,8 @@ export function describeProgress(progress: InstallProgress | null): string {
       return `Checking ${progress.artifact}…`;
     case 'downloading':
       return `Downloading ${progress.artifact} · ${formatMegabytes(progress.overallBytes)} of ${formatMegabytes(progress.overallTotal)}`;
+    case 'waiting':
+      return `Reconnecting · ${formatMegabytes(progress.overallBytes)} of ${formatMegabytes(progress.overallTotal)}`;
     case 'verifying':
       return `Checking ${progress.artifact} matches the official copy…`;
     case 'verified':

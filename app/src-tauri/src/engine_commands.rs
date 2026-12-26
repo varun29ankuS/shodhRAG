@@ -22,6 +22,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -40,8 +41,10 @@ use tokio::sync::{Notify, OnceCell};
 use crate::agent_tools::{CalendarChange, HostEffects, TauriEffects};
 use crate::audit_commands::AuditState;
 use crate::calendar_store::{CalendarStore, TodoItem};
+use crate::notices::Notices;
 use crate::paper_alerts::PaperAlerts;
 use crate::reminders::{DueReminder, LaunchPart, REMINDER_FIRED_EVENT};
+use crate::review::Review;
 use crate::system_jobs::{self, AppWork, SystemHandler, SystemWork, Work};
 use crate::task_repeat::{RepeatSink, Repeats, REPEAT_CHANGED_EVENT};
 use crate::whats_new::WhatsNew;
@@ -65,6 +68,9 @@ struct Inner {
     /// The ledger of model calls.
     ledger: OnceCell<Arc<Ledger>>,
     automations: OnceCell<Arc<crate::automations::Automations>>,
+    review: OnceCell<Arc<Review>>,
+    review_lane: ReviewLane,
+    notices: OnceCell<Arc<Notices>>,
     /// Wakes the loop: something changed.
     wake: Notify,
     /// The app's work made due now, taken by the loop's next turn.
@@ -87,13 +93,11 @@ impl EngineState {
                 paper_alerts: OnceCell::new(),
                 ledger: OnceCell::new(),
                 automations: OnceCell::new(),
+                review: OnceCell::new(),
+                review_lane: ReviewLane::default(),
+                notices: OnceCell::new(),
                 wake: Notify::new(),
-                // The reminders are planned, and the table fills checked (once the model
-                // settings are loaded), as soon as the loop runs.
-                due_now: Mutex::new(HashSet::from([
-                    SystemWork::ReminderPlan,
-                    SystemWork::TableTick,
-                ])),
+                due_now: Mutex::new(due_at_start()),
             }),
         }
     }
@@ -201,6 +205,44 @@ impl EngineState {
             .cloned()
     }
 
+    async fn review(&self, app: &AppHandle) -> Result<Arc<Review>, String> {
+        self.inner
+            .review
+            .get_or_try_init(|| async {
+                let engine = self.engine().await?;
+                let dir = crate::profile::app_data_dir(app)
+                    .map_err(|e| format!("Failed to get app data directory: {e}"))?;
+                let sink = Arc::new(crate::review::TauriSink { app: app.clone() });
+                let help = Arc::new(crate::review::help::AppHelp::new(app.clone()));
+                let review = Review::new(engine, &dir, sink).with_model_help(help);
+                Ok(Arc::new(review))
+            })
+            .await
+            .cloned()
+    }
+
+    async fn notices(&self, app: &AppHandle) -> Result<Arc<Notices>, String> {
+        self.inner
+            .notices
+            .get_or_try_init(|| async {
+                let engine = self.engine().await?;
+                let (path, key) = self
+                    .inner
+                    .database
+                    .clone()
+                    .ok_or_else(|| DATABASE_UNAVAILABLE.to_string())?;
+                let host = Arc::new(crate::notices::AppHost { app: app.clone() });
+                let notices = tokio::task::spawn_blocking(move || {
+                    Notices::open_database(engine, &path, key.as_ref(), host)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Arc::new(notices))
+            })
+            .await
+            .cloned()
+    }
+
     async fn repeats(&self, app: &AppHandle) -> Result<Arc<Repeats>, String> {
         self.inner
             .repeats
@@ -265,6 +307,62 @@ pub async fn automations_for_command(
         .inner()
         .clone();
     state.automations(app).await
+}
+
+/// The daily review: an error the UI can show when it is unavailable.
+pub async fn review(app: &AppHandle) -> Result<Arc<Review>, String> {
+    let state = app
+        .try_state::<EngineState>()
+        .ok_or_else(|| "The daily review is not ready yet.".to_string())?
+        .inner()
+        .clone();
+    state.review(app).await
+}
+
+/// Opens the daily review's lane: the window is up and the start is over. When the review
+/// cannot be made now, its lane opens once the loop has started it.
+pub async fn open_review(app: &AppHandle) {
+    let Some(state) = app.try_state::<EngineState>().map(|s| s.inner().clone()) else {
+        return;
+    };
+    state.inner.review_lane.ready.store(true, Ordering::SeqCst);
+    match state.review(app).await {
+        Ok(review) => review.open(),
+        Err(e) => tracing::warn!(error = %e, "the daily review cannot open yet"),
+    }
+    state.inner.wake.notify_one();
+}
+
+/// Whether the loop runs the daily review: when it could not be started, why, in words for
+/// the user, and the loop tries again now.
+pub fn review_lane_up(app: &AppHandle) -> Result<(), String> {
+    let up = app
+        .try_state::<EngineState>()
+        .map_or(Ok(()), |state| state.inner.review_lane.check());
+    if up.is_err() {
+        wake(app);
+    }
+    up
+}
+
+/// The daily review when it is there already. Never opens anything.
+pub fn review_if_open(app: &AppHandle) -> Option<Arc<Review>> {
+    app.try_state::<EngineState>()?.inner.review.get().cloned()
+}
+
+/// The notices: an error the UI can show when they are unavailable.
+pub async fn notices(app: &AppHandle) -> Result<Arc<Notices>, String> {
+    let state = app
+        .try_state::<EngineState>()
+        .ok_or_else(|| "Notices are not ready yet.".to_string())?
+        .inner()
+        .clone();
+    state.notices(app).await
+}
+
+/// The notices when they are there already. Never opens anything.
+pub fn notices_if_open(app: &AppHandle) -> Option<Arc<Notices>> {
+    app.try_state::<EngineState>()?.inner.notices.get().cloned()
 }
 
 /// The repeating tasks, or `None` (logged) when the engine cannot be opened.
@@ -502,6 +600,24 @@ impl Ticker for AutomationsTicker {
     }
 }
 
+/// The daily review's tick: its daily time, and a review asked for besides it.
+struct ReviewTicker(Arc<Review>);
+
+#[async_trait]
+impl Ticker for ReviewTicker {
+    fn lane(&self) -> &'static str {
+        JobKind::DailyReview.as_str()
+    }
+
+    fn next_due(&self, _engine: &Engine) -> EngineResult<Option<DateTime<Utc>>> {
+        self.0.next_due()
+    }
+
+    async fn tick(&self, _engine: &Engine) -> EngineResult<()> {
+        self.0.tick().await
+    }
+}
+
 /// The tick of one piece of the app's own work, in a lane of its own: a table check that
 /// resolves its model, or a code map refresh being asked for, never holds a reminder up.
 pub struct SystemTicker {
@@ -654,6 +770,14 @@ pub fn wake(app: &AppHandle) {
     }
 }
 
+/// The work that plans its own next time, looked at as soon as the loop runs (the table
+/// fills once the model settings are loaded). Its due time is taken when a run starts, so
+/// one that was cut off by closing the app has none left to come back at.
+fn due_at_start() -> HashSet<SystemWork> {
+    let plans_itself = |work: &SystemWork| work.schedule().is_none();
+    SystemWork::ALL.into_iter().filter(plans_itself).collect()
+}
+
 /// Makes a piece of the app's work due now (its state changed: the calendar, a table's
 /// fill), and wakes the loop. A no-op before the loop exists.
 pub fn due_now(app: &AppHandle, work: SystemWork) {
@@ -680,6 +804,51 @@ impl Drop for LaunchReport {
     }
 }
 
+/// The start of the daily review's lane. One that fails is tried again at each later turn
+/// of the loop.
+#[derive(Default)]
+struct ReviewLane {
+    /// The window is up ([`open_review`]): the lane opens as soon as it is there.
+    ready: AtomicBool,
+    /// Why there is no lane; `None` while the app launches and once there is one.
+    off: Mutex<Option<String>>,
+}
+
+impl ReviewLane {
+    /// Makes the review's job and adds its lane, or keeps why that failed.
+    async fn start(&self, review: Result<Arc<Review>, String>, dispatcher: &Dispatcher) {
+        let started = match review {
+            Ok(review) => review.ensure_job().await.map(|()| review),
+            Err(e) => Err(e),
+        };
+        match started {
+            Ok(review) => {
+                if self.ready.load(Ordering::SeqCst) {
+                    review.open();
+                }
+                dispatcher.add(Arc::new(ReviewTicker(review)));
+                *locked(&self.off) = None;
+            }
+            Err(e) => self.turn_off(e),
+        }
+    }
+
+    fn turn_off(&self, why: String) {
+        let mut off = locked(&self.off);
+        if off.as_ref() != Some(&why) {
+            tracing::warn!(error = %why, "the daily review is off");
+        }
+        *off = Some(why);
+    }
+
+    fn check(&self) -> Result<(), String> {
+        match &*locked(&self.off) {
+            Some(why) => Err(format!("The daily review could not start: {why}")),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Work the loop runs itself, without the engine: what must go on when `shodh.db` cannot
 /// be opened (reminders ring from the calendar file alone).
 struct Direct {
@@ -703,6 +872,7 @@ pub fn spawn(app: AppHandle) {
             Ok(engine) => Some(engine),
             Err(e) => {
                 tracing::warn!(error = %e, "scheduled work is off; reminders still ring");
+                state.inner.review_lane.turn_off(e);
                 None
             }
         };
@@ -744,7 +914,7 @@ pub fn spawn(app: AppHandle) {
                 (None, direct_works(&app))
             }
         };
-        run_loop(state, dispatcher, direct).await;
+        run_loop(app, state, dispatcher, direct).await;
     });
 }
 
@@ -802,11 +972,14 @@ fn launch_kinds(
             }
             Err(e) => tracing::warn!(error = %e, "automations are off"),
         }
+        let review = state.review(&app).await;
+        state.inner.review_lane.start(review, &dispatcher).await;
     });
 }
 
 /// The one loop (see the module documentation).
 async fn run_loop(
+    app: AppHandle,
     state: EngineState,
     dispatcher: Option<Arc<Dispatcher>>,
     mut direct: Vec<Direct>,
@@ -823,16 +996,21 @@ async fn run_loop(
         let ended = ticked.notified();
         tokio::pin!(ended);
         ended.as_mut().enable();
-        // A change of time zone moves every reminder's instant: they are planned again.
+        // A change of time zone moves every reminder's instant, and the notices' day and
+        // times: they are planned again.
         let now_offset = local_offset();
         if now_offset != offset {
             offset = now_offset;
-            locked(&state.inner.due_now).insert(SystemWork::ReminderPlan);
+            locked(&state.inner.due_now).extend([SystemWork::ReminderPlan, SystemWork::Notices]);
         }
         let due: Vec<SystemWork> = locked(&state.inner.due_now).drain().collect();
         let now = Utc::now();
         if let Some(dispatcher) = &dispatcher {
             make_due(dispatcher.engine(), &due, now).await;
+            let lane = &state.inner.review_lane;
+            if lane.check().is_err() {
+                lane.start(state.review(&app).await, dispatcher).await;
+            }
         }
         let mut next = dispatcher.as_ref().and_then(|d| d.dispatch(now));
         for work in &mut direct {
@@ -908,9 +1086,18 @@ impl RepeatSink for TauriSink {
             Some(repeat) => format!("{}: {}", alert.title, repeat.detail),
             None => alert.title.clone(),
         };
+        // A question with three answers, not one to mark done: a click opens the task.
+        let subject = match &alert.repeat {
+            Some(repeat) => crate::task_repeat::decision_item_id(&repeat.job_id),
+            None => crate::reminders::item_id(&alert.task_id),
+        };
         crate::notifications::notify(
             &self.app,
             crate::notifications::Category::Reminders,
+            crate::notifications::About::new(
+                subject,
+                crate::notifications::Open::link(crate::reminders::task_link(&alert.task_id)),
+            ),
             "Due again",
             body,
         );
@@ -1001,6 +1188,23 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn work_cut_off_by_closing_the_app_comes_back_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = EngineStore::open(&dir.path().join("shodh.db"), None).unwrap();
+        let now = local(23, 8, 0);
+        crate::system_jobs::ensure_jobs(&store, now).unwrap();
+        let zotero = SystemWork::Zotero.job_id();
+        store.set_due_at_most(&zotero, now).unwrap();
+        // A run takes the time, and the app closes before it sets the next one.
+        assert!(store.take_due(&zotero, now).unwrap().is_some());
+        assert_eq!(store.job(&zotero).unwrap().unwrap().next_due_at, None);
+        let at_start = due_at_start();
+        assert!(at_start.contains(&SystemWork::Zotero));
+        assert!(at_start.contains(&SystemWork::LinkedCalendars));
+        assert!(!at_start.contains(&SystemWork::CodeMapReconcile));
+    }
+
     fn recording(kind: JobKind) -> Arc<Recording> {
         Arc::new(Recording {
             kind,
@@ -1022,9 +1226,14 @@ mod tests {
             JobKind::FolderWatch.as_str(),
             JobKind::PaperAlert.as_str(),
             JobKind::Playbook.as_str(),
+            JobKind::DailyReview.as_str(),
             SystemWork::TableTick.lane(),
             SystemWork::ReminderPlan.lane(),
             SystemWork::CodeMapReconcile.lane(),
+            SystemWork::LinkedCalendars.lane(),
+            SystemWork::Zotero.lane(),
+            SystemWork::Notices.lane(),
+            SystemWork::MailWatch.lane(),
         ];
         for _ in 0..500 {
             if kinds
@@ -1037,6 +1246,110 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("a tick did not end");
+    }
+
+    /// Tells nobody.
+    struct QuietReview;
+
+    #[async_trait]
+    impl crate::review::ReviewSink for QuietReview {
+        async fn post(&self, _item: NewInboxItem) {}
+        async fn resolve(&self, _id: &str) {}
+        fn changed(&self) {}
+    }
+
+    #[tokio::test]
+    async fn the_review_lane_ticks_beside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(EngineStore::open(&dir.path().join("shodh.db"), None).unwrap());
+        daily(&store, "repeat", JobKind::TaskRepeat, 9);
+        let now = local(23, 9, 1);
+        let engine = Arc::new(Engine::with_clock(
+            store.clone(),
+            Arc::new(FixedClock(now)),
+            "engine-commands-test",
+        ));
+        let review = Arc::new(Review::new(
+            engine.clone(),
+            dir.path(),
+            Arc::new(QuietReview),
+        ));
+        review.ensure_job().await.unwrap();
+        let repeats = recording(JobKind::TaskRepeat);
+        let dispatcher = Dispatcher::new(engine);
+        dispatcher.add(Arc::new(ReviewTicker(review.clone())));
+        dispatcher.add(Arc::new(HandlerTicker(repeats.clone())));
+        let review_runs = || store.runs(crate::review::REVIEW_JOB, 10).unwrap().len();
+
+        // Before the window is up: the other lanes run, the review's asks for no wake.
+        let next = turn(&dispatcher, now).await;
+        assert_eq!(
+            repeats.ran.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            1
+        );
+        assert_eq!(review_runs(), 0);
+        assert_eq!(next, None);
+        assert_eq!(review.next_due().unwrap(), None);
+
+        // Opened, it takes its first review and then waits for tomorrow's.
+        review.open();
+        dispatcher.mark_all();
+        turn(&dispatcher, now).await;
+        assert_eq!(review_runs(), 1, "the first review");
+        assert_eq!(review.next_due().unwrap(), Some(local(24, 9, 0)));
+        dispatcher.mark_all();
+        turn(&dispatcher, now).await;
+        assert_eq!(review_runs(), 1, "once");
+    }
+
+    #[tokio::test]
+    async fn a_review_that_could_not_start_says_why_and_starts_at_a_later_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shodh.db");
+        let store = Arc::new(EngineStore::open(&path, None).unwrap());
+        let now = local(23, 9, 1);
+        let engine = Arc::new(Engine::with_clock(
+            store.clone(),
+            Arc::new(FixedClock(now)),
+            "engine-commands-test",
+        ));
+        let review = Arc::new(Review::new(
+            engine.clone(),
+            dir.path(),
+            Arc::new(QuietReview),
+        ));
+        let dispatcher = Dispatcher::new(engine);
+        let lane = ReviewLane::default();
+        assert_eq!(lane.check(), Ok(()), "still launching");
+
+        // Neither the review nor, after it, its job can be made; the window comes up.
+        lane.start(Err("no data folder".to_string()), &dispatcher)
+            .await;
+        assert_eq!(
+            lane.check(),
+            Err("The daily review could not start: no data folder".to_string())
+        );
+        lane.ready.store(true, Ordering::SeqCst);
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER disk_full BEFORE INSERT ON engine_job
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+        lane.start(Ok(review.clone()), &dispatcher).await;
+        let refused = lane.check().unwrap_err();
+        assert!(refused.contains("disk full"), "{refused}");
+        assert_eq!(turn(&dispatcher, now).await, None);
+
+        raw.execute_batch("DROP TRIGGER disk_full;").unwrap();
+        lane.start(Ok(review), &dispatcher).await;
+        assert_eq!(lane.check(), Ok(()));
+        turn(&dispatcher, now).await;
+        assert_eq!(
+            store.runs(crate::review::REVIEW_JOB, 10).unwrap().len(),
+            1,
+            "the lane is there, and open"
+        );
     }
 
     #[tokio::test]

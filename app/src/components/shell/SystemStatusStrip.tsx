@@ -679,9 +679,8 @@ export function SystemStatusStrip({
       >
         <SearchIcon className="w-4 h-4 shrink-0 text-shodh-text-muted" aria-hidden="true" />
         {!collapsed && (
-          <span className="flex-1 min-w-0 whitespace-normal break-words text-caption font-medium text-shodh-text-secondary">{tr('shell.systemStatusStrip.search')}{search.short}</span>
+          <span className="flex-1 min-w-0 truncate text-caption font-medium text-shodh-text-secondary">{tr('shell.systemStatusStrip.search')}{search.short}</span>
         )}
-        {!collapsed && <Kbd shortcut="openSystemStatus" className="ms-auto" />}
         <ToneDot tone={search.tone} className={collapsed ? 'absolute top-1.5 end-1.5' : undefined} />
       </button>
 
@@ -916,9 +915,10 @@ export function SystemStatusStrip({
         >
           <header className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-shodh-border-subtle">
             <h2 id={headingId} className="m-0 text-small font-semibold text-shodh-text">{tr('shell.systemStatusStrip.systemStatus')}</h2>
-            <button type="button" className={SMALL_BUTTON} onClick={() => close(true)}>
+            <button type="button" className={SMALL_BUTTON} onClick={() => close(true)} aria-keyshortcuts={ariaKeyShortcuts('openSystemStatus', IS_MAC)}>
               <X className="w-3.5 h-3.5" aria-hidden="true" />
               {tr('shell.systemStatusStrip.close')}
+              <Kbd shortcut="openSystemStatus" className="ms-1" />
             </button>
           </header>
           <SystemStatusPanel

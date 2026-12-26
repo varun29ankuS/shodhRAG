@@ -371,12 +371,10 @@ pub async fn jump_to_source(
 
         #[cfg(target_os = "linux")]
         {
-            if Command::new("code")
-                .arg("--goto")
-                .arg(&line_arg)
-                .spawn()
-                .is_ok()
-            {
+            let mut code_cmd = Command::new("code");
+            shodh_rag::appimage::for_system_program(&mut code_cmd);
+            code_cmd.arg("--goto").arg(&line_arg);
+            if code_cmd.spawn().is_ok() {
                 return Ok(format!("Opened in VS Code: {}", line_arg));
             }
         }

@@ -19,6 +19,8 @@ export interface DockTarget {
   /** Redirect the running answer with `text`. */
   steer: (text: string) => void;
   cancel: () => void;
+  /** Stop reading the answer aloud. */
+  quiet: () => void;
   approve: (id: string, allow: boolean, forConversation?: boolean, reviewToken?: string) => void;
   setDraft: (text: string) => void;
   /** Main's dictation into the shared draft (main holds the microphone). */
@@ -59,6 +61,9 @@ export function applyDockAction(action: DockAction, target: DockTarget): void {
     }
     case 'cancel':
       target.cancel();
+      return;
+    case 'quiet':
+      target.quiet();
       return;
     case 'approve':
       target.approve(action.id, action.allow, action.forConversation, action.reviewToken);

@@ -35,7 +35,7 @@ export function TaskHistory({ task }: { task: TodoItem }) {
   const rows = historyRows(changes, new Date());
   const shown = all ? rows : rows.slice(0, FIRST_ROWS);
   return (
-    <section aria-labelledby={headingId} className="px-2.5 flex flex-col gap-1.5">
+    <section aria-labelledby={headingId} data-testid="task-history" className="px-2.5 flex flex-col gap-1.5">
       <h3 id={headingId} className="m-0 text-caption font-semibold text-shodh-text-muted">History</h3>
       <ul className="m-0 p-0 list-none flex flex-col gap-1">
         {shown.map(row => (

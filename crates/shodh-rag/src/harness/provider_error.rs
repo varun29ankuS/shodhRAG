@@ -271,6 +271,9 @@ const CONTEXT_MARKERS: &[&str] = &[
     "prompt is too long",
     "input is too long",
     "maximum prompt length",
+    // llama.cpp's server, which runs the built-in models: its message and its type.
+    "exceeds the available context size",
+    "exceed_context_size_error",
 ];
 
 const TIMEOUT_MARKERS: &[&str] = &[
@@ -674,6 +677,13 @@ mod tests {
             ),
             ProviderErrorKind::ContextTooLong
         );
+        // llama.cpp's server (b13642), as the built-in models send it.
+        for llama in [
+            r#"400 {"error":{"code":400,"message":"request (40112 tokens) exceeds the available context size (32768 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":40112,"n_ctx":32768}}"#,
+            "400 request (40112 tokens) exceeds the available context size (32768 tokens), try increasing it",
+        ] {
+            assert_eq!(kind(llama), ProviderErrorKind::ContextTooLong, "{llama}");
+        }
         assert_eq!(
             kind("Provider finish_reason: content_filter"),
             ProviderErrorKind::ContentFiltered

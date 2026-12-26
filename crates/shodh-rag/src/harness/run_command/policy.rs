@@ -1,6 +1,7 @@
 //! The command sandbox's policy: what one command may touch, as one model
 //! the system's boundary is rendered from (on macOS, the Seatbelt profile of
-//! [`super::seatbelt`]), so what the boundary enforces and what Shodh says it
+//! `seatbelt.rs`; on Linux, the Landlock rules of `landlock.rs` and the system
+//! calls of `seccomp.rs`), so what the boundary enforces and what Shodh says it
 //! enforces cannot drift apart. Windows has no boundary yet: there the
 //! approval prompt says commands are not sandboxed.
 //!
@@ -59,6 +60,9 @@ pub const SENSITIVE_IN_HOME: &[&str] = &[
     // macOS: the user's keychains and cookies.
     "Library/Keychains",
     "Library/Cookies",
+    // Linux: the desktop's keyring and wallet.
+    ".local/share/keyrings",
+    ".local/share/kwalletd",
 ];
 
 /// The system's keychains (macOS), never readable.
@@ -265,7 +269,8 @@ impl SandboxPolicy {
 
     /// The never-readable folders that lie inside a writable folder (a
     /// credentials folder inside the code folder): closed again after the
-    /// writable folders are opened.
+    /// writable folders are opened on macOS; on Linux, whose rules cannot,
+    /// such a code folder is refused.
     pub fn deny_inside_writable(&self) -> Vec<&PathBuf> {
         self.deny_read
             .iter()

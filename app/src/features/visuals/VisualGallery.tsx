@@ -4,7 +4,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import { relativeTime } from '../../utils/time';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
 import { deleteWithUndo, goToMessage, runExport } from './actions';
 import { onVisualsChanged, toVisualError, visualsApi } from './api';
@@ -165,7 +165,7 @@ function VisualCard({
   const [editing, setEditing] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
-  const { switchConversation } = useChatSession();
+  const { switchConversation } = useChatShell();
   const titleId = useId();
   const noun = KIND_NOUN[card.kind];
 
@@ -292,7 +292,7 @@ export function VisualGallery({
 }) {
   const { theme } = useTheme();
   const focus = useFocus();
-  const { conversations, switchConversation } = useChatSession();
+  const { conversations, switchConversation } = useChatShell();
   const searchId = useId();
   const [items, setItems] = useState<VisualSummary[]>([]);
   const [total, setTotal] = useState(0);

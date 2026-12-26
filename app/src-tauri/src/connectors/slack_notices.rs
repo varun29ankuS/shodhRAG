@@ -34,7 +34,7 @@ use tauri::{AppHandle, Manager};
 
 use super::slack::{emit_status, SlackState, SlackStatus};
 use crate::inbox_commands::one_off;
-use crate::notifications::{self, Category, Notice, WorkDone, WorkKind};
+use crate::notifications::{self, About, Category, Notice, Open, WorkDone, WorkKind};
 
 /// How long the connection may be down before the user is told.
 pub const DOWN_NOTICE_AFTER: chrono::Duration = chrono::Duration::minutes(3);
@@ -510,6 +510,7 @@ pub fn delivery(team_id: &str, team: &str, notice: &SlackNotice) -> Delivery {
                         body: summary,
                     },
                     summary: format!("#{name}"),
+                    open: Open::link(link(SlackTab::Indexing)),
                 }),
             }
         }
@@ -585,13 +586,14 @@ pub struct SlackNoticeState {
 /// Posts `notice` to the Inbox and alerts as [`delivery`] says.
 pub fn tell(app: &AppHandle, team_id: &str, team: &str, notice: &SlackNotice) {
     let Delivery { item, alert } = delivery(team_id, team, notice);
+    let about = About::item(&item);
     match alert {
         Alert::Problem { source, notice } => {
-            notifications::problem(app, source, notice.title, notice.body)
+            notifications::problem(app, source, about, notice.title, notice.body)
         }
         Alert::Finished(done) => notifications::work_finished(app, done),
         Alert::Resolved(notice) => {
-            notifications::notify(app, Category::Problems, notice.title, notice.body)
+            notifications::notify(app, Category::Problems, about, notice.title, notice.body)
         }
         Alert::None => {}
     }

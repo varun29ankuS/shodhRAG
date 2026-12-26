@@ -26,17 +26,53 @@ pub fn is_known_provider(provider: &str) -> bool {
     KEY_PROVIDERS.contains(&provider)
 }
 
+/// Why the credential store failed, in words. On Linux it is a program of the
+/// desktop's, which may not run or may be locked.
+fn problem(error: &keyring::Error) -> String {
+    match error {
+        keyring::Error::PlatformFailure(_) | keyring::Error::NoStorageAccess(_)
+            if cfg!(target_os = "linux") =>
+        {
+            format!(
+                "no unlocked keyring was found. Install or unlock GNOME Keyring or KWallet and \
+                 try again ({error})"
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// What to do instead when `provider`'s key cannot be saved, on the systems
+/// where that can be for good (Linux without a keyring).
+fn instead(provider: &str) -> String {
+    ENV_KEY_VARS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .and_then(|(_, vars)| vars.first())
+        .filter(|_| cfg!(target_os = "linux"))
+        .map(|var| format!(". Or set {var} before starting Shodh"))
+        .unwrap_or_default()
+}
+
 fn entry(provider: &str) -> Result<Entry, String> {
-    Entry::new(&crate::profile::active().keyring_service(), provider)
-        .map_err(|e| format!("Cannot open OS credential store entry for {provider}: {e}"))
+    Entry::new(&crate::profile::active().keyring_service(), provider).map_err(|e| {
+        format!(
+            "Cannot open OS credential store entry for {provider}: {}",
+            problem(&e)
+        )
+    })
 }
 
 /// Store `api_key` for `provider` in the OS credential store, replacing any
 /// existing value.
 pub fn store(provider: &str, api_key: &str) -> Result<(), String> {
-    entry(provider)?
-        .set_password(api_key)
-        .map_err(|e| format!("Failed to save {provider} API key to the OS credential store: {e}"))
+    entry(provider)?.set_password(api_key).map_err(|e| {
+        format!(
+            "Failed to save {provider} API key to the OS credential store: {}{}",
+            problem(&e),
+            instead(provider)
+        )
+    })
 }
 
 /// Remove the stored key for `provider`. Removing a key that does not exist is
@@ -45,7 +81,8 @@ pub fn remove(provider: &str) -> Result<(), String> {
     match entry(provider)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!(
-            "Failed to remove {provider} API key from the OS credential store: {e}"
+            "Failed to remove {provider} API key from the OS credential store: {}",
+            problem(&e)
         )),
     }
 }
@@ -57,7 +94,8 @@ pub fn load(provider: &str) -> Result<Option<String>, String> {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!(
-            "Failed to read {provider} API key from the OS credential store: {e}"
+            "Failed to read {provider} API key from the OS credential store: {}",
+            problem(&e)
         )),
     }
 }
@@ -83,16 +121,20 @@ pub fn load_secret(user: &str) -> Result<Option<String>, String> {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!(
-            "Failed to read {user} from the OS credential store: {e}"
+            "Failed to read {user} from the OS credential store: {}",
+            problem(&e)
         )),
     }
 }
 
 /// Store a non-provider secret, replacing any existing value.
 pub fn store_secret(user: &str, value: &str) -> Result<(), String> {
-    entry(user)?
-        .set_password(value)
-        .map_err(|e| format!("Failed to save {user} to the OS credential store: {e}"))
+    entry(user)?.set_password(value).map_err(|e| {
+        format!(
+            "Failed to save {user} to the OS credential store: {}",
+            problem(&e)
+        )
+    })
 }
 
 /// Remove a non-provider secret. Removing one that does not exist is not an error.
@@ -100,7 +142,8 @@ pub fn remove_secret(user: &str) -> Result<(), String> {
     match entry(user)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(format!(
-            "Failed to remove {user} from the OS credential store: {e}"
+            "Failed to remove {user} from the OS credential store: {}",
+            problem(&e)
         )),
     }
 }

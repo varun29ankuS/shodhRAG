@@ -10,7 +10,7 @@ import type { TranscriptState } from '../agent/reducer';
 import type { ClaimCheck } from '../agent/events';
 import { CORRECTION_BUSY, CORRECTION_NOT_RECORDED } from '../agent/grounding';
 import { Transcript } from '../agent/Transcript';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { MessageContentRenderer } from '../ask/MessageContentRenderer';
 import type { SearchHit } from '../ask/types';
 import { UserText } from '../ask/UserText';
@@ -190,7 +190,7 @@ export interface SideThreadProps {
  */
 export function SideThread({ open, depth, parentLabel, thread, extras, onClearSelection, onOpenCitation, onDone }: SideThreadProps) {
   const focus = useFocus();
-  const session = useChatSession();
+  const session = useChatShell();
   const headingId = useId();
   const [draft, setDraft] = useState('');
   const [summary, setSummary] = useState<SummaryState | null>(null);

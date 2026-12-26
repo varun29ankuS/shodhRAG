@@ -39,6 +39,7 @@ pub fn provider_id(provider: &ApiProvider) -> &'static str {
         ApiProvider::Baseten => "baseten",
         ApiProvider::Ollama => "ollama",
         ApiProvider::LmStudio => "lmstudio",
+        ApiProvider::BuiltIn => "builtin",
         ApiProvider::Subscription(service) => match service {
             crate::llm::SubscriptionService::Claude => "claude-sub",
             crate::llm::SubscriptionService::ChatGpt => "chatgpt-sub",
@@ -63,7 +64,14 @@ pub fn is_cloud(provider_or_model: &str) -> bool {
         .to_ascii_lowercase();
     !matches!(
         provider.as_str(),
-        "" | "ollama" | "local" | "llamacpp" | "llama.cpp" | "lmstudio" | "lm-studio"
+        "" | "ollama"
+            | "local"
+            | "llamacpp"
+            | "llama.cpp"
+            | "lmstudio"
+            | "lm-studio"
+            | "builtin"
+            | crate::local_models::OMP_PROVIDER
     )
 }
 
@@ -83,16 +91,6 @@ pub fn model_switch(mode: &LLMMode) -> Value {
                 "cloud": is_cloud(id),
             })
         }
-        // The file name only: the full path can contain the user's name.
-        LLMMode::Local { model_path } => json!({
-            "action": "model_switch",
-            "mode": "local",
-            "provider": "local",
-            "model": model_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned()),
-            "cloud": false,
-        }),
         LLMMode::Disabled => json!({
             "action": "model_switch",
             "mode": "disabled",
@@ -144,10 +142,21 @@ fn stored_args(args: &Value) -> Value {
 /// Tool arguments without a memory's words, for what is logged or audited of a call.
 /// The memory tools (`remember`, `update_memory`, `forget`, `recall`) keep their ids,
 /// class, scope and limit; their text and query become character counts and their
-/// properties the property names only. Every other tool's arguments are returned as
-/// they are.
+/// properties the property names only. A desktop action keeps everything but the text it
+/// types ([`desktop::kept_args`](crate::harness::tools::desktop::kept_args)). Every other
+/// tool's arguments are returned as they are.
 pub fn tool_args(tool: &str, args: &Value) -> Value {
     use crate::harness::profile::app_tools::{FORGET, RECALL, REMEMBER, UPDATE_MEMORY};
+    use crate::harness::tools::desktop::{kept_args, DESKTOP_ACT};
+    if tool == DESKTOP_ACT {
+        return kept_args(args);
+    }
+    if crate::connectors::email::tools::ALL_TOOLS.contains(&tool) {
+        return mail_args(args);
+    }
+    if crate::connectors::tally::tools::ALL_TOOLS.contains(&tool) {
+        return crate::connectors::tally::tools::kept_args(args);
+    }
     if ![REMEMBER, UPDATE_MEMORY, FORGET, RECALL].contains(&tool) {
         return args.clone();
     }
@@ -170,6 +179,32 @@ pub fn tool_args(tool: &str, args: &Value) -> Value {
                 );
             }
             // Anything else may hold words; only that it was given is kept.
+            _ => {
+                out.insert(key.clone(), json!("[redacted]"));
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// What the audit log and the app's log keep of an email call: what was asked for, never who,
+/// about what or which words.
+fn mail_args(args: &Value) -> Value {
+    let Some(object) = args.as_object() else {
+        return json!({ "redacted": true });
+    };
+    let mut out = Map::new();
+    for (key, value) in object {
+        match (key.as_str(), value) {
+            ("draft_id" | "limit" | "unread" | "since" | "before" | "number", _) => {
+                out.insert(key.clone(), value.clone());
+            }
+            (_, Value::String(text)) => {
+                out.insert(format!("{key}_chars"), json!(text.chars().count()));
+            }
+            (_, Value::Array(items)) => {
+                out.insert(format!("{key}_count"), json!(items.len()));
+            }
             _ => {
                 out.insert(key.clone(), json!("[redacted]"));
             }
@@ -382,6 +417,13 @@ mod tests {
             tool_args("recall", &json!({"query": "my locker", "limit": 3})),
             json!({"query_chars": 9, "limit": 3})
         );
+        assert_eq!(
+            tool_args(
+                "desktop_act",
+                &json!({"action": "set_text", "id": "e4", "text": "Locker 4411", "extra": "4411"})
+            ),
+            json!({"action": "set_text", "id": "e4", "text_chars": 11, "extra": "[redacted]"})
+        );
         // Other tools are stored as given.
         let search = json!({"query": "attention heads"});
         assert_eq!(tool_args("search_documents", &search), search);
@@ -409,12 +451,13 @@ mod tests {
         });
         assert!(!custom.to_string().contains(sentinel));
 
-        let local = model_switch(&LLMMode::Local {
-            model_path: std::path::PathBuf::from("C:/Users/someone/models/qwen3-4b-q4_k_m.gguf"),
+        let local = model_switch(&LLMMode::External {
+            provider: ApiProvider::BuiltIn,
+            api_key: String::new(),
+            model: "qwen3.5-4b".to_string(),
         });
         assert_eq!(local["cloud"], false);
-        assert_eq!(local["model"], "qwen3-4b-q4_k_m.gguf");
-        assert!(!local.to_string().contains("someone"));
+        assert_eq!(local["provider"], "builtin");
     }
 
     #[test]
@@ -422,6 +465,7 @@ mod tests {
         assert!(is_cloud("anthropic/claude-x"));
         assert!(is_cloud("openai"));
         assert!(!is_cloud("ollama/qwen3:4b"));
+        assert!(!is_cloud("shodh-builtin/qwen3.5-4b"));
         // Endpoints are cloud by their runtime id; a loopback server of the person's
         // own is told apart by the session (`OmpModel::is_local`), never by this name.
         assert!(is_cloud("shodh-custom/qwen3-8b"));

@@ -52,6 +52,8 @@ export interface DockSnapshot {
   dictating: boolean;
   /** Main can dictate (it holds the microphone; the dock never does). */
   voiceSupported: boolean;
+  /** An answer is being read aloud (main plays the sound). */
+  speaking: boolean;
   /** The chat is open (the panel), not minimised (the pill). */
   open: boolean;
   /** New activity while minimised. */
@@ -104,6 +106,8 @@ export type DockAction =
   | { kind: 'send' }
   | { kind: 'steer' }
   | { kind: 'cancel' }
+  /** Stop reading the answer aloud. */
+  | { kind: 'quiet' }
   | { kind: 'approve'; id: string; allow: boolean; forConversation?: boolean; reviewToken?: string }
   | { kind: 'draft'; text: string }
   | { kind: 'dictate'; on: boolean }
@@ -145,6 +149,7 @@ const ACTION_FIELDS: Record<Kind, Record<string, Field>> = {
   send: {},
   steer: {},
   cancel: {},
+  quiet: {},
   approve: { id: { type: 'string' }, allow: { type: 'boolean' }, forConversation: { type: 'boolean', optional: true }, reviewToken: { type: 'string', optional: true } },
   draft: { text: { type: 'string' } },
   dictate: { on: { type: 'boolean' } },
@@ -298,6 +303,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     && typeof s.draft === 'string'
     && typeof s.dictating === 'boolean'
     && typeof s.voiceSupported === 'boolean'
+    && typeof s.speaking === 'boolean'
     && typeof s.open === 'boolean'
     && typeof s.unread === 'number' && Number.isFinite(s.unread) && s.unread >= 0
     && (s.theme === 'light' || s.theme === 'dark')
@@ -323,6 +329,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     draft: s.draft as string,
     dictating: s.dictating as boolean,
     voiceSupported: s.voiceSupported as boolean,
+    speaking: s.speaking as boolean,
     open: s.open as boolean,
     unread: s.unread as number,
     theme: s.theme as 'light' | 'dark',
@@ -352,6 +359,7 @@ export interface SnapshotInput {
   draft: string;
   dictating: boolean;
   voiceSupported: boolean;
+  speaking: boolean;
   open: boolean;
   unread: number;
   theme: 'light' | 'dark';
@@ -449,6 +457,7 @@ export function snapshotOf(input: SnapshotInput, relay = true): DockSnapshot {
     draft: relay && input.draft.length > MAX_DRAFT_CHARS ? input.draft.slice(0, MAX_DRAFT_CHARS) : input.draft,
     dictating: input.dictating,
     voiceSupported: input.voiceSupported,
+    speaking: input.speaking,
     open: input.open,
     unread: input.unread,
     theme: input.theme,

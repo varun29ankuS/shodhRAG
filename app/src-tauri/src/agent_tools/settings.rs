@@ -523,6 +523,25 @@ mod tests {
         assert!(t.effects.settings.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn update_setting_refuses_review() {
+        let t = testing::host().await;
+        let tool = UpdateSettingTool {
+            host: t.host.clone(),
+        };
+        let (ctx, _rx) = testing::ctx();
+        for key in ["review", "review.modelPass", "review.model_pass"] {
+            let refused = tool
+                .execute(json!({"key": key, "value": true}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(refused, ToolError::Forbidden(_)), "{key}");
+            assert!(refused.to_string().contains("only the user"), "{key}");
+        }
+        let saved = SettingsStore::in_dir(&t.host.data_dir).load().unwrap();
+        assert!(!saved.review.model_pass);
+    }
+
     /// Agent-first: the assistant opens Settings → Phone, where the pairing QR code is
     /// shown, but no tool removes a phone (only the user does), and agent-coverage.json
     /// records both.

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {
   parseScreenStatus,
   screenLabels,
+  screenReadable,
   shortcutHint,
   shortcutNote,
   withApp,
@@ -24,6 +25,12 @@ const status: ScreenStatus = {
   unavailable: false,
   blockedApps: [],
 };
+
+test('the row shows only where Shodh can read windows', () => {
+  assert.equal(screenReadable('windows'), true);
+  assert.equal(screenReadable('macos'), true);
+  assert.equal(screenReadable('linux'), false);
+});
 
 test('the row reads exactly as designed', () => {
   assert.deepEqual(screenLabels(), {

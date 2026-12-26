@@ -41,6 +41,29 @@ export function leavesSnippetMode(input: { key: string; snipping: boolean; inFin
   return input.key === 'Escape' && input.snipping && !input.inFindBar;
 }
 
+export type VoiceEscapeAction = 'ignore' | 'quiet' | 'quiet-and-take';
+
+export interface VoiceEscapeInput {
+  key: string;
+  /** Something before marked the key handled. */
+  handled: boolean;
+  /** An answer or a voice's sample is being said. */
+  speaking: boolean;
+  /** The key is in a dialog, or a control that cancels itself on Esc. */
+  elsewhere: boolean;
+  /** An answer is being written in the chat: Esc also stops it, or denies what it asks. */
+  live: boolean;
+}
+
+/**
+ * What Esc does to the voice: it goes quiet. The key is used up by that, except while an
+ * answer is written, when the same key also reaches the chat.
+ */
+export function voiceEscape(input: VoiceEscapeInput): VoiceEscapeAction {
+  if (input.key !== 'Escape' || input.handled || !input.speaking || input.elsewhere) return 'ignore';
+  return input.live ? 'quiet' : 'quiet-and-take';
+}
+
 /** A trigger whose dialog is open (the Instructions button while its popover shows). */
 export const OPEN_DIALOG_TRIGGER_SELECTOR = '[aria-expanded="true"][aria-haspopup="dialog"]';
 

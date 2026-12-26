@@ -1,0 +1,23 @@
+[package]
+name = "shodh-tally"
+version = "0.1.0"
+edition = "2021"
+description = "Reading TallyPrime's books for Shodh: a fixed list of export requests, tolerant XML, exact sums and ageing"
+authors = ["Roshera Team"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+# A tokenizer only: it expands no entities and opens no files.
+quick-xml = "0.42"
+reqwest = { version = "0.12", default-features = false }
+rust_decimal = { version = "1.42", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"

@@ -351,6 +351,7 @@ pub struct SkillInstaller {
 async fn git(dest: &Path, args: &[&str]) -> Result<String, String> {
     let hooks = dest.with_extension("nohooks");
     let mut command = tokio::process::Command::new("git");
+    shodh_rag::appimage::for_system_program(command.as_std_mut());
     command
         .arg("-c")
         .arg(format!("core.hooksPath={}", hooks.display()))

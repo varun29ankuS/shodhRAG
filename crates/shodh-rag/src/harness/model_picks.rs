@@ -218,7 +218,7 @@ pub const MAX_CHAIN: usize = 6;
 
 /// The models a pick resolves to, best first: one per connected provider
 /// (in the fallback order) for Best and Fast, OpenRouter's free models for
-/// Free, the models loaded in LM Studio for Private. Empty when no connected
+/// Free, the built-in models and those loaded in LM Studio for Private. Empty when no connected
 /// provider offers the pick.
 pub fn resolve_chain(pick: Pick, ctx: &PickContext<'_>) -> Vec<ModelRef> {
     let mut chain: Vec<ModelRef> = Vec::new();
@@ -230,7 +230,8 @@ pub fn resolve_chain(pick: Pick, ctx: &PickContext<'_>) -> Vec<ModelRef> {
     match pick {
         Pick::Private => {
             for m in ctx.catalog.iter().filter(|m| {
-                m.provider == ProviderId::LmStudio && ctx.connected.contains(&m.provider)
+                matches!(m.provider, ProviderId::BuiltIn | ProviderId::LmStudio)
+                    && ctx.connected.contains(&m.provider)
             }) {
                 push(m.model_ref(), &mut chain);
             }

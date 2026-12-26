@@ -540,6 +540,8 @@ struct Active {
     cpu: Option<Session>,
     /// The model was dropped: a Core ML session prepared after is not used.
     dropped: bool,
+    /// The lengths of [`LONE_TEXT_LENGTHS`] `session` has run, and so compiled.
+    compiled: Vec<usize>,
 }
 
 impl Active {
@@ -553,6 +555,40 @@ impl Active {
 /// the model, no CPU has taken over).
 fn fixed_shape(accelerator: Accelerator, on_gpu: bool) -> Option<FixedShape> {
     (on_gpu && accelerator == Accelerator::CoreMl).then_some(CORE_ML_SHAPE)
+}
+
+/// The lengths a lone text is padded to on DirectML, which compiles the model again
+/// for every input shape it has not run: about 2 s for each new length of question on
+/// an integrated card (Iris Xe), against 0.15 s at a length it knows. Batches keep their
+/// own shape: their inference takes longer than the compile, and padding slowed them.
+const LONE_TEXT_LENGTHS: [usize; 5] = [32, 64, 128, 256, 512];
+
+/// The longest of [`LONE_TEXT_LENGTHS`] compiled ahead of a question: about 90 words.
+/// Few questions are longer, and every length takes seconds of the graphics card.
+const LONGEST_COMMON_QUESTION: usize = 128;
+
+/// The lengths to run ahead of a question on `accelerator`, of which `compiled` ran.
+fn lengths_to_compile(accelerator: Accelerator, compiled: &[usize]) -> Vec<usize> {
+    if accelerator != Accelerator::DirectMl {
+        return Vec::new();
+    }
+    LONE_TEXT_LENGTHS
+        .into_iter()
+        .filter(|len| *len <= LONGEST_COMMON_QUESTION && !compiled.contains(len))
+        .collect()
+}
+
+/// The shape `sequences` run at on `accelerator` when they are one text on DirectML.
+fn lone_text_shape(accelerator: Accelerator, sequences: &[&[u32]]) -> Option<FixedShape> {
+    let [ids] = sequences else { return None };
+    if accelerator != Accelerator::DirectMl {
+        return None;
+    }
+    let tokens = LONE_TEXT_LENGTHS
+        .into_iter()
+        .find(|&len| len >= ids.len())
+        .unwrap_or(512);
+    Some(FixedShape { rows: 1, tokens })
 }
 
 /// Whether `rows` sequences in `mode` go to the CPU session rather than to
@@ -781,7 +817,7 @@ fn as_slices(ids: &[Vec<u32>]) -> Vec<&[u32]> {
 
 /// Tokens a second `session` (of `variant`, at `shape` if it has one) embeds
 /// `passages` at, run the way it always runs ([`run_sequences`]): one untimed
-/// run at the same shape, then the median of [`CALIBRATION_RUNS`] timed runs.
+/// run at the same shape, then the median of `runs` timed runs.
 /// The tokens counted are the passages' own, not the padding.
 fn measure(
     session: &mut Session,
@@ -789,6 +825,7 @@ fn measure(
     shape: Option<FixedShape>,
     pad_id: u32,
     passages: &[Vec<u32>],
+    runs: usize,
 ) -> std::result::Result<f64, String> {
     let batch = as_slices(passages);
     let tokens: usize = passages.iter().map(Vec::len).sum();
@@ -801,8 +838,8 @@ fn measure(
             "Core ML's first run"
         );
     }
-    let mut rates = Vec::with_capacity(CALIBRATION_RUNS);
-    for _ in 0..CALIBRATION_RUNS {
+    let mut rates = Vec::with_capacity(runs);
+    for _ in 0..runs {
         let (_, elapsed) = run_sequences(session, variant, shape, pad_id, false, &batch)
             .map_err(|e| format!("{e:#}"))?;
         rates.push(
@@ -885,6 +922,18 @@ impl Candidate for E5Candidate<'_> {
             built.shape,
             self.pad_id,
             self.passages,
+            CALIBRATION_RUNS,
+        )
+    }
+    fn glance(&mut self, built: &mut Built) -> std::result::Result<f64, String> {
+        let one = &self.passages[..self.passages.len().min(1)];
+        measure(
+            &mut built.session,
+            built.variant,
+            built.shape,
+            self.pad_id,
+            one,
+            1,
         )
     }
 }
@@ -906,6 +955,9 @@ impl Candidate for GpuOnly<'_> {
             Some(built) => self.0.time(built),
             None => Err("the CPU was timed when the model loaded".to_string()),
         }
+    }
+    fn glance(&mut self, built: &mut Option<Built>) -> std::result::Result<f64, String> {
+        self.time(built)
     }
 }
 
@@ -1391,6 +1443,7 @@ impl E5Embeddings {
             device: chosen.device,
             cpu: None,
             dropped: false,
+            compiled: Vec::new(),
         }));
         let preparing = match (prepare, core_ml_path, core_ml_cache) {
             (true, Some(core_ml_model), Some(core_ml_cache)) => Prepare {
@@ -1485,6 +1538,23 @@ impl E5Embeddings {
                 self.variant.file_name(),
             );
         }
+    }
+
+    /// Runs the model once at each length a question commonly has, so the question does
+    /// not wait for a graphics card to compile it. Lengths that ran already cost nothing.
+    pub fn prepare_for_questions(&self) -> Result<()> {
+        // Every other session runs all lengths alike: once is enough (and is kept).
+        self.embed_query("ready")?;
+        let words = self.tokenizer.encode("query: ready", true)?;
+        let to_compile = {
+            let active = self.active.lock();
+            lengths_to_compile(active.accelerator, &active.compiled)
+        };
+        for len in to_compile {
+            let ids: Vec<u32> = words.iter().copied().cycle().take(len).collect();
+            self.embed_token_batch(&[ids.as_slice()], E5Mode::Query)?;
+        }
+        Ok(())
     }
 
     pub fn embed_with_mode(&self, text: &str, mode: E5Mode) -> Result<Vec<f32>> {
@@ -1609,6 +1679,9 @@ impl E5Embeddings {
         let result = {
             let mut active = self.active.lock();
             let shape = active.shape();
+            let lone = lone_text_shape(active.accelerator, all_token_ids);
+            // Its time is the compiler's, not the card's: it is not reported as speed.
+            let compiles = lone.filter(|s| active.on_gpu && !active.compiled.contains(&s.tokens));
             let Active {
                 session,
                 on_gpu,
@@ -1625,7 +1698,7 @@ impl E5Embeddings {
                 let ran = choose::run_or_fall_back(
                     session,
                     on_gpu,
-                    |s, on_gpu| run(s, shape.filter(|_| on_gpu)),
+                    |s, on_gpu| run(s, shape.or(lone).filter(|_| on_gpu)),
                     || cpu.take().map_or_else(cpu_session, Ok),
                 );
                 match ran {
@@ -1636,7 +1709,10 @@ impl E5Embeddings {
                         self.moved_to_cpu(device, error);
                         Ok((value, None))
                     }
-                    Ok((value, None)) => Ok((value, Some(()))),
+                    Ok((value, None)) => {
+                        active.compiled.extend(compiles.map(|s| s.tokens));
+                        Ok((value, compiles.is_none().then_some(())))
+                    }
                     Err(e) => Err(e),
                 }
             }
@@ -1797,6 +1873,35 @@ mod tests {
             );
         }
         assert_eq!(CALIBRATION_PASSAGES, CORE_ML_SHAPE.rows);
+    }
+
+    #[test]
+    fn a_lone_text_on_directml_runs_at_one_of_a_few_lengths() {
+        let tokens = |n: usize| {
+            let ids = vec![7u32; n];
+            lone_text_shape(Accelerator::DirectMl, &[&ids]).map(|s| (s.rows, s.tokens))
+        };
+        for (n, len) in [(1, 32), (9, 32), (32, 32), (33, 64), (200, 256), (512, 512)] {
+            assert_eq!(tokens(n), Some((1, len)), "{n} tokens");
+        }
+        // Longer than the model reads: cut to 512, as a batch is.
+        assert_eq!(tokens(900), Some((1, 512)));
+        let ids = [7u32; 9];
+        assert_eq!(lone_text_shape(Accelerator::DirectMl, &[&ids, &ids]), None);
+        assert_eq!(lone_text_shape(Accelerator::DirectMl, &[]), None);
+        assert_eq!(lone_text_shape(Accelerator::Cpu, &[&ids]), None);
+        assert_eq!(lone_text_shape(Accelerator::CoreMl, &[&ids]), None);
+    }
+
+    #[test]
+    fn common_question_lengths_are_compiled_once_ahead_of_a_question() {
+        let left = |compiled: &[usize]| lengths_to_compile(Accelerator::DirectMl, compiled);
+        assert_eq!(left(&[]), [32, 64, 128]);
+        assert_eq!(left(&[32, 512]), [64, 128]);
+        assert!(left(&[128, 32, 64]).is_empty());
+        for other in [Accelerator::Cpu, Accelerator::CoreMl] {
+            assert!(lengths_to_compile(other, &[]).is_empty());
+        }
     }
 
     /// Core ML's compiled model is kept per file and shape; folders of other

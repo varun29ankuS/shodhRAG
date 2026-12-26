@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { notify } from '../lib/notify';
@@ -690,7 +690,8 @@ export function useConversations() {
 
   const acknowledgeLoadFailure = useCallback(() => setLoadFailureSeen(true), []);
 
-  return {
+  // One object while nothing in it changed: everything that reads the chat session depends on it.
+  return useMemo(() => ({
     conversations,
     /** The saved conversations were read (or failed to be): an empty view is not loading. */
     loaded,
@@ -718,5 +719,29 @@ export function useConversations() {
     updateFocusThreads,
     reorderConversations,
     detachWorkspace,
-  };
+  }), [
+    conversations,
+    loaded,
+    loadFailure,
+    loadFailureSeen,
+    acknowledgeLoadFailure,
+    reloaded,
+    activeConversationId,
+    activeConversation,
+    createConversation,
+    createSeededConversation,
+    switchConversation,
+    getConversation,
+    saveMessages,
+    saveMessagesNow,
+    savingPaused,
+    previewTitle,
+    renameConversation,
+    deleteConversation,
+    pinConversation,
+    updateConversationMeta,
+    updateFocusThreads,
+    reorderConversations,
+    detachWorkspace,
+  ]);
 }

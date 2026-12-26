@@ -63,8 +63,14 @@ test('the dock entry never touches a device', () => {
 
 test('main.tsx routes /dock-view to DockView', () => {
   const main = source('main.tsx');
-  assert.match(main, /import DockView from "\.\/features\/dock\/DockView";/);
+  assert.match(main, /const DockView = React\.lazy\(\(\) => import\("\.\/features\/dock\/DockView"\)\);/);
   assert.match(main, /path === '\/dock-view'[\s\S]*?<DockView \/>/);
+});
+
+test('the main window reads neither the other windows\' pages nor an unused error reporter at start', () => {
+  const main = source('main.tsx');
+  assert.doesNotMatch(main, /^import .*(PrintView|DockView)/m);
+  assert.doesNotMatch(source('lib/errorReporting.ts'), /^import .*@sentry/m);
 });
 
 test('the dock gives the shared transcript its hosts, sending their buttons to main', () => {

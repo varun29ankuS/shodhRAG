@@ -45,7 +45,8 @@ tauri-plugin-opener = "2.2"
 tauri-plugin-fs = "2.0"
 tauri-plugin-dialog = "2.0"
 tauri-plugin-clipboard-manager = "2.0"
-# Native reminder notifications (desktop: title and body only, see reminders.rs)
+# Desktop notifications where the system's own way cannot be used: title and
+# body only (notifications.rs)
 tauri-plugin-notification = "~2.3.3"
 # Optional "start with Windows" (off by default)
 tauri-plugin-autostart = "~2.5.1"
@@ -59,7 +60,7 @@ tauri-plugin-updater = "~2.14.1"
 # costs nothing at start-up. 2.4 needs tauri 2.12+.
 tauri-plugin-global-shortcut = "~2.4.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["full"] }
 anyhow = "1.0"
 thiserror = "1"
@@ -118,6 +119,10 @@ webview2-com = "0.39.1"
 windows-core = "0.62.2"
 windows = { version = "0.58", features = [
     "Media_Ocr",
+    # The user's city (personality/locate/windows.rs): the position, and whether it may be
+    # asked for.
+    "Devices_Geolocation",
+    "Security_Authorization_AppCapabilityAccess",
     "Graphics_Imaging",
     "Storage_Streams",
     "Globalization",
@@ -150,7 +155,44 @@ windows = { version = "0.58", features = [
     "Win32_Storage_Xps",
     # Window bounds in physical pixels whatever the display scale.
     "Win32_UI_HiDpi",
+    # Desktop control (desktop_control/platform/windows.rs): real input where a
+    # control offers no pattern, where an input message came from (a prompt takes
+    # only a person's), the apps the system lists, and windows hidden by the system.
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_Graphics_Dwm",
+    # Only for the type of a field of the call that starts an app.
+    "Win32_System_Registry",
+    # Desktop control: whether the session is locked.
+    "Win32_System_RemoteDesktop",
+    # Desktop control: what an item in File Explorer is, and this session's display.
+    "Win32_System_SystemServices",
 ] }
+
+# Notifications (notifications/win_toast.rs): toasts, and the COM class Windows
+# calls for a click. A second version of the crate, already built for others:
+# COM classes are implemented with windows-core's macro, whose version must be
+# the direct dependency's above, and 0.58's is older.
+windows-toast = { package = "windows", version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Notifications",
+] }
+# The class and the app's identity in the user's registry (win_toast.rs).
+windows-registry = "0.6.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether the desktop shows tray icons at all (background/tray_host.rs): asked
+# over D-Bus, with the client the single-instance plugin already builds. Also
+# notifications (notifications/linux_bus.rs) and the user's city, from GeoClue
+# (personality/locate/linux.rs).
+zbus = "5"
+# A folder's identity that is not reused after it is deleted (creations/handle.rs).
+libc = "0.2"
 
 # Screen context on macOS (screen_context/platform/macos.rs): the front app, its
 # accessibility tree, the Accessibility and Screen Recording permissions, and a
@@ -159,7 +201,12 @@ windows = { version = "0.58", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSPathUtilities", "NSSet", "NSString", "NSURL"] }
+# The user's city (personality/locate/macos.rs), with the crate that is in the lock already.
+objc2-core-location = { version = "0.3.2", default-features = false, features = ["std", "CLError", "CLLocation", "CLLocationManager", "CLLocationManagerDelegate"] }
+# Notifications (notifications/mac_center.rs), with the crate that is in the
+# lock already.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSWorkspace"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage"] }

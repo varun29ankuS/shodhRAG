@@ -19,7 +19,13 @@ test('the command sandbox is described as each system enforces it', () => {
   assert.match(commandSandboxText('macos'), /can still read files outside your home folder, such as other drives\.$/);
   assert.match(commandSandboxText('windows'), /^Not available on Windows yet: commands run with your account's access/);
   assert.doesNotMatch(commandSandboxText('windows'), /no network/);
-  assert.match(commandSandboxText('linux'), /^Not available/);
+  assert.match(commandSandboxText('linux'), /^Active: commands have no network, can change only the project folder/);
+  assert.match(commandSandboxText('linux'), /change the permissions and dates of your files\./);
+  assert.match(commandSandboxText('linux'), /without it, commands do not run\.$/);
+  // Said only where the kernel does not keep signals in.
+  assert.doesNotMatch(commandSandboxText('linux'), /stop your other programs/);
+  assert.match(commandSandboxText('linux', true), /dates of your files\. They can stop your other programs \(not from Linux 6\.12 on\)\. Needs Linux 6\.2/);
+  assert.equal(commandSandboxText('macos', true), commandSandboxText('macos'));
 });
 
 test('the limits have the backend ranges and defaults', () => {

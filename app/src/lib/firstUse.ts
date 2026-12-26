@@ -10,11 +10,13 @@ export type FirstUseHint =
   /** The grounding chip under an answer: what it measures. */
   | 'grounding-chip'
   /** Flagged statements in an answer: what to do about them. */
-  | 'citation-flags';
+  | 'citation-flags'
+  /** The new user's welcome, with the offer to show the app. */
+  | 'welcome';
 
 export const FIRST_USE_STORAGE_KEY = 'shodh.firstUse.v1';
 
-const HINTS: readonly FirstUseHint[] = ['grounding-chip', 'citation-flags'];
+const HINTS: readonly FirstUseHint[] = ['grounding-chip', 'citation-flags', 'welcome'];
 
 export interface HintStorage {
   getItem(key: string): string | null;

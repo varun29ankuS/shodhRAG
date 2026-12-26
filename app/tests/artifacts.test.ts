@@ -13,6 +13,7 @@ import {
   CHANGE_DRAFT,
   PREVIEW_END_TEXT,
   PREVIEW_EVENT,
+  PREVIEW_NETWORK_OFF_TEXT_LINUX,
   PREVIEW_NETWORK_OFF_TEXT_MAC,
   PREVIEW_NETWORK_OFF_TEXT_WINDOWS,
   PREVIEW_NETWORK_ON_TEXT,
@@ -27,6 +28,7 @@ import {
   previewEndFor,
   previewLoadAfter,
   previewLoadAtEmbed,
+  previewEmbeds,
   previewNetworkText,
   previewShowingText,
   previewStateLine,
@@ -103,6 +105,21 @@ test('the page shows inside Artifacts, placed by its pane, and pops out to a win
   const rust = read('../src-tauri/src/creations/preview_window.rs');
   for (const part of ['.decorations(true)', '.resizable(true)', '.title(window_title(']) assert.ok(rust.includes(part), part);
   assert.doesNotMatch(rust, /prevent_close\(|skip_taskbar\(true\)|\.parent\(/);
+});
+
+test('on Linux the page opens in its own window, with no way to show it in the pane', () => {
+  assert.equal(previewEmbeds('windows'), true);
+  assert.equal(previewEmbeds('macos'), true);
+  assert.equal(previewEmbeds('linux'), false);
+  const embedded = read('../src/features/artifacts/EmbeddedPreview.tsx');
+  assert.match(embedded, /const EMBEDS = previewEmbeds\(THIS_PLATFORM\);/);
+  assert.match(embedded, /useState\(!EMBEDS\)/);
+  assert.match(embedded, /EMBEDS \? creationsApi\.embedPreview : creationsApi\.preview/);
+  assert.match(embedded, /\{EMBEDS && \(\s*<button type="button" onClick=\{\(\) => void showHere\(\)\}/);
+  // Rust refuses to embed there whatever the window asks.
+  const window = read('../src-tauri/src/creations/preview_window.rs');
+  assert.match(window, /pub const EMBEDS: bool = !cfg!\(target_os = "linux"\);/);
+  assert.match(read('../src-tauri/src/creation_commands.rs'), /let place = place\.available\(\);/);
 });
 
 test('a build start opens the page itself, not just the pane', () => {
@@ -370,7 +387,7 @@ test('files list as a tree, each folder once before its files', () => {
 
 
 test('the preview says exactly what the internet switch does, on each system', () => {
-  for (const text of [PREVIEW_NETWORK_OFF_TEXT_WINDOWS, PREVIEW_NETWORK_OFF_TEXT_MAC, PREVIEW_NETWORK_ON_TEXT]) {
+  for (const text of [PREVIEW_NETWORK_OFF_TEXT_WINDOWS, PREVIEW_NETWORK_OFF_TEXT_MAC, PREVIEW_NETWORK_OFF_TEXT_LINUX, PREVIEW_NETWORK_ON_TEXT]) {
     assert.match(text, /window of its own/);
     // No promise that WebRTC is off: on a Mac it is not, and nowhere is a page script the block.
     assert.doesNotMatch(text, /WebRTC (and DNS look-ahead )?(is|are) off/);
@@ -382,14 +399,21 @@ test('the preview says exactly what the internet switch does, on each system', (
   // Mac: said plainly.
   assert.match(PREVIEW_NETWORK_OFF_TEXT_MAC, /might still reach the internet through WebRTC/);
   assert.match(PREVIEW_NETWORK_ON_TEXT, /https/);
-  assert.equal(previewNetworkText(false, false), PREVIEW_NETWORK_OFF_TEXT_WINDOWS);
-  assert.equal(previewNetworkText(false, true), PREVIEW_NETWORK_OFF_TEXT_MAC);
-  assert.equal(previewNetworkText(true, true), PREVIEW_NETWORK_ON_TEXT);
+  // Linux: the closed address, without a claim about WebRTC.
+  assert.match(PREVIEW_NETWORK_OFF_TEXT_LINUX, /closed address/);
+  assert.doesNotMatch(PREVIEW_NETWORK_OFF_TEXT_LINUX, /WebRTC/);
+  assert.equal(previewNetworkText(false, 'windows'), PREVIEW_NETWORK_OFF_TEXT_WINDOWS);
+  assert.equal(previewNetworkText(false, 'macos'), PREVIEW_NETWORK_OFF_TEXT_MAC);
+  assert.equal(previewNetworkText(false, 'linux'), PREVIEW_NETWORK_OFF_TEXT_LINUX);
+  for (const platform of ['windows', 'macos', 'linux'] as const) {
+    assert.equal(previewNetworkText(true, platform), PREVIEW_NETWORK_ON_TEXT);
+  }
   const page = read('../src/features/artifacts/ArtifactPage.tsx');
-  assert.match(page, /previewNetworkText\(network, IS_MAC\)/);
+  assert.match(page, /previewNetworkText\(network, THIS_PLATFORM\)/);
   // The Windows claim rests on the window's arguments; the rest on the page guard (preview.rs).
   const window = read('../src-tauri/src/creations/preview_window.rs');
   assert.match(window, /pub const DEAD_PROXY: &str = "--proxy-server=127\.0\.0\.1:9";/);
+  assert.match(window, /const DEAD_PROXY_URL: &str = "http:\/\/127\.0\.0\.1:9";/);
   assert.match(window, /\.initialization_script_for_all_frames\(preview::GUARD_SCRIPT\)/);
   const rust = read('../src-tauri/src/creations/preview.rs');
   assert.match(rust, /\.header\("X-DNS-Prefetch-Control", "off"\)/);

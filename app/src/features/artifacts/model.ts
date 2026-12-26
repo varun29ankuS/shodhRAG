@@ -7,6 +7,8 @@
  * (`app/tests/artifacts.test.ts`).
  */
 
+import type { DesktopPlatform } from '../../lib/startupText.ts';
+
 export type CreationStatus = 'building' | 'ready' | 'kept';
 
 export interface VersionInfo {
@@ -103,7 +105,9 @@ export function isArtifactPane(value: unknown): value is ArtifactPane {
  * With the switch off, on Windows the preview window's own browser sends everything to a
  * closed address and lets WebRTC use no direct route, so nothing it sends leaves the
  * computer. On a Mac no engine setting closes WebRTC; a page script guard is all there is,
- * and guards can be broken, so the text says so plainly (`creations/preview.rs`).
+ * and guards can be broken, so the text says so plainly (`creations/preview.rs`). On Linux the
+ * preview's web engine sends everything to a closed address too, and Shodh does not turn its
+ * WebRTC on; the page guard is there as on a Mac.
  */
 const ISOLATION = 'The page runs in a window of its own: it cannot use Shodh, read your files or reach your accounts.';
 
@@ -113,13 +117,26 @@ export const PREVIEW_NETWORK_OFF_TEXT_WINDOWS =
 export const PREVIEW_NETWORK_OFF_TEXT_MAC =
   `${ISOLATION} It cannot load pages or send requests over the internet. On a Mac a hostile page might still reach the internet through WebRTC, which Shodh can only partly block there, and that can reveal that it ran.`;
 
+export const PREVIEW_NETWORK_OFF_TEXT_LINUX =
+  `${ISOLATION} Its traffic goes to a closed address, so it cannot load pages or send requests over the internet. Camera, microphone and other devices are refused.`;
+
 export const PREVIEW_NETWORK_ON_TEXT =
   `${ISOLATION} While this is on, it can load from and send to any secure (https) site, and use WebRTC.`;
 
 /** The line under the internet switch, for this computer. */
-export function previewNetworkText(network: boolean, mac: boolean): string {
+export function previewNetworkText(network: boolean, platform: DesktopPlatform): string {
   if (network) return PREVIEW_NETWORK_ON_TEXT;
-  return mac ? PREVIEW_NETWORK_OFF_TEXT_MAC : PREVIEW_NETWORK_OFF_TEXT_WINDOWS;
+  if (platform === 'macos') return PREVIEW_NETWORK_OFF_TEXT_MAC;
+  return platform === 'linux' ? PREVIEW_NETWORK_OFF_TEXT_LINUX : PREVIEW_NETWORK_OFF_TEXT_WINDOWS;
+}
+
+/**
+ * Whether a page can show inside Artifacts on `platform`. Linux's web engine cannot place a page
+ * over the main window's own (`preview_window.rs::Place::available`), so there it always opens
+ * in its own window.
+ */
+export function previewEmbeds(platform: DesktopPlatform): boolean {
+  return platform !== 'linux';
 }
 
 /** Where a preview shows: inside Artifacts over its pane, or in a window of its own. */

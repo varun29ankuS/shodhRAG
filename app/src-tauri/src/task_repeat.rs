@@ -67,6 +67,17 @@ fn job_of_copy(task_id: &str) -> Option<&str> {
     (key.len() == 12 && key.bytes().all(|b| b.is_ascii_digit()) && !job.is_empty()).then_some(job)
 }
 
+/// Whether a task was made as a repeating task's copy, its series stopped or not.
+pub(crate) fn is_copy(task_id: &str) -> bool {
+    job_of_copy(task_id).is_some()
+}
+
+/// The tasks a series' job names: its latest copy and its first task.
+pub(crate) fn tasks_named_by(job: &Job) -> impl Iterator<Item = String> {
+    let first = Snapshot::from_job(job).map(|s| s.origin_task_id);
+    std::iter::once(job.subject.clone()).chain(first)
+}
+
 /// A task's due time as a local time, and whether it is a date only.
 fn due_of(task: &TodoItem) -> Option<(NaiveDateTime, bool)> {
     match parse_moment(task.due_date.as_deref()?)? {

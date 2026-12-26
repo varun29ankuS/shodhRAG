@@ -5,7 +5,7 @@ import { notify } from '../../lib/notify';
 import { agentApi, toAgentError } from '../agent/agentApi';
 import type { BuildTrustStatus, CodeSettings } from '../agent/agentApi';
 import { INPUT, LABEL, OUTLINE_BUTTON, SECTION_TITLE, TEXTAREA } from './ui';
-import { desktopPlatform } from '../../lib/startupText';
+import { THIS_PLATFORM } from '../../lib/startupText';
 import { COMMAND_LIMITS, commandLimitHint, commandSandboxText, parseCommandLimit } from './commandLimits';
 import type { CommandLimitKey } from './commandLimits';
 import { InfoPopover } from '../../components/ui/InfoPopover';
@@ -61,8 +61,11 @@ function FormerLevelNotice({ level, parked, onDone }: {
  * is given as the files that choose what they run are now; any change to them (a pull,
  * a checkout, a command, an edit) ends it, and the next build or test asks again.
  */
-function BuildTrustPanel({ workspaceId }: { workspaceId: string }) {
-  const [status, setStatus] = useState<BuildTrustStatus | null>(null);
+function BuildTrustPanel({ workspaceId, status, setStatus }: {
+  workspaceId: string;
+  status: BuildTrustStatus | null;
+  setStatus: (status: BuildTrustStatus | null) => void;
+}) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let active = true;
@@ -72,7 +75,7 @@ function BuildTrustPanel({ workspaceId }: { workspaceId: string }) {
       .then(next => { if (active) setStatus(next); })
       .catch(() => { if (active) setStatus(null); });
     return () => { active = false; };
-  }, [workspaceId]);
+  }, [workspaceId, setStatus]);
   if (!status) return null;
   const change = async (trusted: boolean) => {
     setBusy(true);
@@ -107,9 +110,6 @@ function BuildTrustPanel({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-/** The command sandbox on this system, in words. */
-const SANDBOX_TEXT = commandSandboxText(desktopPlatform(typeof navigator !== 'undefined' ? navigator.platform : ''));
-
 type LimitTexts = Record<CommandLimitKey, string>;
 
 /** The saved limits as the fields show them (a default for one an older backend left out). */
@@ -136,6 +136,7 @@ export function CodeSettingsSection({ workspaceId }: { workspaceId: string }) {
   const [limits, setLimits] = useState<LimitTexts>(EMPTY_LIMITS);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [trust, setTrust] = useState<BuildTrustStatus | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -216,7 +217,7 @@ export function CodeSettingsSection({ workspaceId }: { workspaceId: string }) {
           }}
         />
       )}
-      <BuildTrustPanel workspaceId={workspaceId} />
+      <BuildTrustPanel workspaceId={workspaceId} status={trust} setStatus={setTrust} />
       <form
         className="flex flex-col gap-3"
         aria-busy={saved === null && !error}
@@ -247,7 +248,7 @@ export function CodeSettingsSection({ workspaceId }: { workspaceId: string }) {
         >
           <legend className={cn(SECTION_TITLE, 'p-0 mb-0.5')}>Command limits</legend>
           <p id={ids.limitsHelp} className="m-0 text-small text-shodh-text-muted">
-            Limits for each command.{' '}<InfoPopover label="How limits work" title="How limits work">Each command runs in its own process under these limits, together with everything it starts, and may have 64 processes at once. A command still running at the time limit is stopped. Beyond the memory or process limit, Windows refuses what is asked for and macOS stops the command. macOS has no CPU cap: commands there run at a lower priority instead.</InfoPopover></p>
+            Limits for each command.{' '}<InfoPopover label="How limits work" title="How limits work">Each command runs in its own process under these limits, together with everything it starts, and may have 64 processes at once. A command still running at the time limit is stopped. Beyond the memory or process limit, Windows refuses what is asked for; macOS and Linux stop the command. macOS and Linux have no CPU cap: commands there run at a lower priority instead.</InfoPopover></p>
           {parsedLimits.map(({ spec, parsed }) => {
             const inputId = `${ids.limits}-${spec.key}`;
             const errorId = `${inputId}-error`;
@@ -286,7 +287,7 @@ export function CodeSettingsSection({ workspaceId }: { workspaceId: string }) {
         </fieldset>
         <div className="flex flex-col gap-0.5">
           <h4 className={SECTION_TITLE}>Command sandbox</h4>
-          <p className="m-0 text-small text-shodh-text-muted">{SANDBOX_TEXT}</p>
+          <p className="m-0 text-small text-shodh-text-muted">{commandSandboxText(THIS_PLATFORM, trust?.commandsCanSignal)}</p>
         </div>
         <div>
           <button type="submit" className={OUTLINE_BUTTON} disabled={!dirty || !limitsValid || saving}>

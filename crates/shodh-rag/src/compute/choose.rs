@@ -5,7 +5,9 @@
 //! fails at its first run (a contrib operator it rejects, a removed device,
 //! a Core ML compile failure) is a failed attempt with its reason, and the
 //! CPU takes over. A card that runs is kept only when it is clearly faster
-//! than the CPU ([`GPU_MARGIN`]). What a saved calibration already knows is
+//! than the CPU ([`GPU_MARGIN`]). A short look at the CPU settles most cards
+//! ([`CLEAR_MARGIN`]): timing a slow CPU in full takes minutes, and search waits
+//! for it. What a saved calibration already knows is
 //! used before anything is built: a card known to fail or to be slower is not
 //! built again, and a known speed is not measured again.
 //!
@@ -25,6 +27,12 @@ use super::provider::{
 /// parity gains nothing for its memory and start-up.
 pub const GPU_MARGIN: f64 = 1.15;
 
+/// A card this many times as fast as a short look at the CPU
+/// ([`Candidate::glance`]) is kept without timing the CPU in full. Well above
+/// [`GPU_MARGIN`]: the look is one small run, and a full batch may use the
+/// CPU's cores better.
+pub const CLEAR_MARGIN: f64 = 2.0;
+
 /// Builds and times sessions of the model.
 pub trait Candidate {
     type Session;
@@ -32,6 +40,9 @@ pub trait Candidate {
     fn build(&mut self, device: Option<&Device>) -> Result<Self::Session, String>;
     /// Tokens a second `session` embeds at; an error when it cannot run.
     fn time(&mut self, session: &mut Self::Session) -> Result<f64, String>;
+    /// About the same from the least that can be run, for a CPU session that a
+    /// card is compared with.
+    fn glance(&mut self, session: &mut Self::Session) -> Result<f64, String>;
 }
 
 /// What a saved calibration knows about a target.
@@ -134,7 +145,16 @@ pub fn choose<C: Candidate>(
                     } else {
                         match candidate.build(None) {
                             Ok(mut session) => {
-                                let speed = cpu_speed(candidate, &mut session, known, &mut learned);
+                                let clear = known(None).is_none()
+                                    && candidate.glance(&mut session).is_ok_and(|cpu| {
+                                        keep_gpu_with_margin(gpu, cpu, CLEAR_MARGIN)
+                                    });
+                                let speed = if clear {
+                                    // Too rough to save as the CPU's speed.
+                                    None
+                                } else {
+                                    cpu_speed(candidate, &mut session, known, &mut learned)
+                                };
                                 cpu = Some((session, speed));
                                 speed
                             }
@@ -264,6 +284,8 @@ mod tests {
     struct Script {
         builds: Result<(), String>,
         times: Result<f64, String>,
+        /// What a short look says, when it differs.
+        glance: Option<Result<f64, String>>,
     }
 
     #[derive(Debug, PartialEq)]
@@ -273,6 +295,7 @@ mod tests {
         targets: HashMap<&'static str, Script>,
         built: Vec<&'static str>,
         timed: Vec<&'static str>,
+        glanced: usize,
     }
 
     fn key(device: Option<&Device>) -> &'static str {
@@ -293,6 +316,12 @@ mod tests {
         fn time(&mut self, session: &mut Fake) -> Result<f64, String> {
             self.timed.push(session.0);
             self.targets[session.0].times.clone()
+        }
+        fn glance(&mut self, session: &mut Fake) -> Result<f64, String> {
+            assert_eq!(session.0, "cpu", "only the CPU is looked at");
+            self.glanced += 1;
+            let target = &self.targets[session.0];
+            target.glance.clone().unwrap_or(target.times.clone())
         }
     }
 
@@ -315,12 +344,14 @@ mod tests {
                         Script {
                             builds: b.clone().map_err(str::to_string),
                             times: t.clone().map_err(str::to_string),
+                            glance: None,
                         },
                     )
                 })
                 .collect(),
             built: Vec::new(),
             timed: Vec::new(),
+            glanced: 0,
         }
     }
 
@@ -333,22 +364,58 @@ mod tests {
     }
 
     #[test]
-    fn a_card_clearly_faster_than_the_cpu_runs_the_model_and_the_cpu_session_goes() {
+    fn a_card_faster_than_the_cpu_runs_the_model_and_the_cpu_session_goes() {
         let mut c = scripted(&[
-            ("RTX 4060", Ok(()), Ok(9000.0)),
+            ("RTX 4060", Ok(()), Ok(2900.0)),
             ("cpu", Ok(()), Ok(1500.0)),
         ]);
         let chosen = choose(&mut c, ComputePreference::Auto, one_card, &nothing_known).unwrap();
         assert_eq!(chosen.session, Fake("RTX 4060"));
         assert_eq!(chosen.accelerator, Accelerator::DirectMl);
-        assert_eq!(chosen.tokens_per_second, Some(9000.0));
+        assert_eq!(chosen.tokens_per_second, Some(2900.0));
         assert_eq!(chosen.cpu_reason, None);
         assert_eq!(c.built, ["RTX 4060", "cpu"]);
+        assert_eq!(
+            c.timed,
+            ["RTX 4060", "cpu"],
+            "less than twice as fast: timed in full"
+        );
         assert!(chosen.learned.contains(&Learned::Cpu { cpu: 1500.0 }));
         assert!(chosen.learned.contains(&Learned::Kept {
             device: card("RTX 4060", 0),
-            gpu: 9000.0
+            gpu: 2900.0
         }));
+    }
+
+    #[test]
+    fn a_card_far_ahead_is_kept_without_timing_the_cpu_in_full() {
+        let mut c = scripted(&[("RTX 4060", Ok(()), Ok(1027.0)), ("cpu", Ok(()), Ok(177.0))]);
+        let chosen = choose(&mut c, ComputePreference::Auto, one_card, &nothing_known).unwrap();
+        assert_eq!(chosen.session, Fake("RTX 4060"));
+        assert_eq!(c.timed, ["RTX 4060"]);
+        assert_eq!(c.glanced, 1);
+        // The look is not the CPU's speed: only the card's is saved.
+        assert_eq!(
+            chosen.learned,
+            [Learned::Kept {
+                device: card("RTX 4060", 0),
+                gpu: 1027.0
+            }]
+        );
+    }
+
+    #[test]
+    fn a_look_that_fails_or_misleads_never_keeps_a_slower_card() {
+        for glance in [Err("no time".to_string()), Ok(600.0)] {
+            let mut c = scripted(&[
+                ("RTX 4060", Ok(()), Ok(1000.0)),
+                ("cpu", Ok(()), Ok(1500.0)),
+            ]);
+            c.targets.get_mut("cpu").unwrap().glance = Some(glance);
+            let chosen = choose(&mut c, ComputePreference::Auto, one_card, &nothing_known).unwrap();
+            assert_eq!(chosen.session, Fake("cpu"));
+            assert_eq!(chosen.tokens_per_second, Some(1500.0));
+        }
     }
 
     #[test]

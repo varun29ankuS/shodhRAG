@@ -9,6 +9,7 @@
     "google",
     "grok",
     "openrouter",
+    "builtin",
     "lmstudio"
   ],
   "providers": {
@@ -100,6 +101,9 @@
         { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5" },
         { "id": "gpt-oss-120b", "name": "GPT OSS 120B" }
       ]
+    },
+    "builtin": {
+      "models": []
     },
     "lmstudio": {
       "models": []

@@ -17,15 +17,21 @@
  *   reported with `launch_probe_text_fit`.
  * - the issue scenes (`ISSUE_SCENES`): Tasks' issue views on the sample issues, moved there by
  *   the views' own requests (`features/issues/location.ts`), the status popover opened by its
- *   key on a focused row, and the palette by its shortcut.
+ *   key on a focused row, and the palette by its shortcut. The daily review's (`review-strip`,
+ *   `review-strip-model`, `review-empty`) open its strip as the Inbox's Review does; `issue-history-review` is an
+ *   issue whose History has a change made in it.
  * - the "Your own API" scenes (`OWN_API_SCENES`): Settings → Model with one endpoint card's
  *   setup opened by a click on the card; in `own-api-refused` an address is typed and sent
  *   as a person sends it.
  * - the sign-in scenes (`SIGN_IN_SCENES`): Settings → Model's subscription sign-ins with
  *   Google Antigravity's row, and its warning, shown by a click on its "Sign in" (never
  *   continued: no sign-in opens).
+ * - the email scenes (`EMAIL_SCENES`): the Gmail page at its setup, at a refused sign-in and
+ *   connected, then the tiles, from the sample the probe sends; and Ask with the prompt that
+ *   shows a whole message before it is sent. No mailbox is involved.
  * - `inbox-sign-in-removed`: the Inbox, opened as the palette opens it, on the notice the
- *   launch posted after moving the profile's model off a removed sign-in.
+ *   launch posted after moving the profile's model off a removed sign-in; `inbox-review`: the
+ *   Inbox on the daily review's item.
  *
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
@@ -48,11 +54,15 @@ import type { TranscriptAction, TranscriptState } from '../agent/reducer';
 import { RUN_PANEL_TOGGLE } from '../agent/RunPanel';
 import { CODE_MAP_CHIP } from '../codeIntel/CodeMapChip';
 import { BACKGROUND_SETTINGS } from '../../components/BackgroundSettings';
+import { REVIEW_SETTINGS } from '../issues/reviewAnchor';
+import { PERSONALITY_SETTINGS } from '../personality/model';
 import { SCREEN_SETTINGS } from '../../components/ScreenSettings';
+import { CONTROL_SETTINGS } from '../../components/DesktopControlSettings';
 import { requestSettingsSection } from '../memory/navigation';
 import { ENDPOINT_ADDRESS_FIELD, OWN_API_ROW } from '../modelPicker/endpointSetup';
 import { SIGN_IN_WARNING } from '../modelPicker/ConnectPanel';
 import { OPEN_INBOX_EVENT } from '../inbox/InboxButton';
+import { CONNECT_BUTTON, LIBRARY_SHARING_CARD } from '../libraryShare/shareModel';
 import { announceModelChange } from '../modelPicker/modelApi';
 import { openInTasks } from '../tasks/openInTasks';
 import { requestIssues } from '../issues/location';
@@ -62,21 +72,52 @@ import { PROPERTY_POPOVER } from '../issues/PropertyPopover';
 import { listProjects } from '../tasks/historyApi';
 import { useWorkspaces } from '../workspaces/WorkspaceContext';
 import { IS_MAC_PLATFORM } from '../../lib/shortcuts';
+import { BUILT_IN_CARD } from '../builtinModel/BuiltInModelCard';
+import { showSampleStatus } from '../builtinModel/builtinApi';
+import { rememberConnectorPage, requestConnectorPage } from '../connectors/navigation';
+import type { ConnectorId } from '../connectors/registry';
+import { showSampleStatuses } from '../connectors/useConnectorStatus';
+import type { BuiltInStatus } from '../builtinModel/builtinCard';
+import { showTodayAsNew } from '../ask/todayApi';
+import { showSampleEmail, type EmailSample } from '../connectors/useEmailStatus';
+import { showSampleApproval } from '../agent/sampleApproval';
+import type { StepApproval } from '../agent/reducer';
+import type { TallySample } from '../connectors/tallyModel';
+import { showSampleTally } from '../connectors/useTallyStatus';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
-const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'code-map', 'chat-suggestions', 'chat-suggestion-edit']);
+const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit', 'email-send']);
+
+/** The email scenes in Connectors (`launch_probe::EMAIL_SCENES`), from the sample the probe sends. */
+const EMAIL_SCENES = new Set(['email-setup', 'email-refused', 'email-connected', 'email-tiles']);
+
+/** The start screen's scenes (`launch_probe::TODAY_SCENES`): a new chat, the sidebar shown. */
+const TODAY_SCENES = new Set(['today-block', 'today-empty']);
+
+/** The start screen's Today block (`features/ask/TodayBlock.tsx`). */
+const TODAY_BLOCK = '[data-testid="today-block"]';
+
+/** The Tally scenes in Connectors (`launch_probe::TALLY_SCENES`), from the sample the probe sends. */
+const TALLY_SCENES = new Set(['tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
 
 /** The issue scenes (`launch_probe::ISSUE_SCENES`): Tasks' issue views, the sidebar shown. */
-const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance']);
+const ISSUE_SCENES = new Set(['issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'issue-history-review']);
 
 /** The `issue-provenance` scene's task: the suggestion the tour saved (`launch_probe::SAMPLE_SUGGESTED_TASK_ID`). */
 const SUGGESTED_TASK = 'prop-28b6958f37239847';
+
+/** The `issue-history-review` scene's issue, changed by the daily review's Apply (`launch_probe.rs` seeds it). */
+const REVIEWED_ISSUE = 'launch-probe-issue-reviewed';
+
+/** The daily review's strip (`features/issues/ReviewStrip.tsx`) and an issue's History (`features/tasks/TaskHistory.tsx`). */
+const REVIEW_STRIP = '[data-testid="review-strip"]';
+const TASK_HISTORY = '[data-testid="issue-page"] [data-testid="task-history"]';
 
 /** The cards of Shodh's suggestions under an answer (`features/ask/ProposalCards.tsx`). */
 const PROPOSAL_CARDS = '[data-testid="proposal-cards"]';
@@ -98,6 +139,10 @@ function issueRequest(view: string): Omit<IssuesRequest, 'seq'> | null {
     case 'issues-board': return { place: workspace, layout: 'board', grouping: 'status', filters: {} };
     case 'issue-page': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SAMPLE_ISSUE };
     case 'issue-provenance': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: SUGGESTED_TASK };
+    case 'review-strip-model': return { place: mine, layout: 'list', grouping: 'status', filters: {}, review: true };
+    case 'review-strip':
+    case 'review-empty': return { place: mine, layout: 'list', grouping: 'status', filters: {}, review: true };
+    case 'issue-history-review': return { place: workspace, layout: 'list', grouping: 'status', filters: {}, taskId: REVIEWED_ISSUE };
     case 'projects-list': return { place: { kind: 'projects', workspaceId: null }, layout: 'list' };
     case 'issue-status-popover':
     case 'issues-palette': return { place: mine, layout: 'list', grouping: 'status', filters: {} };
@@ -117,11 +162,36 @@ const OWN_API_SCENES = new Map<string, 'sarvam' | 'custom'>([
   ['own-api-refused', 'custom'],
 ]);
 
+/**
+ * Settings → Model's built-in model scenes (`launch_probe::BUILT_IN_SCENES`): the card at each
+ * step, from the sample status the probe sends.
+ */
+const BUILT_IN_SCENES = new Set(['built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed']);
+
+/** The connector scenes (`launch_probe::CONNECTOR_SCENES`) and the page each opens, on the sample status the probe sends. */
+const CONNECTOR_SCENES = new Map<string, ConnectorId>([
+  ['connector-calendar-setup', 'calendar'],
+  ['connector-calendar', 'calendar'],
+  ['connector-calendar-error', 'calendar'],
+  ['connector-zotero-setup', 'zotero'],
+  ['connector-zotero', 'zotero'],
+  ['connector-zotero-error', 'zotero'],
+]);
+
 /** Settings → Model's sign-in scenes (`launch_probe::TOUR_SCENES`): the row, then its warning. */
 const SIGN_IN_SCENES = new Set(['sign-in-antigravity', 'sign-in-antigravity-warning']);
 
+/** Settings' Library sharing scenes (`launch_probe::LIBRARY_SHARING_SCENES`): the card, then how to connect an app. */
+const LIBRARY_SHARING_SCENES = new Set(['library-sharing', 'library-sharing-connect']);
+
 /** The scene of the Inbox notice for the removed sign-ins (`launch_probe::TOUR_SCENES`). */
 const INBOX_SCENE = 'inbox-sign-in-removed';
+
+/** The scene of the Inbox's daily review item (`launch_probe::TOUR_SCENES`). */
+const INBOX_REVIEW_SCENE = 'inbox-review';
+
+/** The scene of the Inbox's morning brief (`launch_probe::TOUR_SCENES`). */
+const INBOX_BRIEF_SCENE = 'inbox-brief';
 
 /** The Inbox's bell while its panel is open (`features/inbox/InboxButton.tsx`). */
 const OPEN_INBOX_BELL = 'button[title="Inbox"][aria-expanded="true"]';
@@ -277,6 +347,12 @@ export function LaunchProbeHost(): null {
           input.dispatchEvent(new Event('input', { bubbles: true }));
         });
       });
+    } else if (view === 'review-strip' || view === 'review-strip-model') {
+      void whenShown(`${REVIEW_STRIP}[data-review-expanded="true"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
+    } else if (view === 'review-empty') {
+      void whenShown(`${REVIEW_STRIP}[data-review-state="nothing"]`, strip => strip.scrollIntoView({ block: 'nearest' }));
+    } else if (view === 'issue-history-review') {
+      void whenShown(TASK_HISTORY, history => history.scrollIntoView({ block: 'end' }));
     }
   };
   const showIssueSceneRef = useRef(showIssueScene);
@@ -332,6 +408,15 @@ export function LaunchProbeHost(): null {
     }
     await whenShown(`[data-testid="${SIGN_IN_WARNING}"]`, block => block.scrollIntoView({ block: 'center' }));
   };
+  /** A built-in model scene: Settings at its Model section, the card in view. */
+  const showBuiltInScene = async () => {
+    requestSettingsSection('models');
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+    await whenShown(`[data-testid="${BUILT_IN_CARD}"]`, card => card.scrollIntoView({ block: 'center' }));
+  };
+  const showBuiltInSceneRef = useRef(showBuiltInScene);
+  showBuiltInSceneRef.current = showBuiltInScene;
+
   const showSignInSceneRef = useRef(showSignInScene);
   showSignInSceneRef.current = showSignInScene;
 
@@ -345,6 +430,23 @@ export function LaunchProbeHost(): null {
       if (payload.kind === 'show' && payload.view !== INBOX_SCENE) {
         document.querySelector<HTMLButtonElement>(OPEN_INBOX_BELL)?.click();
       }
+      // The built-in model card shows its sample in its own scenes only.
+      if (payload.kind === 'show') showSampleStatus(isRecord(payload.builtIn) ? (payload.builtIn as unknown as BuiltInStatus) : null);
+      // The start screen is drawn as a new install's in its own scene only.
+      if (payload.kind === 'show') showTodayAsNew(payload.view === 'today-empty');
+      // The sample mailbox, and the sample prompt, in their own scenes only.
+      if (payload.kind === 'show') {
+        const email = isRecord(payload.email) ? payload.email : null;
+        showSampleEmail(email && isRecord(email.status) ? (email as unknown as EmailSample) : null);
+        showSampleApproval(email && isRecord(email.approval) ? (email.approval as unknown as StepApproval) : null);
+      }
+      // The same for a connector's page; the view after it opens at the gallery again.
+      if (payload.kind === 'show') {
+        showSampleStatuses(isRecord(payload.connectors) ? payload.connectors : {});
+        rememberConnectorPage(null);
+      }
+      // The sample Tally, in its own scenes only.
+      if (payload.kind === 'show') showSampleTally(isRecord(payload.tally) ? (payload.tally as unknown as TallySample) : null);
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -392,6 +494,22 @@ export function LaunchProbeHost(): null {
             edit.closest<HTMLElement>(PROPOSAL_CARDS)?.scrollIntoView({ block: 'center' });
           });
         }
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && TODAY_SCENES.has(payload.view)) {
+        // The start screen: a new chat, as New chat opens one.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        // The view after it gets back the chat shown before.
+        const before = beforeSceneRef.current ?? {
+          conversationId: sessionRef.current.activeConversationId,
+          collapsed: sidebarRef.current.collapsed,
+        };
+        beforeSceneRef.current = before;
+        sidebarRef.current.setSidebarCollapsed(before.collapsed);
+        if (sessionRef.current.activeConversation?.messages.length !== 0) sessionRef.current.createConversation();
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'ask' }));
+        void whenShownRef.current(`${TODAY_BLOCK}[data-state="${payload.view === 'today-empty' ? 'offer' : 'rows'}"]`, block => block.scrollIntoView({ block: 'center' }));
       } else if (payload.kind === 'show' && payload.view === 'task-sheet') {
         // The sample task's sheet, as a click on its card opens it.
         reviewRef.current?.close();
@@ -433,6 +551,56 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${BACKGROUND_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-review') {
+        // Settings at its Daily review part, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current(`[data-testid="${REVIEW_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-personality') {
+        // Settings at its Personality part, the same way.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        void whenShownRef.current(`[data-testid="${PERSONALITY_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && LIBRARY_SHARING_SCENES.has(payload.view)) {
+        // Settings → Tools & connections at Library sharing, with Claude Code's Connect clicked or not.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('tools');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        const wanted = payload.view === 'library-sharing-connect' ? 'false' : 'true';
+        void whenShownRef.current(`[data-testid="${LIBRARY_SHARING_CARD}"] [${CONNECT_BUTTON}="claude-code"]`, button => {
+          // Opened for its own scene, closed again for the card's.
+          if (button.getAttribute('aria-expanded') === wanted) button.click();
+          button.closest(`[data-testid="${LIBRARY_SHARING_CARD}"]`)?.scrollIntoView({ block: 'start' });
+        });
       } else if (payload.kind === 'show' && payload.view === 'settings-screen') {
         // Settings at its Screen part (the screen shortcut), as the section's menu opens it.
         reviewRef.current?.close();
@@ -448,6 +616,23 @@ export function LaunchProbeHost(): null {
         requestSettingsSection('general');
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
         void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+      } else if (payload.kind === 'show' && payload.view === 'settings-control') {
+        // Settings at its Desktop control part, as the section's menu opens it.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+        // Where the system has no desktop control, the part above it is what there is to see.
+        void whenShownRef.current(`[data-testid="${SCREEN_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
+        void whenShownRef.current(`[data-testid="${CONTROL_SETTINGS}"]`, part => part.scrollIntoView({ block: 'start' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string' && OWN_API_SCENES.has(payload.view)) {
         // Settings → Model's "Your own API" cards, as a click on a card opens its setup.
         reviewRef.current?.close();
@@ -461,8 +646,8 @@ export function LaunchProbeHost(): null {
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
         void showOwnApiSceneRef.current(payload.view);
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || payload.view === INBOX_SCENE)) {
-        // Settings → Model's sign-ins, or the Inbox on the removed sign-ins' notice.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (SIGN_IN_SCENES.has(payload.view) || BUILT_IN_SCENES.has(payload.view) || CONNECTOR_SCENES.has(payload.view) || payload.view === INBOX_SCENE || payload.view === INBOX_BRIEF_SCENE || payload.view === INBOX_REVIEW_SCENE)) {
+        // Settings → Model's sign-ins or built-in model, a connector's page, or the Inbox on the removed sign-ins' notice, the morning brief or the daily review.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -475,9 +660,35 @@ export function LaunchProbeHost(): null {
         }
         if (payload.view === INBOX_SCENE) {
           if (!document.querySelector(OPEN_INBOX_BELL)) window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (payload.view === INBOX_BRIEF_SCENE || payload.view === INBOX_REVIEW_SCENE) {
+          // A panel left open was closed above, so it opens on Attention.
+          window.dispatchEvent(new Event(OPEN_INBOX_EVENT));
+        } else if (CONNECTOR_SCENES.has(payload.view)) {
+          requestConnectorPage({ connector: CONNECTOR_SCENES.get(payload.view), tab: null });
+          window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
+        } else if (BUILT_IN_SCENES.has(payload.view)) {
+          void showBuiltInSceneRef.current();
         } else {
           void showSignInSceneRef.current(payload.view);
         }
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (EMAIL_SCENES.has(payload.view) || TALLY_SCENES.has(payload.view))) {
+        // Connectors at Gmail's or Tally's page, or back at the tiles, as a click on Connectors goes back.
+        reviewRef.current?.close();
+        if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
+          themeRef.current.toggleTheme();
+        }
+        const before = beforeSceneRef.current;
+        if (before) {
+          beforeSceneRef.current = null;
+          sidebarRef.current.setSidebarCollapsed(before.collapsed);
+          if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
+        }
+        if (payload.view === 'email-tiles' || payload.view === 'tally-tiles') {
+          document.querySelector<HTMLButtonElement>('[data-connectors-back]')?.click();
+        } else {
+          requestConnectorPage({ connector: TALLY_SCENES.has(payload.view) ? 'tally' : 'gmail', tab: null });
+        }
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string') {
         const tab = normalizeViewTab(payload.view);
         if (!tab) return;

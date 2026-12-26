@@ -422,7 +422,7 @@ mod tests {
         assert!(check_id.starts_with("dc_"));
         assert_eq!(
             t.effects.design_checks.lock().unwrap().as_slice(),
-            [check_id.clone()],
+            std::slice::from_ref(&check_id),
             "the check is kept for the pane"
         );
         // Receipts: rule, severity, file:line, and the exact mechanical fix.

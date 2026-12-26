@@ -1,29 +1,25 @@
-//! LLM module: local GGUF inference (llama.cpp) and external API providers.
+//! LLM module: the providers that answer outside the agent (the built-in models
+//! included, see `crate::local_models`).
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::fmt;
-use std::path::PathBuf;
 use tokio::sync::mpsc;
 
 pub mod failure;
-pub mod llamacpp_provider; // llama.cpp provider (CPU, GGUF models)
 pub mod simple_external;
 pub mod streaming;
 
 pub use failure::ProviderFailure;
-pub use llamacpp_provider::LlamaCppProvider;
 pub use simple_external::{BoundedCompletion, SimpleExternalProvider};
 pub use streaming::{StreamingResponse, TokenStream};
 
 /// LLM operation mode
 #[derive(Clone, Serialize, Deserialize)]
 pub enum LLMMode {
-    /// Local GGUF model run in-process by llama.cpp.
-    Local { model_path: PathBuf },
-    /// External API provider
+    /// A provider reached over HTTP, on this computer or elsewhere.
     External {
         provider: ApiProvider,
         /// Never serialized: keys live only in memory and the OS keychain.
@@ -36,10 +32,9 @@ pub enum LLMMode {
 }
 
 impl LLMMode {
-    /// Stable mode name for the UI and logs: `local`, `external` or `disabled`.
+    /// Stable mode name for the UI and logs: `external` or `disabled`.
     pub fn kind(&self) -> &'static str {
         match self {
-            LLMMode::Local { .. } => "local",
             LLMMode::External { .. } => "external",
             LLMMode::Disabled => "disabled",
         }
@@ -50,10 +45,6 @@ impl LLMMode {
 impl fmt::Debug for LLMMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LLMMode::Local { model_path } => f
-                .debug_struct("Local")
-                .field("model_path", model_path)
-                .finish(),
             LLMMode::External {
                 provider, model, ..
             } => f
@@ -82,6 +73,9 @@ pub enum ApiProvider {
     Ollama,
     /// LM Studio's OpenAI-compatible server on this computer.
     LmStudio,
+    /// A model Shodh runs itself. No API key: the running server's is looked up
+    /// for each call (`crate::local_models`).
+    BuiltIn,
     /// A subscription the person signed in to through the agent runtime
     /// (omp). No API key: the runtime holds the account's token, so only the
     /// agent can answer with it.
@@ -429,16 +423,6 @@ impl LLMManager {
     /// Create the provider for the configured mode.
     pub async fn initialize(&mut self) -> Result<()> {
         match &self.config.mode {
-            LLMMode::Local { model_path } => {
-                // llama.cpp loads and memory-maps the whole model; keep it off
-                // the async workers.
-                let path = model_path.clone();
-                let provider = tokio::task::spawn_blocking(move || LlamaCppProvider::new(&path))
-                    .await
-                    .map_err(|e| anyhow!("llama.cpp loader task failed: {e}"))??;
-                self.provider = Some(Box::new(provider));
-                Ok(())
-            }
             LLMMode::External {
                 provider,
                 api_key,
@@ -586,12 +570,6 @@ mod tests {
         let json = serde_json::to_string(&mode).unwrap();
         assert!(!json.contains("sk-or-secret"));
         assert_eq!(mode.kind(), "external");
-        assert_eq!(
-            LLMMode::Local {
-                model_path: PathBuf::from("m.gguf")
-            }
-            .kind(),
-            "local"
-        );
+        assert_eq!(LLMMode::Disabled.kind(), "disabled");
     }
 }

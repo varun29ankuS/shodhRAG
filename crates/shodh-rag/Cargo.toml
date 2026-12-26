@@ -17,13 +17,20 @@ tantivy = "0.27"
 # Embeddings (ONNX)
 ort = "2.0.0-rc.13"
 # default-features = false drops `esaxx_fast`, whose esaxx-rs build script hardcodes
-# `static_crt(true)` (/MT). Every other native dep (llama.cpp, onnxruntime, onig) is
+# `static_crt(true)` (/MT). Every other native dep (onnxruntime, onig) is
 # built against the dynamic CRT (/MD), so the static esaxx object caused LNK2038
 # RuntimeLibrary mismatches + LNK2005 duplicate STL symbols when linking test
 # binaries. esaxx is only used by the Unigram *trainer*, which we never call; the
 # pure-Rust fallback is used if it ever is. `onig` is kept: it backs SysRegex used by
 # tokenizer.json pre-tokenizers/normalizers.
 tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
+
+# The voice (voice/): Phonon text to speech in plain Rust, no C code and no network with the
+# default features (MIT OR Apache-2.0; xn-gemm MIT). Pinned together: `ptts`'s tokenizer trait
+# speaks in `xn`'s types, and the engine makes `xn`'s thread pool and clears xn-gemm's cache.
+ptts = { version = "=0.10.2", default-features = false }
+xn = { version = "=0.2.16", default-features = false }
+xn-gemm = "=0.20.2"
 
 # Core
 tokio = { version = "1", features = ["full"] }
@@ -41,8 +48,7 @@ tracing = "0.1"
 lru = "0.19"
 futures = "0.3"
 
-# LLM providers (llama.cpp GGUF, external APIs) and the search model downloader
-llama-cpp-2 = "0.1"
+# LLM providers and the search model downloader
 async-trait = "0.1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 # Agent web tools: URL parsing, HTML to text, arXiv Atom feeds.
@@ -71,6 +77,9 @@ pdf-extract = "0.12"
 # Kept on pdf-extract's lopdf line so documents are parsed by one lopdf.
 lopdf = "0.42"
 zip = "9"
+# The built-in model server's archive on macOS and Linux (local_models/install.rs).
+tar = "0.4"
+flate2 = "1"
 calamine = { version = "0.38", features = ["dates"] }
 csv = "1"
 encoding_rs = "0.8"
@@ -80,6 +89,11 @@ chardetng = "0.1"
 jsonschema = { version = "0.46", default-features = false }
 # Agent harness: omp sidecar (JSONL framing, pinned-binary verification)
 tokio-util = { version = "0.7", features = ["codec"] }
+# Linked calendars (connectors/calendar): reading iCalendar files (Apache-2.0 OR MIT), stepping
+# through repeat rules (MIT OR Apache-2.0), and the zones events are written in.
+calcard = { version = "0.3.14", default-features = false }
+rrule = "0.14"
+chrono-tz = "0.10"
 # Slack Socket Mode (connectors/slack): a WebSocket over the native TLS stack reqwest
 # already uses (SChannel / Security.framework / OpenSSL), so no second TLS stack is built.
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
@@ -89,7 +103,9 @@ hex = "0.4"
 base64 = "0.21"
 
 # Typed statements (memory, records, graph) are validated against the ontology.
+shodh-mail = { path = "../shodh-mail" }
 shodh-ontology = { path = "../shodh-ontology" }
+shodh-tally = { path = "../shodh-tally" }
 semver = "1"
 
 # Audit log: SQLite store. Plain bundled SQLite by default; the `sqlcipher`
@@ -147,23 +163,24 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # Free disk space and the computer's memory (local_models/computer.rs).
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_Threading",
 ] }
 
-# Code mode's command runner on macOS (harness/run_command/mac.rs: process
-# groups, CPU limits, the memory watchdog).
+# Code mode's command runner on macOS and Linux (harness/run_command/mac.rs and
+# linux.rs: process groups, CPU limits, the memory watchdog, Linux's sandbox).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
-# Real time zones (daylight saving gaps and overlaps) for the schedule tests; already in
-# the dependency tree through the app.
-chrono-tz = "0.10"
 # Writes legacy Word and PowerPoint (compound file) fixtures for the .doc and .ppt
 # reader tests (MIT; already in the dependency tree).
 cfb = "0.7"

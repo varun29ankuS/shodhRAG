@@ -34,13 +34,10 @@ pub enum HarnessError {
     #[error("Couldn't reach {0} to download the answer engine. Check the internet connection and try again.")]
     Unreachable(&'static str),
 
-    #[error("The local in-process model cannot drive the agent yet. Choose a cloud provider or Ollama in Settings → Models.")]
-    UnsupportedLocalModel,
-
     #[error("No language model is configured. Choose a provider in Settings → Models.")]
     LlmDisabled,
 
-    #[error("The {0} provider is not supported by the agent runtime. Choose OpenRouter, Anthropic, OpenAI, Google, xAI or Ollama.")]
+    #[error("The {0} provider is not supported by the agent runtime. Choose OpenRouter, Anthropic, OpenAI, Google, xAI or a built-in model.")]
     UnsupportedProvider(String),
 
     #[error("No API key is set for {0}. Add it in Settings → Models.")]
@@ -90,6 +87,11 @@ pub enum HarnessError {
     #[error("No approval is pending for step {0}.")]
     NoPendingApproval(String),
 
+    /// A yes that did not come from the prompt itself, for a step that needs it to
+    /// ([`crate::harness::tools::HostTool::needs_person`]).
+    #[error("Open the chat to approve this: only its own prompt can.")]
+    OnlyInItsPrompt,
+
     #[error("Agent session {0} does not exist.")]
     UnknownSession(String),
 
@@ -104,4 +106,14 @@ pub enum HarnessError {
 
     #[error("Could not encode a message for the agent runtime: {0}")]
     Encode(#[from] serde_json::Error),
+}
+
+impl From<super::tools::ApprovalError> for HarnessError {
+    fn from(error: super::tools::ApprovalError) -> Self {
+        use super::tools::ApprovalError;
+        match error {
+            ApprovalError::NotPending(step) => Self::NoPendingApproval(step),
+            ApprovalError::OnlyInItsPrompt(_) => Self::OnlyInItsPrompt,
+        }
+    }
 }

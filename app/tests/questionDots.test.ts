@@ -88,7 +88,7 @@ test('the filled dot stays in view of a long rail', () => {
   assert.equal(keepInView(0, 240, 480, 24), 264);
 });
 
-test('the rail sits in the gutter wide blocks leave, below find and above the message box', () => {
+test('the rail sits in the gutter, below find and above the message box', () => {
   const ask = source('features/ask/AskView.tsx');
   assert.match(ask, /insetInlineEnd: hostBox\.scrollbar \+ \(COLUMN_GUTTER_PX - RAIL_WIDTH_PX\) \/ 2,/);
   assert.match(ask, /top: RAIL_TOP_PX,\s*bottom: composerSpace,/);

@@ -1394,7 +1394,7 @@ pub(crate) async fn process_file_with_options(
 }
 
 /// The metadata every file of a folder source is indexed with.
-fn folder_file_metadata(file_path: &Path, space_id: &str) -> HashMap<String, String> {
+pub(crate) fn folder_file_metadata(file_path: &Path, space_id: &str) -> HashMap<String, String> {
     let mut metadata = HashMap::new();
     metadata.insert("space_id".to_string(), space_id.to_string());
     metadata.insert(

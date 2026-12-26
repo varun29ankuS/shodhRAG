@@ -223,13 +223,9 @@ impl HostEffects for TauriEffects {
     }
 
     fn documents_dir(&self) -> Option<std::path::PathBuf> {
-        match self.app.path().document_dir() {
-            Ok(dir) => Some(dir),
-            Err(e) => {
-                tracing::warn!("The Documents folder is unavailable: {e}");
-                None
-            }
-        }
+        crate::profile::documents_dir(&self.app)
+            .inspect_err(|e| tracing::warn!("{e}"))
+            .ok()
     }
 
     fn openrouter_key(&self) -> Option<String> {
@@ -274,13 +270,6 @@ impl HostEffects for TauriEffects {
                     cloud: is_cloud(id),
                 })
             }
-            LLMMode::Local { model_path } => Some(ModelInfo {
-                provider: "local".to_string(),
-                model: model_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned()),
-                cloud: false,
-            }),
             LLMMode::Disabled => None,
         }
     }
@@ -293,6 +282,30 @@ impl HostEffects for TauriEffects {
 
     async fn task_repeats(&self) -> Option<std::sync::Arc<crate::task_repeat::Repeats>> {
         crate::engine_commands::repeats(&self.app).await
+    }
+
+    async fn daily_review(&self) -> Option<std::sync::Arc<crate::review::Review>> {
+        match crate::engine_commands::review(&self.app).await {
+            Ok(review) => Some(review),
+            Err(e) => {
+                tracing::debug!(error = %e, "the daily review is unavailable");
+                None
+            }
+        }
+    }
+
+    async fn linked_calendars(
+        &self,
+    ) -> Option<std::sync::Arc<crate::connectors::calendar::Service>> {
+        crate::connectors::calendar::service(&self.app)
+    }
+
+    fn zotero(&self) -> Option<std::sync::Arc<crate::connectors::zotero::Service>> {
+        crate::connectors::zotero::service(&self.app)
+    }
+
+    fn open_in_zotero(&self, link: &str) -> Result<(), String> {
+        crate::connectors::zotero::open(&self.app, link)
     }
 
     async fn whats_new(&self) -> Option<std::sync::Arc<crate::whats_new::WhatsNew>> {
@@ -333,6 +346,10 @@ impl HostEffects for TauriEffects {
         crate::reminders::wake(&self.app);
         // The latest copy of a repeating task may have been completed, edited or deleted.
         crate::task_repeat::on_calendar_change(&self.app, &change);
+        // The first open task may be what the daily review waits for.
+        crate::review::on_calendar_change(&self.app, &change);
+        // A meeting may be near, or two things at once.
+        crate::notices::look_soon(&self.app);
         // A reminder that rang for a task now done or deleted waits on nothing.
         if let Some(id) = settled_reminder(&change) {
             let app = self.app.clone();

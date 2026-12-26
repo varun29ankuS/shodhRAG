@@ -16,6 +16,7 @@ export type ProviderId =
   | 'chatgpt-sub'
   | 'antigravity-sub'
   | 'lmstudio'
+  | 'builtin'
   | 'sarvam'
   | 'custom';
 
@@ -30,6 +31,7 @@ export const PROVIDERS: readonly ProviderId[] = [
   'chatgpt-sub',
   'antigravity-sub',
   'lmstudio',
+  'builtin',
   'sarvam',
   'custom',
 ];
@@ -45,6 +47,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   'chatgpt-sub': 'ChatGPT (Plus/Pro)',
   'antigravity-sub': 'Google Antigravity',
   lmstudio: 'LM Studio',
+  builtin: 'Built-in',
   sarvam: 'Sarvam',
   custom: 'OpenAI-compatible',
 };
@@ -267,7 +270,6 @@ export interface PickerView {
   catalogFetchedAtMs: number | null;
   catalogError: string | null;
   ollamaRunning: boolean;
-  llamaCppFile: string | null;
   keyed: ProviderId[];
   connected: ProviderId[];
   localOnly: boolean;
@@ -481,6 +483,7 @@ const RUNTIME_PROVIDERS: Record<string, ProviderId> = {
   'openai-codex': 'chatgpt-sub',
   'google-antigravity': 'antigravity-sub',
   'lm-studio': 'lmstudio',
+  'shodh-builtin': 'builtin',
   'shodh-sarvam': 'sarvam',
   'shodh-custom': 'custom',
 };

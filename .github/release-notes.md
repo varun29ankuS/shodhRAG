@@ -50,6 +50,8 @@
 | --- | --- |
 | Windows 10 or 11 (64-bit) | `Shodh_<version>_x64-setup.exe` |
 | macOS 13.3 or later on Apple Silicon (M1 and later) | `Shodh_<version>_aarch64.dmg` |
+| Ubuntu 24.04, Debian 13 or later, x64 (from 0.0.13) | `Shodh_<version>_amd64.deb` |
+| Other Linux with glibc 2.39 or later, x64, untested (from 0.0.13) | `Shodh_<version>_amd64.AppImage` |
 | Android 7 or later, 64-bit phones | `Shodh_<version>_android.apk` |
 
 There is no build for Intel Macs, and no iPhone app in this release.
@@ -81,6 +83,23 @@ If macOS says the app "is damaged", or the steps above do not offer **Open Anywa
 ```sh
 xattr -dr com.apple.quarantine /Applications/Shodh.app
 ```
+
+## Linux: install the .deb or run the AppImage
+
+On Ubuntu or Debian, in the folder with the download:
+
+```sh
+sudo apt install ./Shodh_<version>_amd64.deb
+```
+
+Elsewhere, make the AppImage executable and start it:
+
+```sh
+chmod +x Shodh_<version>_amd64.AppImage
+./Shodh_<version>_amd64.AppImage
+```
+
+API keys and sign-ins are saved in the desktop's keyring (GNOME Keyring or KWallet). Code mode commands need Linux 6.2 or later.
 
 ## Android: install the APK
 

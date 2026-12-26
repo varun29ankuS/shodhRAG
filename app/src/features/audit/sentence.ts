@@ -33,6 +33,7 @@ export type EventIcon =
   | 'connector'
   | 'phone'
   | 'screen'
+  | 'control'
   | 'other';
 
 /** A run of the details; `strong` marks a new value. */
@@ -266,6 +267,14 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
       return sentence('settings', 'Notifications changed', changesSegments(p.old, p.new));
     case 'tables_preferences_change':
       return sentence('settings', 'Table settings changed', changesSegments(p.old, p.new));
+    case 'library_sharing_change': {
+      const names = (Array.isArray(p.workspaces) ? p.workspaces : []).filter((name): name is string => typeof name === 'string');
+      return sentence('connector', 'Settings changed', join([
+        // Picking a workspace leaves the switch as it was: only what is shared changed.
+        p.old === p.new ? [text('Library sharing')] : change('Library sharing', onOff(p.old), onOff(p.new)),
+        p.new === true ? [text(names.length ? 'Shared: ' : ''), strong(names.length ? clip(names.join(', ')) : 'No workspace shared')] : [],
+      ]));
+    }
     case 'code_mode_change':
       return sentence('code', 'Settings changed', change('Code mode', onOff(p.old), onOff(p.new)));
     case 'default_mode_change': {
@@ -293,6 +302,18 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     case 'screen_blocked_apps': {
       const apps = Array.isArray(p.new) ? p.new.filter((app): app is string => typeof app === 'string' && app.trim() !== '') : [];
       return sentence('screen', 'Settings changed', [text('Never read: '), strong(apps.length > 0 ? clip(apps.join(', '), 100) : 'None')]);
+    }
+    case 'desktop_control_enabled':
+      return sentence('control', 'Settings changed', change('Desktop control', onOff(p.old), onOff(p.new)));
+    case 'desktop_control_mode': {
+      const mode = (value: unknown) => (value === 'auto' ? 'Auto' : 'Ask');
+      return sentence('control', 'Settings changed', change('Desktop control', mode(p.old), mode(p.new)));
+    }
+    case 'desktop_control_app': {
+      const added = str(p.new);
+      return added
+        ? sentence('control', 'Always allowed', [strong(clip(added, 60))])
+        : sentence('control', 'No longer always allowed', [strong(clip(str(p.old) ?? 'An app', 60))]);
     }
     case 'check_for_updates':
       return sentence('settings', 'Settings changed', change('Check for updates', onOff(p.old), onOff(p.new)));
@@ -385,6 +406,23 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         strong(repoAccess(p)),
         text(' (you approved it)'),
       ]);
+    // Linked calendars
+    case 'calendar_link':
+      return sentence('connector', 'Calendar linked', [strong(str(p.name) ?? 'A calendar'), text(` · ${str(p.host) ?? 'its service'}`)]);
+    case 'calendar_address':
+      return sentence('connector', 'Calendar address changed', [strong(str(p.name) ?? 'A calendar'), text(` · ${str(p.host) ?? 'its service'}`)]);
+    case 'calendar_change':
+      return sentence('connector', 'Linked calendar changed', [strong(str(p.name) ?? 'A calendar'), text(typeof p.remindMinutes === 'number' ? ` · reminds ${p.remindMinutes} min before` : ' · no reminders')]);
+    case 'zotero_connect':
+      return sentence('connector', 'Zotero connected', [text(p.libraries === 1 ? '1 library' : `${Number(p.libraries) || 0} libraries`)]);
+    case 'zotero_choose':
+      return sentence('connector', 'Zotero choice changed', [text(p.libraries === 1 ? '1 library' : `${Number(p.libraries) || 0} libraries`)]);
+    case 'zotero_start_over':
+      return sentence('connector', 'Zotero library replaced', []);
+    case 'zotero_disconnect':
+      return sentence('connector', 'Zotero disconnected', []);
+    case 'calendar_unlink':
+      return sentence('connector', 'Calendar unlinked', [strong(str(p.name) ?? 'A calendar')]);
     // Slack
     case 'slack_connect':
       return sentence('connector', 'Slack connected', [strong(str(p.slackWorkspace) ?? 'A Slack workspace'), ...(str(p.bot) ? [text(` · as ${str(p.bot)}`)] : [])]);
@@ -428,6 +466,12 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
     case 'slack_delete_memory':
       return sentence('forget', 'Slack memory deleted', [text(`From #${str(p.channel) ?? 'channel'}${str(p.author) ? `, by ${str(p.author)}` : ''}`)]);
     // Telegram
+    case 'email_connect':
+      return sentence('connector', 'Email connected', [strong(str(p.address) ?? 'A mailbox')]);
+    case 'email_connect_failed':
+      return sentence('connector', 'Email sign-in refused', [text(humanize(str(p.error) ?? 'failed').toLowerCase())]);
+    case 'email_disconnect':
+      return sentence('connector', 'Email disconnected', [strong(str(p.address) ?? 'The mailbox')]);
     case 'telegram_connect':
       return sentence('connector', 'Telegram connected', [text('Bot '), strong(`@${str(p.bot) ?? 'bot'}`)]);
     case 'telegram_link_code':
@@ -455,6 +499,10 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
         text(str(p.bot) ? `@${str(p.bot)}` : 'The bot'),
         ...(p.forgot === true ? [text(' · its conversations forgotten')] : []),
       ]);
+    case 'tally_connect':
+      return sentence('connector', 'Tally connected', [strong(plural(num(p.companies) ?? 0, 'company', 'companies')), text(' Shodh may read')]);
+    case 'tally_disconnect':
+      return sentence('connector', 'Tally disconnected', [text('Shodh no longer reads it')]);
     default:
       break;
   }
@@ -477,6 +525,7 @@ function repoAccess(p: Record<string, unknown>): string {
 // ── Sources ──────────────────────────────────────────────────────
 
 const SOURCE_TITLES: Record<string, string> = {
+  email_attachment: 'Email attachment saved',
   index_folder: 'Folder indexed',
   add: 'Folder added',
   add_file: 'File added',
@@ -625,6 +674,81 @@ function screenRead(p: Record<string, unknown>): EventSentence {
   return sentence('screen', `Read ${app} (${how ? `${words}, ${how}` : words})`, [], p.action === 'read');
 }
 
+/** What an action in another app did, by its kind. */
+const CONTROL_DID: Record<string, string> = {
+  press: 'Pressed',
+  set_text: 'Typed in',
+  choose: 'Chose',
+  scroll: 'Scrolled',
+  key: 'Pressed a key in',
+};
+
+/** How it ended, when it was not simply done. */
+const CONTROL_RESULTS: Record<string, string> = {
+  no_change: 'nothing changed',
+  not_confirmed: 'not confirmed',
+  stopped: 'stopped',
+  declined: 'you said no',
+  refused: 'never allowed',
+  stale: 'it had changed',
+  limit: 'limit reached',
+  failed: 'did not work',
+};
+
+/**
+ * Desktop control: an app opened, a prompt a person answered, an action. The line names
+ * the app and the element, never typed text (the Rust side never records any).
+ */
+function screenControl(p: Record<string, unknown>): EventSentence {
+  const app = clip(str(p.app) ?? 'an app', 60);
+  const element = str(p.element);
+  const target = element ? `“${clip(element, 60)}”` : `an unnamed ${str(p.role) ?? 'control'}`;
+  const result = str(p.result);
+  const ended = result && result !== 'done' ? [text(CONTROL_RESULTS[result] ?? humanize(result).toLowerCase())] : [];
+  const did = CONTROL_DID[str(p.kind) ?? ''];
+  const yes = p.answer !== 'deny';
+  switch (p.action) {
+    case 'open':
+      return sentence('control', result === 'done' ? 'Opened an app' : 'Tried to open an app', join([[strong(app)], ended]));
+    case 'permission':
+      return sentence(
+        'control',
+        yes ? 'You allowed control' : 'You refused control',
+        join([[strong(app)], p.answer === 'always' ? [text('always')] : p.answer === 'auto' ? [text('Auto')] : []]),
+      );
+    case 'ask':
+      return sentence('control', yes ? 'You allowed it' : 'You said no', join([[strong(target)], [text(app)]]));
+    case 'act':
+      return sentence('control', did ?? 'Acted on', join([[strong(target)], [text(app)], ended]), did !== undefined);
+    default:
+      return sentence('control', 'Desktop control', [text(app)], false);
+  }
+}
+
+/** What the email connector did; the record never holds a subject or text. */
+function emailEvent(p: Record<string, unknown>): EventSentence {
+  const ok = p.ok === true;
+  const list = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+  const to = [...list(p.to), ...list(p.cc), ...list(p.bcc)];
+  const reason = ok ? null : str(p.error);
+  const why = reason ? [text(humanize(reason).toLowerCase())] : [];
+  const whom = to.length > 0 ? [strong(clip(to.join(', '), 120))] : [];
+  switch (p.action) {
+    case 'look':
+      return sentence('connector', ok ? 'Looked in the mailbox' : 'Could not look in the mailbox', join([why]));
+    case 'send':
+      return sentence('connector', ok ? 'Sent an email' : 'Email not sent', join([whom, why]));
+    case 'sent_copy':
+      return sentence('connector', ok ? 'Copied a sent email to Sent' : 'No copy of a sent email in Sent', join([why]));
+    case 'save_draft':
+      return sentence('connector', ok ? 'Saved a draft to the mailbox' : 'Draft not saved to the mailbox', join([whom, why]));
+    case 'save_attachment':
+      return sentence('connector', ok ? 'Saved an email attachment' : 'Email attachment not saved', join([why]));
+    default:
+      return sentence('connector', 'Email', [], false);
+  }
+}
+
 function phoneLink(p: Record<string, unknown>): EventSentence {
   const device = str(p.device) ?? 'A phone';
   const command = str(p.command);
@@ -639,6 +763,32 @@ function phoneLink(p: Record<string, unknown>): EventSentence {
   if (outcome === 'failed') details.push([text('Did not work')]);
   if (command === 'remove') return sentence('phone', 'You removed a phone', [strong(device)]);
   return sentence('phone', `From ${device}`, join(details));
+}
+
+/** What another app did with the shared library (`library_mcp::library::TOOLS`), in words. */
+const LIBRARY_TOOLS: Record<string, string> = {
+  connect: 'Connected',
+  search_library: 'Searched the library',
+  read_document: 'Read a document',
+  list_documents: 'Listed documents',
+};
+
+/** Another AI app on this computer asked for the shared library. Its name is its own claim. */
+function libraryRequest(p: Record<string, unknown>): EventSentence {
+  const client = str(p.client) ?? 'Unknown app';
+  const tool = str(p.tool);
+  const known = tool !== null && Object.prototype.hasOwnProperty.call(LIBRARY_TOOLS, tool);
+  const outcome = str(p.outcome);
+  const reason = str(p.reason);
+  const documents = num(p.documents);
+  const details: Segment[][] = [[strong(known ? LIBRARY_TOOLS[tool] : 'Asked for something Shodh does not share')]];
+  if (outcome === 'done' && tool === 'search_library' && documents !== null) {
+    details.push([text(documents === 0 ? 'Nothing found' : `Passages from ${plural(documents, 'document', 'documents')}`)]);
+  }
+  if (outcome === 'refused') details.push([text(reason ? `Refused: ${clip(reason)}` : 'Refused')]);
+  if (outcome === 'failed') details.push([text('Did not work')]);
+  if (outcome === 'stopped') details.push([text('Stopped before an answer')]);
+  return sentence('connector', `Another app (${client})`, join(details));
 }
 
 function modelChange(p: Record<string, unknown>): EventSentence {
@@ -849,8 +999,14 @@ export function describeEvent(row: DescribedEvent): EventSentence {
     }
     case 'phone_link':
       return phoneLink(p);
+    case 'library_request':
+      return libraryRequest(p);
     case 'screen_read':
       return screenRead(p);
+    case 'screen_control':
+      return screenControl(p);
+    case 'email':
+      return emailEvent(p);
     default:
       return sentence('other', humanize(row.eventType || 'event'), [], false);
   }

@@ -148,13 +148,14 @@ pub fn tool_group(name: &str) -> &'static str {
         "web_search" | "fetch_url" | "search_papers" => "Web",
         "query_results" | "paper_graph" | "get_paper" | "find_papers" | "show_figure"
         | "get_equation" | "list_snippets" | "create_snippet" | "show_paper" | "show_snippet"
-        | "create_paper_alert" | "update_paper_alert" | "delete_paper_alert" => {
-            "Papers and research"
-        }
+        | "create_paper_alert" | "update_paper_alert" | "delete_paper_alert"
+        | "zotero_reference" => "Papers and research",
         "create_task" | "create_event" | "list_tasks" | "list_events" | "update_task"
         | "complete_task" | "update_event" | "delete_task" | "delete_event" | "show_calendar"
         | "list_projects" | "create_project" | "update_project" | "delete_project"
-        | "link_tasks" | "unlink_tasks" | "task_history" | "show_tasks" => "Tasks and calendar",
+        | "link_tasks" | "unlink_tasks" | "task_history" | "show_tasks" | "task_review" => {
+            "Tasks and calendar"
+        }
         "list_automations" | "show_automation" | "create_automation" | "update_automation"
         | "delete_automation" | "pause_automation" | "resume_automation" | "run_automation" => {
             "Automations"
@@ -181,6 +182,7 @@ pub fn tool_group(name: &str) -> &'static str {
         "update_plan" | "suggest_mode" | "open_view" | "show_audit" | "audit_query"
         | "get_settings" | "update_setting" | "show_setting" | "propose_items" => "App",
         name if name.starts_with("github_") => "GitHub",
+        name if name.starts_with("tally_") => "Tally",
         _ => "Other",
     }
 }

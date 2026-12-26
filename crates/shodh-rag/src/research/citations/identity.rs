@@ -29,6 +29,8 @@ pub enum IdentifierSource {
     FirstPage,
     /// The PDF's Info dictionary.
     PdfInfo,
+    /// The person's reference manager ([`KnownPaper`]).
+    ReferenceManager,
 }
 
 /// Where the title came from.
@@ -39,6 +41,8 @@ pub enum TitleSource {
     TitleBlock,
     /// The PDF's Info dictionary.
     PdfInfo,
+    /// The person's reference manager ([`KnownPaper`]).
+    ReferenceManager,
 }
 
 /// The identity of one library PDF.
@@ -58,6 +62,39 @@ pub struct LocalIdentity {
     pub year: Option<i32>,
     /// The abstract, when a block under an `Abstract` heading or starting with it exists.
     pub abstract_text: Option<String>,
+}
+
+/// What the person's reference manager says a PDF is. People correct it by hand, so what it
+/// says goes before what was read from the PDF.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KnownPaper {
+    pub title: String,
+    pub authors: Vec<AuthorName>,
+    pub year: Option<i32>,
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+}
+
+impl LocalIdentity {
+    /// Take over what `known` says; what it leaves out stays as it was read.
+    pub fn correct(&mut self, known: &KnownPaper) {
+        if !known.title.is_empty() {
+            self.title = Some(known.title.clone());
+            self.title_source = Some(TitleSource::ReferenceManager);
+        }
+        if !known.authors.is_empty() {
+            self.authors = known.authors.clone();
+        }
+        if known.year.is_some() {
+            self.year = known.year;
+        }
+        if known.doi.is_some() || known.arxiv_id.is_some() {
+            // Both from one place: an identifier read from the PDF may name another work.
+            self.doi = known.doi.clone();
+            self.arxiv_id = known.arxiv_id.clone();
+            self.identifier_source = Some(IdentifierSource::ReferenceManager);
+        }
+    }
 }
 
 /// Text fields of the PDF's Info dictionary.

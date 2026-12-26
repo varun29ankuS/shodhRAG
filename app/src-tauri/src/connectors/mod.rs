@@ -1,15 +1,20 @@
 //! Connectors: Shodh working inside other tools (the Connectors view). One module per
 //! connector; their settings live under `connectors` in `app_settings.json`.
 
+pub mod calendar;
 pub mod conversations;
+pub mod email;
 pub mod github;
 pub mod github_notices;
+pub mod samples;
 pub mod slack;
 pub mod slack_index;
 pub mod slack_notices;
 mod slack_usage;
+pub mod tally;
 pub mod telegram;
 pub mod telegram_notices;
+pub mod zotero;
 
 use std::time::Duration;
 
@@ -22,6 +27,10 @@ pub struct ConnectorsPrefs {
     pub slack: slack::SlackPrefs,
     pub telegram: telegram::TelegramPrefs,
     pub github: github::GitHubPrefs,
+    pub email: email::EmailPrefs,
+    pub calendar: calendar::CalendarPrefs,
+    pub zotero: zotero::ZoteroPrefs,
+    pub tally: tally::TallyPrefs,
 }
 
 /// Waits up to `limit` for a connector's loop that was told to stop to end, and aborts it

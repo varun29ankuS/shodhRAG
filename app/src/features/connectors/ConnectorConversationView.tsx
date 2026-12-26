@@ -8,7 +8,7 @@ import { notify } from '../../lib/notify';
 import type { Conversation } from '../../hooks/useConversations';
 import { connectorName, continueSeed, messageAuthor, readOnlyLine } from './conversations';
 import { ConnectorIcon } from './ConnectorIcon';
-import { TEXT_COLUMN_PX } from '../ask/wideBlock';
+import { TEXT_COLUMN_PX } from '../ask/textColumn';
 import { FOCUS_RING, OUTLINE_BUTTON, PRIMARY_BUTTON } from './ui';
 
 function time(at: string): string {

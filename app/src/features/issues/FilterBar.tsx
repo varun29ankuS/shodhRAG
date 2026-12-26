@@ -1,6 +1,6 @@
 /**
  * The filter bar: a chip per filter (status, priority, assignee, label, project, due, has
- * sub-issues, blocked), each removed by its ×, and Filter to add one. `/` opens it.
+ * sub-issues, blocked, at risk), each removed by its ×, and Filter to add one. `/` opens it.
  */
 import React, { useEffect, useState } from 'react';
 import { ListFilter, X } from 'lucide-react';
@@ -16,8 +16,12 @@ import type { PropertyOption } from './PropertyPopover';
 import type { LabelDef } from '../tasks/historyApi';
 
 type ListField = 'status' | 'priority' | 'assignee' | 'label' | 'project';
-type FilterField = ListField | 'due' | 'hasSubIssues' | 'blocked';
-const FIELDS: readonly FilterField[] = ['status', 'priority', 'assignee', 'label', 'project', 'due', 'hasSubIssues', 'blocked'];
+/** The filters that are on or off, with nothing to pick. */
+type FlagField = 'hasSubIssues' | 'blocked' | 'atRisk';
+type FilterField = ListField | 'due' | FlagField;
+const FIELDS: readonly FilterField[] = ['status', 'priority', 'assignee', 'label', 'project', 'due', 'hasSubIssues', 'blocked', 'atRisk'];
+const FLAGS: readonly FlagField[] = ['hasSubIssues', 'blocked', 'atRisk'];
+const isFlag = (field: FilterField): field is FlagField => (FLAGS as readonly string[]).includes(field);
 
 function fieldLabel(field: FilterField): string {
   switch (field) {
@@ -29,6 +33,7 @@ function fieldLabel(field: FilterField): string {
     case 'due': return tr('tasks.labels.dueDate');
     case 'hasSubIssues': return tr('tasks.filterBar.hasSubIssues');
     case 'blocked': return tr('tasks.issueList.blocked');
+    case 'atRisk': return tr('tasks.projectsList.risk');
   }
 }
 
@@ -73,18 +78,17 @@ export function FilterBar({ filters, onChange, projects, labels, people, openSig
     if (filters[field].length > 0) chips.push({ field, text: `${fieldLabel(field)}: ${filters[field].map(v => valueLabel(field, v)).join(', ')}` });
   }
   if (filters.due) chips.push({ field: 'due', text: `${fieldLabel('due')}: ${dueWindowLabel(filters.due)}` });
-  if (filters.hasSubIssues) chips.push({ field: 'hasSubIssues', text: fieldLabel('hasSubIssues') });
-  if (filters.blocked) chips.push({ field: 'blocked', text: fieldLabel('blocked') });
+  for (const field of FLAGS) if (filters[field]) chips.push({ field, text: fieldLabel(field) });
 
   const remove = (field: FilterField) => {
     if (field === 'due') onChange({ ...filters, due: null });
-    else if (field === 'hasSubIssues' || field === 'blocked') onChange({ ...filters, [field]: false });
+    else if (isFlag(field)) onChange({ ...filters, [field]: false });
     else onChange({ ...filters, [field]: [] });
   };
 
   const pickField = (value: string) => {
     const field = value as FilterField;
-    if (field === 'hasSubIssues' || field === 'blocked') {
+    if (isFlag(field)) {
       onChange({ ...filters, [field]: !filters[field] });
       setPicking(null);
     } else {
@@ -135,7 +139,7 @@ export function FilterBar({ filters, onChange, projects, labels, people, openSig
           className="absolute top-8 start-0"
           title={tr('tasks.keys.filter')}
           options={FIELDS.map(f => ({ value: f, label: fieldLabel(f) }))}
-          selected={FIELDS.filter(f => (f === 'due' ? filters.due !== null : f === 'hasSubIssues' || f === 'blocked' ? filters[f] : filters[f].length > 0))}
+          selected={FIELDS.filter(f => (f === 'due' ? filters.due !== null : isFlag(f) ? filters[f] : filters[f].length > 0))}
           onPick={pickField}
           onClose={() => setPicking(p => (p === 'field' ? null : p))}
         />
@@ -146,10 +150,10 @@ export function FilterBar({ filters, onChange, projects, labels, people, openSig
           title={fieldLabel(picking)}
           options={valueOptions(picking)}
           multiple={picking !== 'due'}
-          selected={picking === 'due' ? (filters.due ? [filters.due] : []) : picking === 'hasSubIssues' || picking === 'blocked' ? [] : filters[picking]}
+          selected={picking === 'due' ? (filters.due ? [filters.due] : []) : isFlag(picking) ? [] : filters[picking]}
           onPick={value => {
             if (picking === 'due') onChange({ ...filters, due: filters.due === value ? null : (value as DueWindow) });
-            else if (picking !== 'hasSubIssues' && picking !== 'blocked') onChange(toggleFilter(filters, picking, value));
+            else if (!isFlag(picking)) onChange(toggleFilter(filters, picking, value));
           }}
           onClose={() => setPicking(null)}
         />

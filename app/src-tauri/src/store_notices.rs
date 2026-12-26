@@ -109,6 +109,11 @@ pub fn report(notice: StoreNotice) {
         crate::notifications::problem(
             app,
             notice.id.clone(),
+            // The window shows the notice wherever it is.
+            crate::notifications::About::new(
+                format!("store:{}", notice.id),
+                crate::notifications::Open::Window,
+            ),
             notice.title.clone(),
             "Open Shodh to see what happened and what to do.",
         );

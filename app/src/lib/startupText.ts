@@ -13,6 +13,9 @@ export function desktopPlatform(navigatorPlatform: string): DesktopPlatform {
   return 'linux';
 }
 
+/** The system Shodh runs on. */
+export const THIS_PLATFORM: DesktopPlatform = desktopPlatform(typeof navigator !== 'undefined' ? navigator.platform : '');
+
 export interface StartupText {
   label: string;
   description: string;
@@ -36,6 +39,6 @@ export function startupText(platform: DesktopPlatform): StartupText {
   }
   return {
     label: 'Start Shodh when you log in',
-    description: 'Starts hidden in the tray so reminders ring after a restart.',
+    description: 'Starts hidden so reminders ring after a restart. Open Shodh again to show it.',
   };
 }

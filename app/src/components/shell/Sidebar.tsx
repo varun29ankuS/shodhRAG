@@ -478,6 +478,7 @@ function NavButton({
     <button
       type="button"
       data-nav-item=""
+      data-nav-view={view}
       onClick={() => onNavigate(view)}
       // About to open: fetch the view's code now, so it renders on the click.
       onPointerEnter={() => preloadView(view)}

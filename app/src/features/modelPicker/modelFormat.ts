@@ -232,7 +232,7 @@ export function pickUnavailableText(pick: PickId, view: Pick<PickerView, 'localO
         case 'serverOff':
           return "Turn on LM Studio's server (Developer → Start server).";
         default:
-          return view.lmstudio.running ? 'Load a model in LM Studio.' : 'Start LM Studio to run a model here.';
+          return view.lmstudio.running ? 'Load a model in LM Studio.' : 'Download the built-in model above.';
       }
     default:
       return view.localOnly ? 'Off in Local-only mode.' : 'Connect a provider above.';

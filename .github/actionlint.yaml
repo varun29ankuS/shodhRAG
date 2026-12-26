@@ -1,0 +1,6 @@
+# Runner labels newer than the pinned actionlint knows. ubuntu-26.04 is one of
+# GitHub's own runners (github.com/actions/runner-images); remove it here once
+# an actionlint release lists it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

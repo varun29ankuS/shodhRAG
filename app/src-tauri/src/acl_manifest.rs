@@ -665,7 +665,7 @@ mod tests {
                         .find(|c| !c.is_whitespace());
                     if top.runs == Runs::AtLoad
                         && matches!(next, Some('(' | '<'))
-                        && callees.iter().any(|callee| *callee == word)
+                        && callees.contains(&word)
                     {
                         found.push((line, word));
                     }

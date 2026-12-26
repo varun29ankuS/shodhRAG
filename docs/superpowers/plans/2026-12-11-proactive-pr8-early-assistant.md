@@ -23,7 +23,6 @@ spent without the user. Every change says where it came from.
 | Task provenance (turn, cited passages) | `task.provenance_json` exists (migration 24). Nothing writes or reads it: `TASK_COLS` and `store_task` leave it out, and `TodoItem` has no field for it. The agent's `create_task` sets `source: "agent"` and `source_ref`. |
 | `task_change.source_json` | No such column. `actor`, `actor_ref` and `reason` exist. |
 | At risk, shared | `risk_of`, `project_risk` and `Blockers` are `pub(super)` in `agent_tools/issues.rs`, ported from `model.ts`. Tested against the views' 15 and 6 cases. |
-| An embedder for titles | The search model is multilingual-e5-base (768 dimensions). It is reached as `RAGEngine::embedder_handle()` (`LazyModel<E5Embeddings>`), with `embed_with_mode(.., E5Mode::Query)`. Indexed `calendar://task/*` vectors embed a composed text (title, status, priority, due, description), not the title alone. |
 | One-click memory | `MemoryService::remember(content, scope, origin, actor)`. `check_write_origin` accepts `Origin::approved_in_conversation` (authority `UserApproval{step_id}`, extractor `User` or `Llm`). `Decision` needs `decisionText`. |
 | Chat-first rules | `Automations::wait_before` (`automations.rs`) holds the cooldown, the yield (`YIELD_RECHECK_SECS` 30) and the free-pool reserve. It is private to playbooks. |
 | A tool's card in an answer | A step's `detail` is saved with the message (`ConversationMessage.transcript`, folded by `agent_transcript.rs`). No tool renders a card from it yet. |
@@ -36,7 +35,7 @@ Each goes up only when the one before it is merged and green. Each adds its own 
 | PR | Scope | Migration | Size (lines, with tests) |
 |---|---|---|---|
 | **8a. Suggestions in chat** | `propose_items`; the cards; Save as a task or a memory, with provenance; Dismiss; provenance on the issue page; tour | 25 `chat_proposal` | about 2,300 (Rust 1,350, TS 800, tour 150) |
-| **8b. Daily review** | Shared at-risk module; the `daily_review` job; seven checks; title duplicates on E5; findings, Apply, Dismiss for 14 days; the Review strip; the Attention item; `task_review`; tour | 26 `review_finding`, `review_dismissal`, `review_title_vec` | about 3,000 (Rust 1,900, TS 900, tour 200) |
+| **8b. Daily review** | Shared at-risk module; the `daily_review` job; seven checks; duplicates by the same words; findings, Apply, Dismiss for 14 days; the Review strip; the Attention item; `task_review`; tour | 26 `review_finding`, `review_dismissal`, `review_title_vec` | about 3,000 (Rust 1,900, TS 900, tour 200) |
 | **8c. Model help** | The switch in Settings → General; one call a day on the automations' model; the shared chat-first gate; the model's words and reasoning; tour | 27 `review_pass` | about 1,100 (Rust 750, TS 280, tour 70) |
 
 Why split this way: 8a and 8b share no code path. 8a is the visible change inside chat, and 8b is a new
@@ -177,7 +176,6 @@ review_finding    id PK (first 16 hex of SHA-256 of run_id/rule/task_id), run_id
                   decided_at NULL, created_at
                   INDEX review_finding_run ON (run_id, state)
 review_dismissal  rule, task_id, value_key, dismissed_at, until, PRIMARY KEY (rule, task_id, value_key)
-review_title_vec  task_id PK, title_sha, model, dim, vector BLOB, updated_at
 ```
 
 Created only if absent. Findings follow the engine's run retention: those of pruned runs are deleted with
@@ -188,8 +186,7 @@ them, in `review::prune`. Expired dismissals are deleted at each run.
 - **`app/src-tauri/src/review/`:**
   - `mod.rs`: `Review`, `ReviewHandler: JobHandler`, `ensure_job`;
   - `rules.rs`: pure, with no IO;
-  - `duplicates.rs`;
-  - `store.rs`: the three tables;
+  - `store.rs`: the tables;
   - `commands.rs`.
 - **`ensure_job`** runs at launch. It makes job id `daily-review` if it is absent:
   - kind `DailyReview`, `Schedule::Daily { at: 09:00 }` in the computer's zone;
@@ -223,7 +220,7 @@ in this order.
 | 3 | `after_target` | in a project with a target date (not completed, canceled or archived), due after it | due → the target date | "Due after Baselines' target, Fri 5 Dec" | due, project id, target |
 | 4 | `unblocked` | in Backlog, every blocker closed, the last closed within 14 days | status → Todo | "THE-3 is done; nothing blocks this now" | blocker ids |
 | 5 | `due_soon` | Backlog or Todo, due within 0–2 days (`DUE_SOON_DAYS`) | status → In progress | "Due Thu, not started" | due, status |
-| 6 | `duplicate` | another open task in the same project, title similarity ≥ 0.90; the card goes on the newer one, against its best match | status → Canceled, and link `duplicate_of` the older (question 3) | "Looks like THE-4 “Run baselines”" | other id |
+| 6 | `duplicate` | another open task in the same project, its title holding the same words (see Duplicates); the card goes on the newer one, against the oldest match | status → Canceled, and link `duplicate_of` the older (question 3) | "Looks like THE-4 “Run baselines”" | other id |
 | 7 | `repeat_waiting` | the task is the latest copy of a series whose run has waited for the user's answer ≥ 3 days (from `engine_run.created_at`, which a fold leaves as it is) | none: the one action is **Answer**, which opens the issue page, where the Repeat row asks | "Waiting on you 4 days" | run id |
 
 - An overdue blocker of another task gets its own `overdue` card, and the blocked task's card does not repeat
@@ -232,28 +229,26 @@ in this order.
 - At most 20 findings per run, ranked by rule order then due date. The strip's footer links the rest to the
   At risk view: "6 more in At risk".
 
-### Duplicates: titles on the installed search model
+### Duplicates: titles of the same words
 
-- The vectors come from the installed **multilingual-e5-base**: `RAGEngine::embedder_handle()`, then
-  `LazyModel::get()` inside `spawn_blocking`, then `embed_with_mode(title, E5Mode::Query)`.
-  - Both sides are embedded as queries, which is E5's form for symmetric similarity.
-  - The titles are trimmed and case-folded.
-  - Nothing is downloaded. When `!available()`, the check is skipped. The run summary and the strip's footer say
-    "Duplicates not checked: search models not installed."
-- The vectors are cached in `review_title_vec`, keyed by the task and its title's hash. Only changed titles are
-  embedded again. A cached vector of another `model` or `dim` is thrown away.
+- The first design compared titles on the installed multilingual-e5-base with a cutoff of 0.90. CI measured it on
+  60 labelled pairs: 16 of the 30 near misses scored over 0.90 ("Reply to reviewer 2" against "Reply to reviewer
+  3": 0.96), above some real duplicates. No cutoff separates them, so the user chose a rule without a model.
+- **The rule** (`title_key` in `rules.rs`, pure): two titles are the same when they hold the same words, counted,
+  ignoring case, the punctuation around words, and the articles a, an and the. No stemming, no fuzzy matching.
+  - Apply cancels a task, so in doubt titles differ. Prepositions, negations, numbers and signs stay ("C++",
+    "1.2"). A capital "A" and an "a" at the end stay, since they may be names.
+  - Word order is ignored only in titles of plain words. This is stricter than the user's rule, which ignores
+    order. With a word such as "to", "about" or "not", a comma or colon between parts, a number or a single
+    letter, it counts: "Email Asha about Ben" is not "Email Ben about Asha", nor "section 2 figure 3" "section 3
+    figure 2".
+  - A title with no words, or one word of at most 4 letters, needs an exact match after case and spacing.
 - Only pairs inside one project are compared. Pairs already linked (`duplicate_of` or `relates`, either way) and
-  parent/child pairs are skipped. A project with more than 500 open tasks is skipped and named in the summary.
-- **The cutoff is measured, not assumed.**
-  - `crates/shodh-rag/src/review_similarity.rs` holds `DUPLICATE_SIMILARITY: f32 = 0.90` and `cosine`.
-  - A labelled fixture `crates/shodh-rag/src/review_similarity/fixtures/duplicate_titles.json` holds 60
-    pairs: 30 duplicates (rewordings, typos, word order) and 30 near misses ("Run baselines" against "Run
-    ablations", "Write intro" against "Write outro").
-  - The test `the_duplicate_cutoff_separates_duplicate_titles_with_e5` needs `SHODH_TEST_MODELS`. Its name is
-    added to the `Model tests (E5)` filter in **both** `ci.yml` steps (Linux and macOS), so CI runs it and it
-    is not left ignored.
-  - If 0.90 does not separate the fixture, we stop and bring the measured numbers to the user. We don't pick
-    another number in the PR.
+  parent/child pairs are skipped. So is every task of a repeating series, against its own copies and one-off
+  tasks alike: canceling a series' latest copy would leave the series waiting on it.
+  Titles are grouped by their words, so a project's size does not matter.
+- **The pairs are kept as a fixture** (`review/fixtures/duplicate_titles.json`). All 30 near misses must be
+  rejected. Of the 30 duplicates the rule catches 10, pinned pair by pair; it misses rewordings and typos.
 
 ### Findings: Apply, Dismiss, stale
 
@@ -435,7 +430,6 @@ Expanded (by the user's click; six rows, then it scrolls)
 | Applied (row) | "✓ Due moved to Fri 12 Dec" and **Undo** for 5 s; then the row leaves and the count drops |
 | Dismissed (row) | "Hidden for 14 days" and **Undo** for 5 s |
 | Changed since | "Changed since the review", muted; the row leaves after 5 s |
-| Duplicates not checked | Footer: "Duplicates not checked: search models not installed" |
 | Couldn't run | "! Review couldn't run" and **Try again** (`review_run_now`); tooltip: the error in one line |
 | All done | "✓ Today's review: done", muted |
 | Model help (8c) | The model's words replace the reason; an ⓘ tooltip keeps the rule's words; added rows carry a "Model" chip (tooltip "Suggested by the model") |
@@ -523,7 +517,7 @@ The §13 row 8 requirements, then the rest.
 |---|---|
 | Saved items carry turn and citations | `save_task_carries_the_conversation_turn_and_cited_passages`, `save_decision_writes_a_decision_memory_approved_in_the_conversation` (`proposal_commands.rs` tests) |
 | Proposals write nothing | `propose_items_writes_nothing_and_navigates_nowhere`: tasks, memories, `chat_proposal`, the Inbox and the audit's write events are unchanged, and no `navigated` event (`agent_tools/proposals.rs` tests) |
-| Review findings from fixtures | `review_rules_match_the_fixture_table`: `review/fixtures/tasks.json` with the expected findings, one case per rule and per precedence clash; `duplicates_pair_titles_within_a_project_only` (deterministic test embedder); `the_duplicate_cutoff_separates_duplicate_titles_with_e5` (E5 step) |
+| Review findings from fixtures | `review_rules_match_the_fixture_table`: `review/fixtures/tasks.json` with the expected findings, one case per rule and per precedence clash; `duplicates_pair_titles_within_a_project_only`; `the_same_words_rule_rejects_every_near_miss_of_the_labelled_titles` |
 | 14-day dismiss | `a_dismissed_finding_stays_hidden_14_days_and_returns_on_day_15`, `a_dismissal_lapses_when_its_facts_change` |
 | No desktop notification | `the_review_never_notifies` (a full run, the recording env), and `review_code_never_calls_notify` (a source test over `review/`) |
 | Checks run with the pass off | `checks_run_with_model_help_off_and_record_no_call` (ledger `review` = 0) |
@@ -560,8 +554,7 @@ The §13 row 8 requirements, then the rest.
   - `one_inbox_item_updated_never_repeated`;
   - `the_item_moves_to_info_when_all_are_decided`;
   - `no_task_database_skips_with_a_reason`;
-  - `missing_search_models_skip_duplicates_and_say_so`;
-  - `title_vectors_are_reused_until_the_title_changes`;
+  - `a_large_projects_duplicates_are_found`;
   - `the_review_job_is_made_once_daily_at_nine_and_catches_up_once`;
   - `the_review_lane_ticks_beside_the_others` (`engine_commands.rs`);
   - `task_review_lists_findings_and_opens_the_strip` (`expect_navigation`);
@@ -612,9 +605,9 @@ The §13 row 8 requirements, then the rest.
 9. **Not every finding has a field fix.** The repeat-question rule's one action is **Answer** (it opens the
    question). Choosing for the user would take the user's judgement, which §3 forbids.
 10. **`review_apply` maps to `update_task` and `link_tasks`**, because the duplicate fix links `duplicate_of`.
-11. **Duplicates embed titles fresh, on the installed E5, and cache them.** The index holds vectors of a
-    composed task text, not titles, so it cannot answer "title similarity". The 0.90 cutoff gets a labelled
-    fixture, run in CI's E5 step.
+11. **Duplicates are titles of the same words, not similar titles.** E5 at 0.90 took 16 of 30 near misses for
+    duplicates ("Reply to reviewer 2 | 3" scored 0.96), above some real ones, so the user chose the exact rule.
+    It misses rewordings; it does not cancel a different task for looking alike.
 12. **Model help uses the automations' model**, not chat's, so it follows the user's PR 4 choice of whose quota
     background work spends. With Local-only it is off.
 13. **No checkboxes on the cards.** Each card has its own Save, which is one action per card. The spec's
@@ -637,11 +630,9 @@ Sorted by whether CI can catch them.
      `propose_items` in automations or side threads.
    - It shows up in real use, and in today's calls when the tool's extra round recurs.
    - If it is noisy, the fix is the description or option B of question 1, never more cards.
-2. **The duplicate cutoff on multilingual-e5-base.** E5's cosines run high for short unrelated titles (the
-   repo's own cutoffs are 0.75 and 0.80). The labelled fixture runs in CI's E5 step on Linux and macOS. **If it
-   fails, 8b stops** until the user decides from the measured numbers.
-3. **Loading E5 at 09:00.** About a gigabyte, and seconds on the CPU, if it was unloaded while idle. It runs on a
-   blocking thread, the strip says "Checking…", and the check is skipped when the model is not installed.
+2. **The same-words rule misses most rewordings** (20 of the 30 labelled ones), by choice.
+3. **Names in plain titles.** Word order is ignored where no word relates the others, so "Book flight Delhi
+   Mumbai" matches "Book flight Mumbai Delhi". The user sees both titles before Apply, and can undo it for 5 s.
 4. **The extra round from `propose_items`.** It is counted as chat and shown. It is bounded by the tool's
    ordering hint.
 5. **Model help's words are untrusted text.** They are shown as plain text, its additions are checked by the
@@ -709,6 +700,6 @@ All A; the departures and the deferral of "give a task to Shodh → a playbook r
   - its `agent-coverage.json` entry;
   - a literal frontend use.
 - Mutex locks use `.unwrap_or_else(|e| e.into_inner())`.
-- No test, threshold or gate is weakened. The duplicate cutoff is measured, never tuned to pass.
+- No test, threshold or gate is weakened.
 - Commits and PR bodies carry no AI attribution.
 - Each PR's body lists its tour scenes, so the user sees them before merge.

@@ -12,7 +12,7 @@ import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
 import { notify } from '../../lib/notify';
 import { IS_MAC_PLATFORM, withShortcut } from '../../lib/shortcuts';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useTasksStore } from '../tasks/TasksStore';
 import { TaskHistory } from '../tasks/TaskHistory';
 import { useRepeat } from '../tasks/RepeatField';
@@ -361,7 +361,7 @@ function Checklist({ issue }: { issue: TodoItem }) {
 }
 
 function Provenance({ issue }: { issue: TodoItem }) {
-  const { switchConversation } = useChatSession();
+  const { switchConversation } = useChatShell();
   const suggested = issue.source === 'suggestion';
   const fromChat = (issue.source === 'agent' || suggested) && !!issue.sourceRef;
   const origin = suggested ? tr('tasks.issuePage.suggestedInChat') : issue.source === 'agent' ? tr('tasks.issuePage.madeByShodh') : issue.source === 'document' ? tr('tasks.issuePage.fromADocument') : tr('tasks.issuePage.madeByYou');

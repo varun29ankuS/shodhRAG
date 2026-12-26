@@ -90,6 +90,7 @@ test('the faster model switch is read field by field, and junk is dropped', () =
     etaSeconds: 600,
     downloadedBytes: 0,
     downloadBytes: 0,
+    downloadWaiting: false,
     modelBytes: 278_686_411,
     error: null,
     errorDetail: 'lance: io',
@@ -131,6 +132,13 @@ test('the faster model is an opt-in that says its trade-off without a speed clai
   assert.equal(downloading?.title, 'Downloading the faster search model');
   assert.equal(downloading?.detail, '120 MB of 279 MB');
   assert.deepEqual(downloading?.actions.map(a => a.action), ['stop', 'discard'], 'a download can be stopped');
+
+  const waiting = modelSwitchView(
+    status({
+      modelSwitch: modelSwitch({ phase: 'downloading', target: 'int8', downloadedBytes: 120_000_000, downloadBytes: 278_686_411, downloadWaiting: true }),
+    }),
+  );
+  assert.equal(waiting?.detail, 'Reconnecting · 120 MB of 279 MB');
 
   const building = modelSwitchView(
     status({ modelSwitch: modelSwitch({ phase: 'building', target: 'int8', done: 1200, total: 40_000, etaSeconds: 480 }) }),
@@ -252,17 +260,17 @@ test('the strip says where search runs and how fast, in plain words', () => {
   assert.equal(gpu.short, 'GPU · fast');
   assert.equal(gpu.tone, 'good');
   assert.match(gpu.sentence, /graphics card \(Radeon 780M\), fast: ≈4,300 pages a minute/);
-  assert.equal(searchSummary(status({ search: null })).short, 'Not measured yet');
+  assert.equal(searchSummary(status({ search: null })).short, 'Ready');
   assert.equal(searchSummary(status({ searchInstalled: false })).short, 'Not set up');
   assert.equal(searchSummary(null).tone, 'idle');
   const unmeasured = searchSummary(status({ search: report({ pagesPerMinute: null, speed: null }) }));
-  assert.equal(unmeasured.short, 'CPU · speed not measured');
+  assert.equal(unmeasured.short, 'CPU');
 });
 
 test('slower than usual is shown only while the model is loaded and indexing runs', () => {
   const slowed = report({ speed: 'ok', pagesPerMinute: 400, degraded: true, recentPagesPerMinute: 150 });
   const shown = searchSummary(status({ search: slowed }));
-  assert.equal(shown.short, 'CPU · slower than usual');
+  assert.equal(shown.short, 'CPU · slowed');
   assert.equal(shown.tone, 'warn');
   assert.match(shown.sentence, /≈150 pages a minute instead of ≈400 pages a minute/);
   assert.equal(searchSummary(status({ search: { ...slowed, loaded: false } })).short, 'CPU · moderate');

@@ -5,7 +5,7 @@
  * and a question asked before Shodh is ready waits for setup.
  */
 import { useCallback, useRef } from 'react';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { composerDrafts } from '../ask/draftStore';
 import { useSendOptions } from '../ask/useSendOptions';
 import { useChatFileScope, useImageAttachments } from '../ask/AttachmentChips';
@@ -18,7 +18,7 @@ import { useQueuedQuestion } from '../setup/useQueuedQuestion';
 import { submitDockDraft } from './dockActions';
 
 export function useDraftSubmit(sources: readonly OptionSource[]) {
-  const session = useChatSession();
+  const session = useChatShell();
   const { isStreaming, send, streamingConversationId, sideRun } = session;
   const conversationId = session.activeConversationId;
   const sendOptions = useSendOptions(sources);

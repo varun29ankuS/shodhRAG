@@ -4,6 +4,7 @@ import { Download, Images, MoreHorizontal } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { VisualsDialog, useVisualCount } from '../visuals/GalleryDialog';
 import { chatTokenUsage, tokenUsageLine } from './tokenUsage';
+import { useChatSession } from './ChatSessionContext';
 import type { ChatMessage } from './types';
 import { tr } from '../../i18n/tr';
 
@@ -16,16 +17,16 @@ const ITEM =
 interface ChatActionsMenuProps {
   conversationId: string;
   conversationTitle: string;
-  messages: readonly ChatMessage[];
-  /** Export the conversation as Markdown; null while it has no messages. */
-  onExport: (() => void) | null;
+  /** Export the conversation's messages as Markdown (offered once it has some). */
+  onExport: (messages: readonly ChatMessage[]) => void;
 }
 
 /**
  * "⋯" in the Ask view's top bar: Export and Visuals, and the tokens the
  * conversation's answers reported using.
  */
-export function ChatActionsMenu({ conversationId, conversationTitle, messages, onExport }: ChatActionsMenuProps) {
+export function ChatActionsMenu({ conversationId, conversationTitle, onExport }: ChatActionsMenuProps) {
+  const { messages } = useChatSession();
   const [open, setOpen] = useState(false);
   const [visualsOpen, setVisualsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -94,8 +95,8 @@ export function ChatActionsMenu({ conversationId, conversationTitle, messages, o
       {open && (
         <div className="shell-pop absolute end-0 top-7 z-50 min-w-[220px] rounded-lg border border-shodh-border-strong bg-shodh-raised shadow-lg overflow-hidden">
           <div id={menuId} ref={menuRef} role="menu" aria-label={tr('ask.chatActionsMenu.moreChatActions')} onKeyDown={onMenuKeyDown} className="py-1">
-            {onExport && (
-              <button type="button" role="menuitem" onClick={() => { close(true); onExport(); }} className={ITEM}>
+            {messages.length > 0 && (
+              <button type="button" role="menuitem" onClick={() => { close(true); onExport(messages); }} className={ITEM}>
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 {tr('ask.chatActionsMenu.exportAsMarkdown')}
               </button>

@@ -32,6 +32,7 @@ use shodh_rag::harness::endpoint::{
     check_endpoint, check_endpoint_url, endpoint_name, models_config, Endpoint, EndpointCheck,
 };
 use shodh_rag::harness::lmstudio::{self, LmStudioState};
+use shodh_rag::harness::local_server::{self, LocalServers};
 use shodh_rag::harness::model::is_valid_model_id;
 use shodh_rag::harness::model_catalog::{
     detect_key_provider, is_plausible_key, KeyDetection, ProviderId, ProviderKind,
@@ -897,13 +898,43 @@ pub async fn connect_remove_key(
 /// removing, and every endpoint session's start).
 static MODELS_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Write the runtime's `models.yml` for the endpoints in `prefs` (removed when there
-/// are none).
+/// The models of LM Studio and Ollama that sessions were started with
+/// ([`local_model_for_session`]).
+static LOCAL_SERVERS: Mutex<LocalServers> = Mutex::new(LocalServers::new());
+
+/// Write the runtime's `models.yml` for the endpoints in `prefs`, the running built-in
+/// model's server and the local servers sessions use (removed when there are none).
 pub(crate) fn write_models_config(dir: &Path, prefs: &ModelPrefs) -> Result<(), String> {
     let _one = lock(&MODELS_CONFIG_LOCK);
+    let built_in = shodh_rag::local_models::shared().and_then(|models| models.provider_config());
+    let config = lock(&LOCAL_SERVERS).add_to(models_config(&prefs.endpoints, built_in));
     OmpLayout::new(dir)
-        .write_models_config(models_config(&prefs.endpoints).as_ref())
+        .write_models_config(config.as_ref())
         .map_err(|e| format!("The assistant's model settings could not be written: {e}"))
+}
+
+/// Give the runtime `model` of LM Studio or Ollama (`provider`) at `address`, before a
+/// session with it starts: the runtime does not ask the server for its models in time.
+/// Returns the digest a session with it is known by.
+pub(crate) async fn local_model_for_session(
+    dir: &Path,
+    prefs: &ModelPrefs,
+    provider: ProviderId,
+    address: &str,
+    model: &str,
+) -> Result<u64, String> {
+    let base = local_server::api_root(provider, address)
+        .ok_or_else(|| format!("{} has no valid address: {address}", provider.label()))?;
+    let (token, details) = if provider == ProviderId::LmStudio {
+        let token = lmstudio_token().await;
+        let details = local_server::lmstudio_details(&base, token.as_deref(), model).await;
+        (token, details)
+    } else {
+        (None, None)
+    };
+    let digest = lock(&LOCAL_SERVERS).add(provider, base, token.is_some(), model, details);
+    write_models_config(dir, prefs)?;
+    Ok(digest)
 }
 
 fn not_connected_message(provider: ProviderId) -> String {

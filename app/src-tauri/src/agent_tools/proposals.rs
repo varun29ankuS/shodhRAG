@@ -5,7 +5,7 @@
 //! Safety, as for the memory tools: the tool writes nothing, and the model never supplies
 //! where a suggestion came from. The conversation, the run and the step are the host's;
 //! the model gives only the numbers of passages it cited, each checked against the
-//! passages this answer was shown. A run that read documents or web pages marks its
+//! passages this answer was shown. A run that read text that is not the user's marks its
 //! suggestions as such, so the card says a decision or a fact came from a source.
 //!
 //! One call per answer: the cards are one set under one answer.
@@ -309,7 +309,7 @@ impl HostTool for ProposeItemsTool {
         if items.is_empty() || items.len() > MAX_ITEMS {
             return Err(invalid(tool, format!("give 1 to {MAX_ITEMS} items")));
         }
-        let tainted = ctx.passages_issued() > 0;
+        let tainted = ctx.untrusted_content();
         let mut shown = Vec::with_capacity(items.len());
         for (at, item) in items.iter().enumerate() {
             let kind = str_arg(item, "kind")

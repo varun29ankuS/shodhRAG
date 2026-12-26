@@ -106,7 +106,7 @@ test('partial: an interrupted search download resumes and says what is left', ()
 test('installing: progress per part, and a waiting question says how far setup is', () => {
   const state = readiness(
     READY_SEARCH,
-    runtime({ installing: true, progress: { downloaded: 141 * MB, total: 235 * MB } }),
+    runtime({ installing: true, progress: { downloaded: 141 * MB, total: 235 * MB, waiting: false } }),
   );
   assert.equal(state.phase, 'installing');
   assert.equal(state.parts[1].state, 'installing');
@@ -117,6 +117,9 @@ test('installing: progress per part, and a waiting question says how far setup i
     waitingLine(state),
     'Getting Shodh ready: answer engine 60% (1 of 2 ready). Your question is sent when it finishes.',
   );
+  assert.match(state.parts[1].detail, /^Downloading · /);
+  const cut = runtime({ installing: true, progress: { downloaded: 141 * MB, total: 235 * MB, waiting: true } });
+  assert.match(readiness(READY_SEARCH, cut).parts[1].detail, /^Reconnecting · /);
 });
 
 test('installing with no progress event yet still counts as installing', () => {

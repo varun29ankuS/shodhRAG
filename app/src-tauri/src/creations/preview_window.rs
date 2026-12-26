@@ -14,10 +14,10 @@
 //!   its own (its own data folder and arguments): while the internet switch
 //!   is off its traffic goes to a dead proxy and WebRTC may use no direct
 //!   UDP, so nothing it sends leaves the computer, WebRTC included
-//!   ([`browser_args`]);
-//! - on Windows it denies every permission request (camera, microphone,
-//!   location and the rest) and reports a crashed page; macOS's webview
-//!   exposes neither, so there the page guard removes media capture and the
+//!   ([`browser_args`]); on Linux its web engine gets the same dead proxy;
+//! - on Windows and Linux it denies every permission request (camera,
+//!   microphone, location and the rest), and on Windows it also reports a
+//!   crashed page; macOS's webview exposes neither, so there the page guard removes media capture and the
 //!   preview's text says what remains ([`preview::GUARD_SCRIPT`]);
 //! - the WebRTC and media guard runs before every frame's own scripts;
 //! - devtools only in debug builds.
@@ -63,6 +63,10 @@ const BOUNDS_FILE: &str = "preview-window.json";
 /// process would send goes to this closed local port, so it fails at once.
 pub const DEAD_PROXY: &str = "--proxy-server=127.0.0.1:9";
 
+/// [`DEAD_PROXY`]'s address, as Linux's web engine takes it.
+#[cfg(target_os = "linux")]
+const DEAD_PROXY_URL: &str = "http://127.0.0.1:9";
+
 /// The window's size the first time, in logical pixels.
 const FIRST_SIZE: (f64, f64) = (1000.0, 760.0);
 
@@ -74,6 +78,25 @@ const MIN_VISIBLE: (i64, i64) = (120, 80);
 /// `--c-surface`), so a dark theme gets no white flash.
 const DARK_SURFACE: Color = Color(18, 18, 21, 255);
 const LIGHT_SURFACE: Color = Color(255, 255, 255, 255);
+
+fn surface(dark: bool) -> Color {
+    if dark {
+        DARK_SURFACE
+    } else {
+        LIGHT_SURFACE
+    }
+}
+
+fn theme(dark: bool) -> Theme {
+    if dark {
+        Theme::Dark
+    } else {
+        Theme::Light
+    }
+}
+
+/// The theme the preview window has now ([`retheme`]).
+static DARK: AtomicBool = AtomicBool::new(false);
 
 /// What the main window hears about its preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -99,6 +122,23 @@ pub enum PreviewState {
 pub enum Place {
     Window,
     Embedded,
+}
+
+/// Whether a page can be placed over the main window's own. On Linux wry adds
+/// a child webview to the window's box of widgets, below the main page, and
+/// ignores the position and size it is given.
+pub const EMBEDS: bool = !cfg!(target_os = "linux");
+
+impl Place {
+    /// Where a preview asked for here can show: its own window where pages
+    /// cannot be embedded ([`EMBEDS`]).
+    pub fn available(self) -> Self {
+        if EMBEDS {
+            self
+        } else {
+            Self::Window
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -143,6 +183,48 @@ fn note_loaded(label: &str, loaded: bool) {
     list.retain(|l| l != label);
     if loaded {
         list.push(label.to_string());
+    }
+}
+
+/// Asks a page whether it finished loading. The empty page a webview starts on is
+/// finished too, and is not the preview's.
+const FINISHED_SCRIPT: &str =
+    "document.readyState === 'complete' && location.href !== 'about:blank'";
+
+/// Whether `answer`, what [`FINISHED_SCRIPT`] came to (as JSON), says the page finished.
+fn says_finished(answer: &str) -> bool {
+    answer.trim() == "true"
+}
+
+/// Report the page of `label` loaded if it finished before Shodh could hear it. Tauri
+/// drops a page's load events until its webview is registered, which is after the page
+/// began to load: a small page on a busy computer can finish first, and its pane would say
+/// "Opening" for good. Call once the webview is registered: a page still loading then
+/// answers no, and its own event follows.
+pub(crate) fn catch_up_load<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    place: Place,
+    webview: &tauri::Webview<R>,
+) {
+    let (app, name) = (app.clone(), label.to_string());
+    let asked = webview.eval_with_callback(FINISHED_SCRIPT, move |answer| {
+        if !says_finished(&answer) || has_loaded(&name) {
+            return;
+        }
+        // Closed meanwhile: there is nothing to report.
+        let Some(webview) = app.get_webview(&name) else {
+            return;
+        };
+        tracing::info!(window = %name, "a preview's page finished before its load could be heard");
+        if let Err(e) = webview.set_background_color(Some(LIGHT_SURFACE)) {
+            tracing::debug!(error = %e, "the preview's background could not be set");
+        }
+        note_loaded(&name, true);
+        tell_main(&app, &name, place, PreviewState::Loaded);
+    });
+    if let Err(e) = asked {
+        tracing::warn!(window = %label, error = %e, "a preview's page could not be asked whether it loaded");
     }
 }
 
@@ -356,6 +438,23 @@ pub struct Opening<'a> {
     pub place: Place,
 }
 
+/// The locks of Linux's web engine (WebKitGTK), which takes no browser
+/// arguments: every permission request is denied, and while the internet
+/// switch is off all its traffic goes to [`DEAD_PROXY_URL`]. A preview is
+/// private, so the engine's proxy setting is its own and never the main
+/// window's.
+#[cfg(target_os = "linux")]
+macro_rules! lock_linux {
+    ($builder:expr, $opening:expr) => {{
+        let builder = $builder
+            .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny);
+        match Url::parse(DEAD_PROXY_URL) {
+            Ok(closed) if !$opening.network => builder.proxy_url(closed),
+            _ => builder,
+        }
+    }};
+}
+
 /// Every lock a preview webview gets, written once for both builder types
 /// (the preview window's `WebviewWindowBuilder` and the embedded preview's
 /// `WebviewBuilder`, which have the same method names; only the webview type
@@ -377,7 +476,10 @@ macro_rules! locked {
         let on_new_window = (app.clone(), label.clone(), blocked.clone());
         let on_download = (app.clone(), label.clone(), blocked);
         let on_load = (app.clone(), label, loaded);
-        $builder
+        let builder = $builder;
+        #[cfg(target_os = "linux")]
+        let builder = lock_linux!(builder, opening);
+        builder
             // Its own browser process (Windows), arguments and private profile.
             .additional_browser_args(&browser_args(
                 crate::profile::process_browser_args(),
@@ -438,11 +540,7 @@ macro_rules! locked {
                     }
                 }
             })
-            .background_color(if opening.dark {
-                DARK_SURFACE
-            } else {
-                LIGHT_SURFACE
-            })
+            .background_color(surface(opening.dark))
     }};
 }
 
@@ -462,11 +560,7 @@ fn locked_builder<'a, R: Runtime, M: Manager<R>>(
         opening
     )
     .title(window_title(opening.title, opening.version))
-    .theme(Some(if opening.dark {
-        Theme::Dark
-    } else {
-        Theme::Light
-    }))
+    .theme(Some(theme(opening.dark)))
     .decorations(true)
     .resizable(true)
     .min_inner_size(320.0, 240.0)
@@ -583,6 +677,8 @@ pub fn open<R: Runtime>(
         destroy(&window);
         return Err(format!("The preview window could not be locked ({e})"));
     }
+    catch_up_load(app, opening.label, Place::Window, window.as_ref());
+    DARK.store(opening.dark, Ordering::SeqCst);
     set_shown(Shown {
         label: opening.label.to_string(),
         creation_id: creation_id.to_string(),
@@ -618,6 +714,28 @@ fn preview_webview<R: Runtime>(
     app.get_webview(label)
         .filter(|w| preview::is_preview_webview(w.label()))
         .ok_or_else(|| "This preview has closed.".to_string())
+}
+
+/// Give the preview window `label` the app's theme when that changed since,
+/// without raising it: its frame, the colour scheme its page is told and, until
+/// its page painted, its surface. `false`: it has that theme already. An error:
+/// the window is gone.
+pub fn retheme<R: Runtime>(app: &AppHandle<R>, label: &str, dark: bool) -> Result<bool, String> {
+    let window =
+        preview_window(app, label).ok_or_else(|| "This preview has closed.".to_string())?;
+    if DARK.swap(dark, Ordering::SeqCst) == dark {
+        return Ok(false);
+    }
+    let themed = window.set_theme(Some(theme(dark))).and_then(|()| {
+        if has_loaded(label) {
+            return Ok(());
+        }
+        window.set_background_color(Some(surface(dark)))
+    });
+    if let Err(e) = themed {
+        tracing::warn!(window = %label, error = %e, "the preview window kept its old theme");
+    }
+    Ok(true)
 }
 
 /// Bring the preview `label` to the front, with the keyboard focus. An
@@ -856,6 +974,17 @@ mod tests {
         note_loaded(a, false);
         note_loaded(b, false);
         assert!(!has_loaded(a) && !has_loaded(b));
+    }
+
+    /// Only a plain yes counts: a page still loading, one whose script failed (`null`)
+    /// or one that answers something else is not reported loaded.
+    #[test]
+    fn a_page_is_caught_up_only_when_it_says_it_finished() {
+        assert!(says_finished("true"));
+        assert!(says_finished(" true\n"));
+        for answer in ["false", "null", "", "\"true\"", "{}", "undefined"] {
+            assert!(!says_finished(answer), "{answer:?}");
+        }
     }
 
     #[test]

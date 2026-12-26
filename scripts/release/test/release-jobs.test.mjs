@@ -60,6 +60,7 @@ test('the desktop build job reads no secret and is not in the release environmen
   // It hands desktop-sign the bundles, no .sig, and their digests.
   assert.match(build, /^ {6}windows-x64-sha256: \$\{\{ steps\.digest\.outputs\.windows-x64 \}\}$/m);
   assert.match(build, /^ {6}macos-aarch64-sha256: \$\{\{ steps\.digest\.outputs\.macos-aarch64 \}\}$/m);
+  assert.match(build, /^ {6}linux-x64-sha256: \$\{\{ steps\.digest\.outputs\.linux-x64 \}\}$/m);
   assert.deepEqual(uploads(job('build').block), ['cargo-timings-${{ matrix.name }}', '${{ matrix.name }}-bundles']);
 });
 
@@ -72,16 +73,21 @@ test('the desktop signing job runs no build code', () => {
   // It signs only downloads whose list has the SHA-256 each build leg recorded.
   assert.match(body, /WINDOWS_SHA256: \$\{\{ needs\.build\.outputs\.windows-x64-sha256 \}\}/);
   assert.match(body, /MACOS_SHA256: \$\{\{ needs\.build\.outputs\.macos-aarch64-sha256 \}\}/);
+  assert.match(body, /LINUX_SHA256: \$\{\{ needs\.build\.outputs\.linux-x64-sha256 \}\}/);
+  for (const [leg, variable] of [['windows-x64', 'WINDOWS'], ['macos-aarch64', 'MACOS'], ['linux-x64', 'LINUX']]) {
+    assert.ok(body.includes(`check ${leg} "$${variable}_SHA256"`), leg);
+  }
   assert.match(body, /echo "\$\{digest\}  \$\{dir\}\/SHA256SUMS" \| sha256sum --check --strict/);
   assert.match(body, /\(cd "\$dir" && sha256sum --check --strict SHA256SUMS\)/);
   assert.match(body, /^ {10}name: windows-x64-bundles$/m);
   assert.match(body, /^ {10}name: macos-aarch64-bundles$/m);
-  // Both update bundles, each signature bound to the version as the bundler binds it.
-  assert.match(body, /for bundle in "\$WINDOWS_BUNDLE" "\$MACOS_BUNDLE"; do/);
+  assert.match(body, /^ {10}name: linux-x64-bundles$/m);
+  // Every update bundle, each signature bound to the version as the bundler binds it.
+  assert.match(body, /for bundle in "\$WINDOWS_BUNDLE" "\$MACOS_BUNDLE" "\$LINUX_DEB" "\$LINUX_APPIMAGE"; do/);
   assert.match(body, /"\$TAURI_CLI" signer sign --app-version "\$VERSION" /);
   // A publishing run without the release key fails here.
   assert.match(body, /::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret/);
-  assert.deepEqual(uploads(sign.block), ['shodh-windows-x64', 'shodh-macos-aarch64']);
+  assert.deepEqual(uploads(sign.block), ['shodh-windows-x64', 'shodh-macos-aarch64', 'shodh-linux-x64']);
 });
 
 test('only the signing jobs read the updater key', () => {
@@ -93,7 +99,7 @@ test('only the signing jobs read the updater key', () => {
 });
 
 test('the launch tests, verify and publish take the installers desktop-sign uploaded', () => {
-  for (const id of ['launch-macos', 'launch-windows', 'verify', 'publish']) {
+  for (const id of ['launch-macos', 'launch-windows', 'launch-linux', 'verify', 'publish']) {
     const list = needs(job(id).block);
     assert.ok(list.includes('desktop-sign'), `${id} needs desktop-sign`);
     assert.ok(!list.includes('build'), `${id} does not take the build's result for the signed bundles'`);
@@ -104,6 +110,79 @@ test('the launch tests, verify and publish take the installers desktop-sign uplo
     .map((j) => j.id)
     .sort();
   assert.deepEqual(uploaders, ['android-sign', 'desktop-sign']);
+});
+
+test('publishing waits for every launch test', () => {
+  const publish = job('publish').block;
+  for (const id of ['launch-macos', 'launch-windows', 'launch-linux']) {
+    assert.ok(needs(publish).includes(id), id);
+    assert.ok(code(publish).includes(`needs.${id}.result == 'success'`), id);
+  }
+});
+
+test("the Linux launch job starts both packages on the glibc floor's Ubuntu and a newer one", () => {
+  const launch = code(job('launch-linux').block);
+  const build = code(job('build').block);
+  assert.match(launch, /^ {8}runner: \[ubuntu-24\.04, ubuntu-26\.04\]$/m);
+  assert.match(launch, /^ {8}package: \[deb, appimage\]$/m);
+  assert.match(launch, /^ +launch deb \/usr\/bin\/Shodh Deb$/m);
+  assert.match(launch, /^ +launch appimage "\$image" Itself$/m);
+  // The lines it waits for are the app's own.
+  const app = (file) => readFileSync(join(ROOT, 'app', 'src-tauri', 'src', file), 'utf8');
+  assert.ok(app('startup.rs').includes('"Main window ready"'));
+  assert.ok(app('shutdown.rs').includes('"Shodh quit: connectors and agent sessions stopped"'));
+  assert.ok(app('updater.rs').includes('tracing::info!("Updates: {:?}", InstallKind::current())'));
+  // The runner sets nothing for the app that a user's computer would not.
+  assert.doesNotMatch(launch, /WEBKIT_|GDK_BACKEND|LIBGL|SHODH_/);
+  // One floor: the build's check, its runner and the .deb's dependency.
+  const floor = build.match(/^ {6}LINUX_GLIBC_FLOOR: '([0-9.]+)'$/m)?.[1];
+  assert.equal(floor, '2.39');
+  assert.match(build, /^ {12}runner: ubuntu-24\.04$/m);
+  const conf = JSON.parse(readFileSync(join(ROOT, 'app', 'src-tauri', 'tauri.linux.conf.json'), 'utf8'));
+  assert.ok(conf.bundle.linux.deb.depends.includes(`libc6 (>= ${floor})`));
+});
+
+test('the AppImage is built with pinned tools, and only those', () => {
+  const build = code(job('build').block);
+  const pins = [...build.matchAll(/^ {6}([A-Z]+(?:_[A-Z]+)*_SHA256): ([0-9a-f]{64})$/gm)].map((m) => m[1]);
+  assert.deepEqual(pins, ['APPRUN_SHA256', 'LINUXDEPLOY_SHA256', 'APPIMAGE_PLUGIN_SHA256', 'APPIMAGE_RUNTIME_SHA256']);
+  const fetched = [...build.matchAll(/^ +fetch "([^"]+)" "\$([A-Z_0-9]+)" \\\n +(https:\S+)$/gm)];
+  assert.deepEqual(fetched.map((m) => m[2]), pins);
+  // Fixed releases: a moving tag's file changes under its hash and stops every build.
+  for (const [, , , url] of fetched) assert.doesNotMatch(url, /\/(continuous|latest|nightly)\//);
+  // Fetched before the bundler runs, which is told the runtime, and proven after it.
+  const order = ['Fetch the AppImage tools', 'Bundle the installers', 'The AppImage was built with the pinned tools']
+    .map((name) => build.indexOf(`- name: ${name}\n`));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], String(order));
+  assert.match(build, /export LDAI_RUNTIME_FILE="\$RUNNER_TEMP\/appimage-runtime"/);
+  assert.match(build, /grep -i 'downloading' "\$RUNNER_TEMP\/bundle\.log"/);
+});
+
+test('the AppImage has its own OpenGL ES library, tied to no libglvnd release', () => {
+  const build = code(job('build').block);
+  // Made before the configuration that names it and the bundler that reads it.
+  const order = ['The OpenGL ES library for the AppImage', 'Build configuration', 'Bundle the installers', 'Check the packages (Linux)']
+    .map((name) => build.indexOf(`- name: ${name}\n`));
+  assert.ok(order[0] > 0 && order.every((at, i) => i === 0 || order[i - 1] < at), String(order));
+  // No code of its own, only a link to the system's libGL: a copy of the
+  // distribution's calls the wrong functions on another libglvnd release.
+  assert.match(build, /gcc -shared -nostdlib -Wl,-soname,libGLESv2\.so\.2 -Wl,--no-as-needed \\\n +-o app\/src-tauri\/gles\/libGLESv2\.so\.2 -x c \/dev\/null -l:libGL\.so\.1$/m);
+  const conf = JSON.parse(build.match(/^ +echo '(\{ "bundle": .+\})' \\\n +> "\$RUNNER_TEMP\/platform\.conf\.json"$/m)[1]);
+  assert.deepEqual(conf.bundle.linux.appimage.files, { '/usr/lib/libGLESv2.so.2': 'gles/libGLESv2.so.2' });
+  assert.match(build, /PLATFORM_CONF="\$\{RUNNER_TEMP\}\/platform\.conf\.json" node/);
+  // The launch test must not provide it, nor may the package check excuse it.
+  assert.doesNotMatch(code(job('launch-linux').block), /libgles/i);
+  const lists = [...build.matchAll(/^ +(system|optional)='([^']+)'$/gm)];
+  assert.deepEqual(lists.map((m) => m[1]), ['system', 'optional']);
+  for (const [, , names] of lists) assert.ok(!names.split(/\s+/).includes('libGLESv2.so.2'));
+});
+
+test('the clean systems the .deb is installed on are pinned and pulled with retries', () => {
+  const launch = code(job('launch-linux').block);
+  const images = [...launch.matchAll(/^ +((?:ubuntu|debian):\S+?)(?: \\|; do)$/gm)].map((m) => m[1]);
+  assert.deepEqual(images.map((image) => image.split('@')[0]), ['ubuntu:24.04', 'debian:13']);
+  for (const image of images) assert.match(image, /@sha256:[0-9a-f]{64}$/);
+  assert.match(launch, /if docker pull --quiet "\$image"; then break; fi/);
 });
 
 test('the Android build job reads no secret and is not in the release environment', () => {

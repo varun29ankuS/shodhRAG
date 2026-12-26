@@ -93,7 +93,8 @@ export function ConnectPanel({ picker }: { picker: ModelPickerHandle }) {
   useEffect(() => {
     if (!fixTarget || !ready) return;
     const target = KEY_PROVIDERS.includes(fixTarget) ? 'key' : fixTarget === 'lmstudio' || fixTarget === 'ollama' ? 'local' : fixTarget;
-    const row = containerRef.current?.querySelector<HTMLElement>(`[data-connect-target="${target}"]`);
+    // The built-in model's card is beside this panel, not in it.
+    const row = (fixTarget === 'builtin' ? document : containerRef.current)?.querySelector<HTMLElement>(`[data-connect-target="${target}"]`);
     if (!row) return;
     row.scrollIntoView({ block: 'center' });
     const focusable = row.matches('input, button') ? row : row.querySelector<HTMLElement>('input:not([disabled]), button:not([disabled])');

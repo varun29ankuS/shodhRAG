@@ -6,7 +6,8 @@
 //! when the tree carries too little text. Password fields and blocked apps
 //! are never read ([`filter`]); no pixel is ever written to disk. A read is
 //! kept in memory only ([`store`]) and recorded in Activity without the
-//! window's title. The agent has no way to start a read.
+//! window's title. The agent has no way to start a read of this kind; working
+//! in an app the user let it use is `desktop_control`.
 //!
 //! [`ocr`] also reads pasted images.
 
@@ -67,7 +68,7 @@ impl ScreenRect {
             && other.y < self.bottom()
     }
 
-    fn centre(&self) -> (f64, f64) {
+    pub(crate) fn centre(&self) -> (f64, f64) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 

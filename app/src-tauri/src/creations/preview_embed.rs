@@ -283,6 +283,7 @@ pub fn embed<R: Runtime>(
     #[cfg(windows)]
     preview_window::lock_platform(app, opening.label, Place::Embedded, &webview)
         .map_err(|e| discard(format!("The preview could not be locked ({e})")))?;
+    preview_window::catch_up_load(app, opening.label, Place::Embedded, &webview);
     DARK.store(opening.dark, Ordering::SeqCst);
     preview_window::set_shown(Shown {
         label: opening.label.to_string(),

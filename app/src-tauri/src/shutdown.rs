@@ -98,6 +98,8 @@ async fn wait_ready(answer: oneshot::Receiver<()>, limit: Duration) -> bool {
 /// they are written, at most [`SAVE_WAIT`]. Returns at once without a main
 /// window.
 pub async fn flush_frontend(app: &AppHandle) {
+    // Quitting is quiet at once, not after the saves.
+    crate::voice_commands::hush(app);
     if crate::background::main_webview(app).is_none() {
         return;
     }
@@ -147,17 +149,25 @@ pub fn release_everything(app: &AppHandle, reason: &'static str) {
     if !app.state::<ShutdownState>().first_release() {
         return;
     }
+    // The voice stops with what it is saying.
+    crate::voice_commands::hush(app);
     // Evidence table fills held by this process go back to the queue, so the next
     // start takes them up at once.
     crate::table_commands::release_on_exit(app);
+    // A notification's buttons end with the program that answers them (bounded wait).
+    crate::notifications::shutdown(app);
     // Slack connections are closed (a close frame, bounded wait).
     crate::connectors::slack::shutdown(app);
     // Telegram polling ends (bounded wait).
     crate::connectors::telegram::shutdown(app);
     // A GitHub sign-in in progress stops polling.
     crate::connectors::github::shutdown(app);
+    // The mailbox's connection closes.
+    crate::connectors::email::shutdown(app);
     // "Stay available for my phone" lets the computer sleep again.
     crate::phone_link::release_stay(app);
+    // Other apps' connections to the shared library close.
+    crate::library_share::shutdown(app);
     // Code-mode commands end with every process they started (on macOS nothing else
     // would end them once Shodh is gone).
     let commands = shodh_rag::harness::run_command::stop_all();
@@ -167,6 +177,8 @@ pub fn release_everything(app: &AppHandle, reason: &'static str) {
     // Stop every omp sidecar before the process exits.
     let sessions = app.state::<crate::agent_session_commands::AgentSessions>();
     tauri::async_runtime::block_on(sessions.shutdown_all());
+    // The built-in model's server, once nothing asks it any more.
+    crate::builtin_model_commands::shutdown(app);
     // The last line of a run: without it a clean quit and a crash leave the same log.
     tracing::info!(reason, "Shodh quit: connectors and agent sessions stopped");
 }

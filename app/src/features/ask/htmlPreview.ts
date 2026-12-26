@@ -18,7 +18,7 @@ export const HTML_PREVIEW_POLICY =
 /**
  * The preview's height. The frame runs no scripts, so the page cannot say how tall it is:
  * the frame takes 60% of the window's height, never under 360 px or over 720 px, and the
- * user can drag it taller or shorter. Its width is the wide block's (`wideBlock.ts`).
+ * user can drag it taller or shorter. Its width is the text's (`textColumn.ts`).
  */
 export const HTML_PREVIEW_HEIGHT_CLASS = 'html-preview-frame';
 

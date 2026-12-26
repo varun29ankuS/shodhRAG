@@ -24,7 +24,7 @@ use shodh_ontology::{RawValue, Statement};
 
 use super::build::{assemble, DesiredStatement, ScanInput, GRAPH_EXTRACTOR};
 use super::graph::{CitationEvidence, ConceptNode, GraphParts, GraphSize, PaperGraph, PaperNode};
-use super::identity::read_pdf_info;
+use super::identity::{read_pdf_info, KnownPaper};
 use super::resolve::{
     identifier_match, strict_match, Halt, Lookup, LookupStats, MatchVerdict, OpenAlexWork,
     Resolver, WorkQuery, WorkRequest,
@@ -286,6 +286,21 @@ impl CitationService {
         resolver: &Resolver,
         progress: &(dyn Fn(BuildProgress) + Send + Sync),
     ) -> ResearchResult<BuildReport> {
+        self.build_knowing(files, &HashMap::new(), results, resolver, progress)
+            .await
+    }
+
+    /// [`Self::build`], with what the person's reference manager says some of the files are
+    /// (`known`, by [`path_key`]). It is applied to each scan after it is read, never stored
+    /// with it, so a correction there needs no file parsed again.
+    pub async fn build_knowing(
+        &self,
+        files: &[String],
+        known: &HashMap<String, KnownPaper>,
+        results: &ResultService,
+        resolver: &Resolver,
+        progress: &(dyn Fn(BuildProgress) + Send + Sync),
+    ) -> ResearchResult<BuildReport> {
         let _guard = self.build_lock.lock().await;
         let mut paths: Vec<String> = files
             .iter()
@@ -308,7 +323,10 @@ impl CitationService {
                 file: file_name(path),
             });
             match self.scan(path).await {
-                Ok((scan, fresh)) => {
+                Ok((mut scan, fresh)) => {
+                    if let Some(known) = known.get(&path_key(path)) {
+                        scan.identity.correct(known);
+                    }
                     if fresh {
                         parsed += 1;
                     } else {

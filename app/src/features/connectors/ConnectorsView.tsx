@@ -27,6 +27,21 @@ import { GitHubMark } from './GitHubLogo';
 import { GitHubPage } from './GitHubPage';
 import { EMPTY_GITHUB_WIZARD, type GitHubWizardState } from './GitHubSetup';
 import { useGitHubStatus } from './useGitHubStatus';
+import { emailPill, emailTileAction, EMPTY_EMAIL_WIZARD, type EmailTabId, type EmailWizardState } from './emailModel';
+import { EmailMark } from './EmailMark';
+import { EmailPage } from './EmailPage';
+import { useEmailSample, useEmailStatus } from './useEmailStatus';
+import { CalendarPage } from './CalendarPage';
+import { useCalendarStatus } from './calendarApi';
+import { calendarPill, calendarTileAction } from './calendarModel';
+import { ZoteroPage } from './ZoteroPage';
+import { useZoteroStatus } from './zoteroApi';
+import { zoteroPill, zoteroTileAction } from './zoteroModel';
+import { PlainMark } from './PlainMark';
+import { tallyPill, tallyTileAction } from './tallyModel';
+import { TallyMark } from './TallyMark';
+import { TallyPage } from './TallyPage';
+import { useTallyStatus } from './useTallyStatus';
 import { PageFrame } from '../../components/shell/PageFrame';
 
 /** A connector in the gallery: its mark, name, one line, its state and one action. */
@@ -116,6 +131,13 @@ export default function ConnectorsView() {
   const slack = useSlackStatus();
   const telegram = useTelegramStatus();
   const github = useGitHubStatus();
+  const email = useEmailStatus();
+  const emailSample = useEmailSample();
+  // Each tile keeps its own setup, so going back and forth loses nothing.
+  const [emailWizards, setEmailWizards] = useState<Record<'gmail' | 'email', EmailWizardState>>({ gmail: EMPTY_EMAIL_WIZARD, email: EMPTY_EMAIL_WIZARD });
+  const calendar = useCalendarStatus();
+  const zotero = useZoteroStatus();
+  const tally = useTallyStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
@@ -174,7 +196,21 @@ export default function ConnectorsView() {
       lede="Nothing connects until you set it up"
       heading={!page}
     >
-        {page?.connector === 'slack' ? (
+        {page?.connector === 'gmail' || page?.connector === 'email' ? (
+          <EmailPage
+            key={page.connector}
+            tile={page.connector}
+            name={CONNECTORS.find(c => c.id === page.connector)?.name ?? ''}
+            email={email}
+            wizard={emailSample?.wizard ?? emailWizards[page.connector]}
+            onWizard={next => setEmailWizards(all => ({ ...all, [page.connector]: next }))}
+            tab={(page.tab as EmailTabId | null) ?? 'overview'}
+            onTab={next => show({ connector: page.connector, tab: next })}
+            onBack={back}
+          />
+        ) : page?.connector === 'tally' ? (
+          <TallyPage tally={tally} onBack={back} />
+        ) : page?.connector === 'slack' ? (
           <SlackPage
             slack={slack}
             wizard={wizard}
@@ -193,6 +229,10 @@ export default function ConnectorsView() {
             onBack={back}
             highlight={page.item ?? null}
           />
+        ) : page?.connector === 'calendar' ? (
+          <CalendarPage calendar={calendar} onBack={back} />
+        ) : page?.connector === 'zotero' ? (
+          <ZoteroPage zotero={zotero} onBack={back} />
         ) : page?.connector === 'telegram' ? (
           <TelegramPage
             telegram={telegram}
@@ -207,6 +247,34 @@ export default function ConnectorsView() {
             <ul ref={tilesRef} aria-label="Connectors" className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
               {CONNECTORS.map(info => {
                 const open = () => show({ connector: info.id, tab: null });
+                if (info.id === 'gmail' || info.id === 'email') {
+                  const status = email.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<EmailMark />}
+                      pill={status ? emailPill(status, info.id) : null}
+                      action={status ? emailTileAction(status, info.id) : 'Open'}
+                      loadError={email.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'tally') {
+                  const status = tally.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<TallyMark size="md" />}
+                      pill={status ? tallyPill(status) : null}
+                      action={status ? tallyTileAction(status) : 'Open'}
+                      loadError={tally.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
                 if (info.id === 'github') {
                   const status = github.status;
                   return (
@@ -217,6 +285,34 @@ export default function ConnectorsView() {
                       pill={status ? githubPill(status, github.now) : null}
                       action={status ? githubTileAction(status) : 'Open'}
                       loadError={github.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'calendar') {
+                  const status = calendar.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<PlainMark connector="calendar" />}
+                      pill={status ? calendarPill(status) : null}
+                      action={status ? calendarTileAction(status) : 'Open'}
+                      loadError={calendar.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'zotero') {
+                  const status = zotero.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<PlainMark connector="zotero" />}
+                      pill={status ? zoteroPill(status) : null}
+                      action={status ? zoteroTileAction(status) : 'Open'}
+                      loadError={zotero.loadError}
                       onOpen={open}
                     />
                   );

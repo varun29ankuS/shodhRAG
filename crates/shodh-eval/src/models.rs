@@ -19,6 +19,7 @@ async fn install_store(store: ModelStore) -> Result<()> {
         let phase = match p.phase {
             InstallPhase::Checking => "checking",
             InstallPhase::Downloading => "downloading",
+            InstallPhase::Waiting => "waiting to try again",
             InstallPhase::Verifying => "verifying",
             InstallPhase::Verified => "verified",
         };

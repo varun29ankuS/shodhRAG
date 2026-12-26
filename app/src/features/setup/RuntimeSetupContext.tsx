@@ -60,7 +60,8 @@ export function RuntimeSetupProvider({ children }: { children: React.ReactNode }
         return true;
       } catch (error) {
         const failure = toAgentError(error);
-        setInstallError(failure.message);
+        // Stopped by the person (the built-in model's card): nothing failed.
+        if (failure.code !== 'stopped') setInstallError(failure.message);
         setInstallOffline(failure.code === 'offline');
         await refresh();
         return false;

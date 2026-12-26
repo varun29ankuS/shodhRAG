@@ -10,7 +10,7 @@ import { MODEL_CHANGED_EVENT } from '../modelPicker/modelApi';
 import { requestModelPicker } from '../modelPicker/navigation';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useDockedWidth } from '../../lib/sidePane';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useDefaultAgentMode } from '../../hooks/useDefaultAgentMode';
 import { resolveAgentMode } from '../agent/agentModes';
 import { revealHidden } from '../agent/hiddenChars';
@@ -250,7 +250,7 @@ function FindingCard({
  */
 export function ReviewPane() {
   const pane = useCodeReview();
-  const session = useChatSession();
+  const session = useChatShell();
   const defaultMode = useDefaultAgentMode();
   const { theme } = useTheme();
   const [check, setCheck] = useState<ReviewCheck>('algorithm');

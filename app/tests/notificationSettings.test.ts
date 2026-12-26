@@ -16,6 +16,7 @@ import {
   parseNotificationPrefs,
   saveNotificationPrefs,
   sendTestNotification,
+  systemStatus,
   testMessage,
   withSwitch,
 } from '../src/features/notifications/notificationPrefs.ts';
@@ -116,6 +117,18 @@ test('the system settings button asks the backend, which picks the page', async 
   const { calls, call } = recorder(undefined);
   await openSystemNotificationSettings(call);
   assert.deepEqual(calls, [{ command: 'open_notification_settings' }]);
+});
+
+test('the panel knows when the system has them off, and says nothing when it cannot tell', async () => {
+  const off = recorder({ toString: () => 'off' });
+  assert.equal(await systemStatus(off.call), 'unknown', 'only the exact word counts');
+  assert.deepEqual(off.calls, [{ command: 'notification_status' }]);
+  const answers = (reply: unknown): Invoke => async <T>() => reply as T;
+  assert.equal(await systemStatus(answers('off')), 'off');
+  assert.equal(await systemStatus(answers('on')), 'on');
+  assert.equal(await systemStatus(answers('unknown')), 'unknown');
+  assert.equal(await systemStatus(answers('blocked')), 'unknown');
+  assert.equal(await systemStatus(recorder(new Error('IPC closed')).call), 'unknown');
 });
 
 test('the test waits five seconds so the user can switch away, and says so first', async () => {

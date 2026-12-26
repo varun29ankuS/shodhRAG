@@ -451,6 +451,8 @@ pub struct RunMemories {
     pub ids: Vec<String>,
     /// Those of `ids` that are core memories (in front of every question of the scope).
     pub core_ids: Vec<String>,
+    /// One of them was saved from Slack: it may hold other people's words.
+    pub others_words: bool,
 }
 
 /// The memories for the start of an agent run: the scope's core memories (standing
@@ -587,7 +589,14 @@ fn compose_run_memories(
             format!("{core}{BLOCK_SEPARATOR}{block}")
         }
     };
+    let others_words = core.iter().chain(recalled.iter()).any(|m| {
+        ids.contains(&m.memory.id)
+            && m.memory
+                .source
+                .starts_with(shodh_rag::user_memory::SLACK_MEMORY_SOURCE_PREFIX)
+    });
     Some(RunMemories {
+        others_words,
         block,
         ids,
         core_ids,

@@ -1,9 +1,12 @@
 import React from 'react';
 import { useTheme } from '../contexts/ThemeContext';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Download, X, Sparkles, RefreshCw } from 'lucide-react';
+import { Download, ExternalLink, X, Sparkles, RefreshCw } from 'lucide-react';
 import { Button } from './ui/button';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { useUpdater } from '../hooks/useUpdater';
+import { installNote, releasePageUrl } from '../lib/updates';
+import { notify } from '../lib/notify';
 
 export function UpdateNotification() {
   const { colors } = useTheme();
@@ -19,6 +22,12 @@ export function UpdateNotification() {
   if (!updateAvailable || !updateInfo) return null;
   // The download is complete: the update is being verified and installed, and the app restarts.
   const installing = downloading && downloadProgress === 100;
+  const installsItself = updateInfo.install === 'itself';
+  const openRelease = () => {
+    openUrl(releasePageUrl(updateInfo.version)).then(dismissUpdate, err =>
+      notify.error('The download page could not be opened', { description: String(err) }),
+    );
+  };
 
   return (
     <AnimatePresence>
@@ -128,7 +137,7 @@ export function UpdateNotification() {
               <Button
                 variant="default"
                 size="sm"
-                onClick={downloadAndInstall}
+                onClick={installsItself ? downloadAndInstall : openRelease}
                 disabled={downloading}
                 className="flex-1"
               >
@@ -137,10 +146,15 @@ export function UpdateNotification() {
                     <RefreshCw className="w-4 h-4 me-2 animate-spin motion-reduce:animate-none" />
                     {installing ? 'Installing…' : 'Downloading…'}
                   </>
-                ) : (
+                ) : installsItself ? (
                   <>
                     <Download className="w-4 h-4 me-2" />
                     Update now
+                  </>
+                ) : (
+                  <>
+                    <ExternalLink className="w-4 h-4 me-2" />
+                    Download page
                   </>
                 )}
               </Button>
@@ -153,7 +167,7 @@ export function UpdateNotification() {
               </p>
               {!downloading && (
                 <p className="text-caption text-center mt-1" style={{ color: colors.textMuted }}>
-                  Your chats are saved first. Shodh closes while the update installs and opens again when it is done.
+                  {installNote(updateInfo.install)}
                 </p>
               )}
             </div>

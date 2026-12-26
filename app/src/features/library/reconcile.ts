@@ -166,9 +166,9 @@ export function nativePath(folder: string, windows: boolean): string {
 
 /** What answers search, as the sources chip and the Ask empty state read it. */
 export interface SearchedSources {
-  /** Folders listed in the Library. */
+  /** Sources listed in the Library: its folders, and Zotero when connected. */
   folders: number;
-  /** Folders included in Ask. */
+  /** Of `folders`, those included in Ask. */
   included: number;
   /** Answers search only the included folders: some are included, not all. */
   limited: boolean;
@@ -181,23 +181,28 @@ export interface SearchedSources {
    * indexing failed, which the Library shows) or an indexed file.
    */
   hasSources: boolean;
+  /** What `folders` counts, for a person. */
+  noun: 'folder' | 'source';
 }
 
 /**
  * What answers search, counted in files from the index list: every indexed
  * file, or when only some folders are included, the files inside those.
- * `indexedFiles` is null until `list_indexed_sources` has been read.
+ * `indexedFiles` is null until `list_indexed_sources` has been read, and holds none of
+ * Zotero's (`splitZotero`), which counts as one more source.
  */
 export function searchedSources(
   folders: readonly { path: string; selected: boolean }[],
   indexedFiles: readonly string[] | null,
+  zotero: { files: number; selected: boolean } | null = null,
 ): SearchedSources {
-  const included = folders.filter(f => f.selected).length;
-  const limited = included > 0 && included < folders.length;
+  const listed = folders.length + (zotero ? 1 : 0);
+  const included = folders.filter(f => f.selected).length + (zotero?.selected ? 1 : 0);
+  const limited = included > 0 && included < listed;
   const covering = folderKeys(folders);
   const includedFolders = folderKeys(folders.filter(f => f.selected));
   const indexed = indexedFileKeys(indexedFiles ?? []);
-  let files = 0;
+  let files = zotero && (!limited || zotero.selected) ? zotero.files : 0;
   let unlisted = 0;
   for (const key of indexed.keys()) {
     if (limited) {
@@ -208,12 +213,13 @@ export function searchedSources(
     if (!covering.some(folder => within(key, folder))) unlisted += 1;
   }
   return {
-    folders: folders.length,
+    folders: listed,
     included,
     limited,
     files: indexedFiles === null ? null : files,
     unlisted,
-    hasSources: folders.length > 0 || indexed.size > 0,
+    hasSources: listed > 0 || indexed.size > 0,
+    noun: zotero ? 'source' : 'folder',
   };
 }
 
@@ -228,8 +234,8 @@ export function librarySourcesChip(searched: SearchedSources): { label: string; 
     const files = searched.files === null ? '' : ` (${countOf(searched.files, 'indexed file')})`;
     const count = searched.files === null ? '' : ` · ${countOf(searched.files, 'file')}`;
     return {
-      label: `${searched.included.toLocaleString()} of ${countOf(searched.folders, 'folder')}${count}`,
-      title: `Answers search only the ${countOf(searched.included, 'folder')} included in Ask${files}`,
+      label: `${searched.included.toLocaleString()} of ${countOf(searched.folders, searched.noun)}${count}`,
+      title: `Answers search only the ${countOf(searched.included, searched.noun)} included in Ask${files}`,
     };
   }
   if (searched.files === null) {

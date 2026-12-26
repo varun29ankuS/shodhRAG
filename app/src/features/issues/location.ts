@@ -25,6 +25,8 @@ export interface IssuesRequest {
   filters?: Partial<IssueFilters>;
   /** The issue to open on its page. */
   taskId?: string | null;
+  /** Opens the daily review's strip, read again, over the issues shown (My issues from a project). */
+  review?: boolean;
   /** The item to highlight once shown: the issue's row, the project, or the rail entry. */
   highlight?: IssuesHighlight;
 }
@@ -38,9 +40,11 @@ export interface IssuesHighlight {
 /**
  * What the assistant's `show_tasks` asks the issue views for: the place it names (a
  * project's page, the projects list, a view, a workspace's issues), the issue's page, and
- * what to highlight (the issue, else the project, else the rail entry).
+ * what to highlight (the issue, else the project, else the rail entry). The daily review
+ * (`view: 'review'`) opens over the issues already shown, and is itself highlighted.
  */
 export function issuesRequestOf(target: IssuesTarget): Omit<IssuesRequest, 'seq'> {
+  if (target.view === 'review') return { review: true, highlight: { kind: 'issues-view', id: 'review' } };
   let place: IssuesPlace | undefined;
   if (target.projectId) place = { kind: 'project', projectId: target.projectId };
   else if (target.view === 'projects') place = { kind: 'projects', workspaceId: target.workspaceId };

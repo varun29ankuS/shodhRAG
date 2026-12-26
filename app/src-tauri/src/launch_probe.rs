@@ -14,7 +14,9 @@
 //!    (the page) and above it (the app); and logs the screen points, which
 //!    the launch job reads the screen's pixels at;
 //! 4. waits for the job to say it took its screenshot, then reports the pane
-//!    gone, as leaving Artifacts does, and checks both layers hid;
+//!    gone, as leaving Artifacts does, and checks both layers hid; then turns
+//!    library sharing on, asks for the library as another app does, through
+//!    this same program, and turns it off ([`library_bridge`]);
 //! 5. then, through the main window's own frontend ([`creator_finish`]): a
 //!    Creator build's moves as the assistant sends them (the page opening in
 //!    Artifacts, then the design check Creator runs before finishing, a real
@@ -174,13 +176,18 @@ pub fn probe_requested(env_value: Option<&OsStr>, profile: &Profile) -> bool {
     profile.is_separate() && env_value == Some(OsStr::new(EMBEDDED_PREVIEW))
 }
 
-/// Called when the main window reports ready.
-pub fn start(app: &AppHandle) {
-    if !probe_requested(
+/// Whether this app was started as the probe: work that starts by itself stays out of its
+/// scenes.
+pub fn requested() -> bool {
+    probe_requested(
         std::env::var_os(PROBE_ENV).as_deref(),
         crate::profile::active(),
-    ) || STARTED.swap(true, Ordering::SeqCst)
-    {
+    )
+}
+
+/// Called when the main window reports ready.
+pub fn start(app: &AppHandle) {
+    if !requested() || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let app = app.clone();
@@ -231,6 +238,7 @@ fn snapshot() -> serde_json::Value {
         "draft": "",
         "dictating": false,
         "voiceSupported": false,
+        "speaking": false,
         "open": true,
         "unread": 0,
         "theme": "dark",
@@ -343,7 +351,11 @@ async fn run(app: &AppHandle) -> Result<(), String> {
     wait_for("the page's first load", 30, || {
         LOADED.load(Ordering::SeqCst)
     })
-    .await?;
+    .await
+    .map_err(|e| {
+        let known = crate::creations::preview_window::has_loaded(&label);
+        format!("{e} (its load was heard: {known})")
+    })?;
     wait_for("the chat's first size report", 30, crate::dock_layer::sized).await?;
     // The size report moved the chat; let both paint.
     tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -403,6 +415,8 @@ async fn run(app: &AppHandle) -> Result<(), String> {
         return Err("a layer stayed up after the pane went".to_string());
     }
 
+    library_bridge(app, &data_dir).await?;
+
     creator_finish(app, &window, &data_dir, &creation).await?;
 
     if tour_requested(std::env::var_os(TOUR_ENV).as_deref()) {
@@ -436,15 +450,22 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// one of its states, for the run view: its plan, its progress, the answer Shodh closed
 /// during (stopped, with Continue), its summary. `build-card` is the build offer under an
 /// answer in Ask. `settings-background` is Settings at its Background part (when scheduled
-/// work runs), and `settings-screen` Settings at its Screen part (the screen shortcut, off
-/// as on a new profile). The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
+/// work runs), `settings-review` Settings at its Daily review part, with the model's help on
+/// ([`set_sample_help`], for that scene only), `settings-personality` Settings at its
+/// Personality part, filled in ([`set_sample_personality`]), and `settings-screen` Settings at its Screen part (the screen shortcut, off
+/// as on a new profile). `settings-control` is Settings at its Desktop control part, on with
+/// two apps always allowed ([`set_sample_control`], for that scene only), and
+/// `control-working` a chat while Shodh works in an app. The `own-api-*` scenes are Settings → Model's "Your own API" cards: an own
 /// server connected over plain http with its models ([`OWN_API_CONNECTED_SCENE`], seeded for
 /// that scene only), Sarvam's setup, and an http address with a host name refused.
 /// `sign-in-antigravity` is the subscription sign-ins with Google Antigravity's row, and
 /// `sign-in-antigravity-warning` the warning its "Sign in" shows before any sign-in opens
-/// (the tour never continues past it). `inbox-sign-in-removed` is the Inbox open on the notice
+/// (the tour never continues past it). The `built-in-model*` scenes ([`BUILT_IN_SCENES`]) are
+/// the built-in model's card at each step: offered, downloading, starting, ready and failed,
+/// from a sample status, so nothing is downloaded. `inbox-sign-in-removed` is the Inbox open on the notice
 /// the launch posted: the launch job starts the profile with a settings file as 0.0.11 left it
 /// for a person answering with GitHub Copilot, so the real move off the removed sign-in runs.
+/// The [`LIBRARY_SHARING_SCENES`] are Settings' Library sharing card.
 /// `code-map` is a Code conversation of the sample project
 /// ([`CODE_CONVERSATION_ID`]) with its code map's details open, which say when the nightly
 /// refresh last ran. `task-sheet` is the sample task opened ([`SAMPLE_TASK_ID`]). The issue
@@ -456,7 +477,16 @@ pub const TOUR_VIEWS: &[&str] = &[
 /// last answer's cards: a task saved, a decision, and a fact from a document;
 /// `chat-suggestion-edit` is the earlier answer's task card in its edit row, as Edit opens
 /// it; `issue-provenance` is the saved task's page, which says it was suggested in chat
-/// and names the passage it cited ([`write_sample_suggestions`]).
+/// and names the passage it cited ([`write_sample_suggestions`]). The daily review's scenes
+/// ([`set_sample_review`]) are its strip in My issues with a row of each rule a sample issue
+/// can fire, the same with a model's help, the strip with nothing to suggest, the Inbox on its item, and the History of an
+/// issue it changed ([`REVIEWED_ISSUE_ID`]). `inbox-brief` is the Inbox on a sample morning
+/// brief with a line under its counts ([`crate::notices::sample`]). The `TODAY_SCENES` are a
+/// new chat with its Today block: rows from the sample issues, suggestions, a stopped answer
+/// ([`write_sample_stopped`]) and new files ([`set_sample_files`]); then the offer of a new
+/// install, to watch a folder. The email scenes
+/// ([`EMAIL_SCENES`] and [`EMAIL_SEND_SCENE`]) are the Gmail page and the prompt before a
+/// message is sent, from samples ([`sample_email`]).
 pub const TOUR_SCENES: &[&str] = &[
     "conversation",
     "run-plan",
@@ -464,14 +494,26 @@ pub const TOUR_SCENES: &[&str] = &[
     "run-stopped",
     "run-summary",
     "build-card",
+    "control-working",
     "settings-background",
+    "settings-review",
+    "settings-personality",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "code-map",
     "task-sheet",
     "issues-my",
@@ -486,7 +528,46 @@ pub const TOUR_SCENES: &[&str] = &[
     "chat-suggestions",
     "chat-suggestion-edit",
     "issue-provenance",
+    "review-strip",
+    "review-strip-model",
+    "review-empty",
+    "inbox-review",
+    "issue-history-review",
+    "inbox-brief",
+    "today-block",
+    "today-empty",
+    "email-setup",
+    "email-refused",
+    "email-connected",
+    "email-tiles",
+    "email-send",
+    "connector-calendar-setup",
+    "connector-calendar",
+    "connector-calendar-error",
+    "connector-zotero-setup",
+    "connector-zotero",
+    "connector-zotero-error",
+    "tally-setup",
+    "tally-refused",
+    "tally-connected",
+    "tally-tiles",
 ];
+/// The connector scenes: a connector's page set up, linked and in trouble, from a sample
+/// status (`connectors::samples`), so no account is needed.
+pub const CONNECTOR_SCENES: &[&str] = &[
+    "connector-calendar-setup",
+    "connector-calendar",
+    "connector-calendar-error",
+    "connector-zotero-setup",
+    "connector-zotero",
+    "connector-zotero-error",
+];
+/// The start screen's scenes: a new chat, with the sidebar shown.
+#[cfg(test)]
+pub const TODAY_SCENES: &[&str] = &["today-block", "today-empty"];
+/// The chat whose answer Shodh closed during, which `today-block` offers to continue.
+const STOPPED_CONVERSATION_ID: &str = "launch-probe-stopped";
+const STOPPED_TITLE: &str = "Vector DB comparison";
 /// The `build-card` scene's conversation: a request to build a page, answered in Ask,
 /// under which the app offers to build it in Creator (finding K).
 pub const BUILD_CONVERSATION_ID: &str = "launch-probe-build";
@@ -508,6 +589,10 @@ pub const ISSUE_SCENES: &[&str] = &[
     "workspace-issue-key",
     "issues-shodh-empty",
     "issue-provenance",
+    "review-strip",
+    "review-strip-model",
+    "review-empty",
+    "issue-history-review",
 ];
 /// The suggestion scenes' conversation: two answers with Shodh's suggestions under them.
 pub const SUGGEST_CONVERSATION_ID: &str = "launch-probe-suggest";
@@ -522,27 +607,181 @@ pub const SAMPLE_SUGGESTED_TASK_ID: &str = "prop-28b6958f37239847";
 /// The tour's scenes besides the issue scenes that show no conversation.
 const SCENES_WITHOUT_CONVERSATION: &[&str] = &[
     "settings-background",
+    "settings-review",
+    "settings-personality",
     "settings-screen",
+    "settings-control",
     "own-api-connected",
     "own-api-sarvam",
     "own-api-refused",
     "sign-in-antigravity",
     "sign-in-antigravity-warning",
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
     "inbox-sign-in-removed",
+    "library-sharing",
+    "library-sharing-connect",
     "task-sheet",
+    "inbox-review",
+    "inbox-brief",
+    "today-block",
+    "today-empty",
+];
+/// Settings → Tools & connections at its Library sharing card: on, with the sample project
+/// shared and an app that connected; then with how to connect Claude Code. Sharing is on
+/// while each is shown, and only then ([`set_sample_sharing`]).
+pub const LIBRARY_SHARING_SCENES: &[&str] = &["library-sharing", "library-sharing-connect"];
+/// The built-in model scenes: Settings → Model at the card, in each of its states
+/// (`builtin_model_commands::sample_status`).
+pub const BUILT_IN_SCENES: &[&str] = &[
+    "built-in-model",
+    "built-in-model-downloading",
+    "built-in-model-starting",
+    "built-in-model-preparing",
+    "built-in-model-ready",
+    "built-in-model-failed",
 ];
 /// The scene that shows an own server connected: its endpoint is in the settings while
 /// that scene is shown, and only then ([`set_sample_endpoint`]).
 pub const OWN_API_CONNECTED_SCENE: &str = "own-api-connected";
 
+/// The email scenes in Connectors, from a sample mailbox ([`sample_email`]): the Gmail page
+/// at its app password step, at a refused sign-in and connected, then the tiles.
+pub const EMAIL_SCENES: &[&str] = &[
+    "email-setup",
+    "email-refused",
+    "email-connected",
+    "email-tiles",
+];
+/// Ask on the sample conversation with the prompt that shows a message before it is sent.
+pub const EMAIL_SEND_SCENE: &str = "email-send";
+
+/// What an email scene shows, as the page and the prompt get it. Nothing signs in anywhere.
+fn sample_email(view: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let server = |host: &str, port: u16| json!({ "host": host, "port": port, "security": "tls" });
+    let (imap, smtp) = (server("imap.gmail.com", 993), server("smtp.gmail.com", 465));
+    let person = |name: &str, address: &str, new: bool| json!({ "name": name, "address": address, "isNew": new, "misleading": false });
+    if view == EMAIL_SEND_SCENE {
+        return Some(json!({ "approval": {
+            "label": "Send an email",
+            "tier": "destructive",
+            "decision": "pending",
+            "preview": {
+                "review_token": "launch-probe",
+                "email": {
+                    "action": "send",
+                    "from": { "name": "Asha Rao", "address": "asha@example.com" },
+                    "to": [person("Ravi Kumar", "ravi@example.com", false)],
+                    "cc": [person("", "accounts@example.org", true)],
+                    "bcc": [person("Meera", "meera@example.com", true)],
+                    "subject": "Re: Recall numbers for the review",
+                    "text": "Hi Ravi,\n\nThe table is attached. Recall stays above 0.97 up to a million vectors.\n\nThanks,\nAsha",
+                    "files": [{ "name": "recall-table.pdf", "size": 184_320 }],
+                    "answers": "Ravi Kumar <ravi@example.com>",
+                    "maybeSent": false,
+                }
+            }
+        }}));
+    }
+    if !EMAIL_SCENES.contains(&view) {
+        return None;
+    }
+    let connected = matches!(view, "email-connected" | "email-tiles");
+    let shown = |value: serde_json::Value| connected.then_some(value);
+    let status = json!({
+        "state": if connected { "connected" } else { "not_connected" },
+        "address": shown(json!("asha@example.com")),
+        "name": shown(json!("Asha Rao")),
+        "provider": shown(json!("Gmail")),
+        "gmail": connected,
+        "imap": shown(imap.clone()),
+        "smtp": shown(smtp.clone()),
+        "user": shown(json!("asha@example.com")),
+        "connectedAt": shown(json!("2026-12-01T09:00:00Z")),
+        "problem": null,
+        "appPasswordPage": shown(json!("https://myaccount.google.com/apppasswords")),
+        "twoStepPage": shown(json!("https://myaccount.google.com/signinoptions/twosv")),
+        "drafts": 0,
+    });
+    let typed = |host: &str, port: &str| json!({ "host": host, "port": port, "security": "tls" });
+    let wizard = (!connected).then(|| {
+        let refused = view == "email-refused";
+        json!({
+            "step": if refused { 3 } else { 2 },
+            "address": "asha@example.com",
+            "name": "Asha Rao",
+            "found": {
+                "kind": "found",
+                "provider": "google",
+                "providerName": "Gmail",
+                "imap": imap,
+                "smtp": smtp,
+                "user": "asha@example.com",
+                "appPasswordPage": "https://myaccount.google.com/apppasswords",
+                "twoStepPage": "https://myaccount.google.com/signinoptions/twosv",
+            },
+            "user": "asha@example.com",
+            "imap": typed("imap.gmail.com", "993"),
+            "smtp": typed("smtp.gmail.com", "465"),
+            "error": refused.then(|| json!({ "code": "wrong_password", "message": "" })),
+        })
+    });
+    Some(json!({ "status": status, "wizard": wizard }))
+}
+
+/// The Tally scenes in Connectors, from a sample ([`sample_tally`]): the page at its setup,
+/// when nothing answered, and connected, then the tiles.
+pub const TALLY_SCENES: &[&str] = &[
+    "tally-setup",
+    "tally-refused",
+    "tally-connected",
+    "tally-tiles",
+];
+
+/// What a Tally scene shows, as the page gets it. No Tally is looked for.
+fn sample_tally(view: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    if !TALLY_SCENES.contains(&view) {
+        return None;
+    }
+    let connected = matches!(view, "tally-connected" | "tally-tiles");
+    let companies = json!([
+        { "id": "sample-1", "name": "Example Traders" },
+        { "id": "sample-2", "name": "Example Exports" },
+    ]);
+    Some(json!({
+        "status": {
+            "state": if connected { "connected" } else { "not_connected" },
+            "port": 9000,
+            "companies": if connected { companies } else { json!([]) },
+            "education": false,
+            "connectedAt": connected.then_some("2026-12-01T09:00:00Z"),
+            "problem": null,
+        },
+        "problem": (view == "tally-refused").then(|| json!({ "code": "not_running", "message": "" })),
+    }))
+}
+
 /// Whether a scene shows no conversation: it then shows the sidebar as its view does, so
 /// the chat check holds there too.
 fn without_conversation(view: &str) -> bool {
-    SCENES_WITHOUT_CONVERSATION.contains(&view) || ISSUE_SCENES.contains(&view)
+    SCENES_WITHOUT_CONVERSATION.contains(&view)
+        || ISSUE_SCENES.contains(&view)
+        || EMAIL_SCENES.contains(&view)
+        || CONNECTOR_SCENES.contains(&view)
+        || TALLY_SCENES.contains(&view)
 }
 /// The sample issues' parent: the issue page's issue, with a sub-issue, a blocker and a
 /// History (`features/launch/LaunchProbeHost.tsx` opens it).
 pub const SAMPLE_ISSUE_ID: &str = "launch-probe-issue-01";
+/// The `issue-history-review` scene's issue: the daily review moved its due date, and its
+/// History says so (`features/launch/LaunchProbeHost.tsx` opens it).
+pub const REVIEWED_ISSUE_ID: &str = "launch-probe-issue-reviewed";
 /// The sample project the project page scene opens, by its name.
 pub const SAMPLE_PROJECT_NAME: &str = "Baselines";
 
@@ -581,9 +820,11 @@ const fn issue(
     }
 }
 
-/// The issue scenes' sample: a dozen issues of the sample project's workspace, across the
+/// The issue scenes' sample: issues of the sample project's workspace, across the
 /// statuses, priorities and owners (you and a person; none is Shodh's, so Shodh's issues
-/// stand empty), in two projects and none, one a sub-issue, one blocked.
+/// stand empty), in two projects and none, one a sub-issue, some blocked. The last four are
+/// for the daily review: one due before its blocker, one whose blocker is done, one that
+/// says what another says, and one the review changed.
 const SAMPLE_ISSUES: &[SampleIssue] = &[
     SampleIssue {
         labels: &["experiments"],
@@ -708,7 +949,43 @@ const SAMPLE_ISSUES: &[SampleIssue] = &[
         None,
         Some(6),
     ),
+    issue(
+        SAMPLE_LATE_ID,
+        "Answer Asha's comments",
+        "pending",
+        "medium",
+        None,
+        Some(5),
+    ),
+    issue(
+        SAMPLE_FREE_ID,
+        "Summarise DiskANN in one page",
+        "backlog",
+        "low",
+        None,
+        None,
+    ),
+    issue(
+        "launch-probe-issue-again",
+        "Compare the quantisation error",
+        "pending",
+        "none",
+        Some("Baselines"),
+        None,
+    ),
+    issue(
+        REVIEWED_ISSUE_ID,
+        "Order the second disk",
+        "pending",
+        "low",
+        None,
+        Some(-2),
+    ),
 ];
+/// Due before the draft it waits on ("Send the draft to Asha").
+const SAMPLE_LATE_ID: &str = "launch-probe-issue-late";
+/// Waits on nothing any more: the paper it needed is read.
+const SAMPLE_FREE_ID: &str = "launch-probe-issue-free";
 /// The issue the parent waits on.
 const SAMPLE_BLOCKER_ID: &str = "launch-probe-issue-02";
 /// Both themes, each view in each.
@@ -1031,7 +1308,32 @@ fn write_sample_issues(data_dir: &Path) -> Result<(), String> {
         .task_db()
         .cloned()
         .ok_or_else(|| "the sample issues need the app database".to_string())?;
-    db.link(SAMPLE_BLOCKER_ID, "blocks", SAMPLE_ISSUE_ID, &Actor::user())?;
+    for (blocker, blocked) in [
+        (SAMPLE_BLOCKER_ID, SAMPLE_ISSUE_ID),
+        ("launch-probe-issue-12", SAMPLE_LATE_ID),
+        ("launch-probe-issue-06", SAMPLE_FREE_ID),
+    ] {
+        db.link(blocker, "blocks", blocked, &Actor::user())?;
+    }
+    // Changed as Apply in the review's strip changes it.
+    let overdue = format!(
+        "Overdue since {}",
+        (today - chrono::TimeDelta::days(2)).format("%a %-d %b")
+    );
+    store
+        .update_as(
+            &Actor::user_from_review("launch-probe").because(overdue),
+            |d| {
+                d.patch_task(
+                    REVIEWED_ISSUE_ID,
+                    &TaskPatch {
+                        due_date: Some(Some(day(8))),
+                        ..TaskPatch::default()
+                    },
+                )
+            },
+        )
+        .map_err(|e| format!("the sample issues: {e}"))?;
     for project in db.projects(Some(CODE_WORKSPACE_ID))? {
         let patch = if project.name == SAMPLE_PROJECT_NAME {
             ProjectPatch {
@@ -1130,6 +1432,96 @@ fn write_sample_conversations(
     Ok(())
 }
 
+/// The chat of [`STOPPED_CONVERSATION_ID`]: a question, and an answer stored as the app
+/// stores one it closed during.
+fn stopped_messages() -> Vec<ConversationMessage> {
+    let message = |id: &str, role: &str, content: &str, transcript: Option<serde_json::Value>| {
+        ConversationMessage {
+            id: format!("{STOPPED_CONVERSATION_ID}-{id}"),
+            role: role.to_string(),
+            content: content.to_string(),
+            timestamp: "2026-11-26T11:00:00.000Z".to_string(),
+            artifacts: None,
+            search_results: None,
+            metadata: None,
+            run: None,
+            transcript,
+        }
+    };
+    let answer = "The three stores differ most in how they keep the index";
+    let transcript = serde_json::json!({
+        "runId": "run-probe-stopped",
+        "sessionId": null,
+        "model": null,
+        "warning": null,
+        "status": "aborted",
+        "stoppedByClose": true,
+        "startedAtMs": 1_764_154_800_000_u64,
+        "durationMs": 4000,
+        "error": null,
+        "errorCode": null,
+        "blocks": [{ "kind": "text", "id": "b1", "text": answer }],
+        "steps": {},
+        "plan": null,
+        "usage": null,
+        "passages": [],
+        "groundings": [],
+        "interimIds": [],
+        "agentMode": "ask",
+    });
+    vec![
+        message(
+            "q",
+            "user",
+            "Compare the vector databases in my papers.",
+            None,
+        ),
+        message("a", "assistant", answer, Some(transcript)),
+    ]
+}
+
+/// Writes the chat `today-block` offers to continue, with its title.
+fn write_sample_stopped(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    let store = ConversationStore::in_dir(data_dir);
+    let writes = stopped_messages().into_iter().map(TurnWrite::Whole);
+    store
+        .write_turns(STOPPED_CONVERSATION_ID, writes.collect(), &[], true)?
+        .ok_or("the sample stopped chat was not saved")?;
+    store.update(|conversations| {
+        let chat = conversations
+            .iter_mut()
+            .find(|c| c.id == STOPPED_CONVERSATION_ID)
+            .ok_or("the sample stopped chat was not found")?;
+        chat.title = STOPPED_TITLE.to_string();
+        Ok(())
+    })?;
+    crate::conversation_commands::emit_changed(app, STOPPED_CONVERSATION_ID);
+    Ok(())
+}
+
+/// Puts four new files of a sample folder in What's new (`on`), as a sync that found them
+/// does, or takes the folder away again, with its files.
+async fn set_sample_files(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    const SOURCE_ID: &str = "launch-probe-papers";
+    let whats_new = crate::engine_commands::whats_new_for_command(app).await?;
+    let folder = data_dir.join("launch-probe-files").join("Papers");
+    if !on {
+        whats_new.source_removed(SOURCE_ID).await?;
+        return std::fs::remove_dir_all(&folder).map_err(|e| format!("the sample files: {e}"));
+    }
+    std::fs::create_dir_all(&folder).map_err(|e| format!("the sample files: {e}"))?;
+    let mut added = Vec::new();
+    for name in ["hnsw.txt", "ivf-pq.txt", "diskann.txt", "scann.txt"] {
+        let path = folder.join(name);
+        std::fs::write(&path, "A sample file.\n").map_err(|e| format!("the sample files: {e}"))?;
+        added.push(path.to_string_lossy().into_owned());
+    }
+    whats_new
+        .files_added(SOURCE_ID, &folder.to_string_lossy(), &added, 0)
+        .await?;
+    Ok(())
+}
+
 /// The views tour: each view of the app in each theme, opened by the main
 /// window's own frontend as a click in the sidebar opens it, one after the
 /// other, then each scene, each waiting for the launch job's screenshot. It
@@ -1140,6 +1532,7 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     };
     let run = sample_run()?;
     write_sample_conversations(app, data_dir, &run)?;
+    write_sample_stopped(app, data_dir)?;
     // The sample project stays for the whole tour: a user's sidebar almost always has a
     // workspace, so every view's chat check runs with a workspace group in it.
     write_code_scene(app, data_dir).await?;
@@ -1156,15 +1549,33 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, true)?;
             }
+            let sharing = LIBRARY_SHARING_SCENES.contains(view);
+            if sharing {
+                set_sample_sharing(app, data_dir, true)?;
+                wait_for("library sharing to start", 30, || {
+                    crate::library_share::is_listening(app)
+                })
+                .await?;
+            }
+            let new_files = *view == "today-block";
+            if new_files {
+                set_sample_files(app, data_dir, true).await?;
+            }
+            set_sample_control(app, data_dir, view, true)?;
+            set_sample_help(app, data_dir, view, true)?;
+            set_sample_review(app, data_dir, view, true).await?;
+            set_sample_personality(app, data_dir, view, true).await?;
             let conversation = if scene {
                 scene_conversation(view, &run, &run_state)
             } else {
                 None
             };
+            let built_in = crate::builtin_model_commands::sample_status(view);
+            let connectors = crate::connectors::samples::statuses(view);
             app.emit_to(
                 to_main(),
                 LAUNCH_PROBE_EVENT,
-                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state }),
+                serde_json::json!({ "kind": "show", "view": view, "theme": theme, "conversation": conversation, "run": run_state, "builtIn": built_in, "email": sample_email(view), "connectors": connectors, "tally": sample_tally(view) }),
             )
             .map_err(|e| format!("the {view} view could not be asked for: {e}"))?;
             tokio::time::sleep(TOUR_SETTLE).await;
@@ -1216,6 +1627,20 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
             if seeded {
                 set_sample_endpoint(app, data_dir, false)?;
             }
+            if sharing {
+                set_sample_sharing(app, data_dir, false)?;
+                wait_for("library sharing to stop", 30, || {
+                    !crate::library_share::is_listening(app)
+                })
+                .await?;
+            }
+            if new_files {
+                set_sample_files(app, data_dir, false).await?;
+            }
+            set_sample_control(app, data_dir, view, false)?;
+            set_sample_help(app, data_dir, view, false)?;
+            set_sample_review(app, data_dir, view, false).await?;
+            set_sample_personality(app, data_dir, view, false).await?;
         }
     }
     tracing::info!(
@@ -1234,6 +1659,66 @@ async fn views_tour(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
         return Err(format!(
             "in {chats_short} views the sidebar shows too few chats whole (each is a \"Launch probe: chats cut\" line)"
         ));
+    }
+    Ok(())
+}
+
+/// Shows (`on`) what the two desktop control scenes are of, or takes it away again; no
+/// other scene has any, nor has a system without desktop control. Nothing is controlled:
+/// the settings are changed as a person's answer changes them, and the chat is told of a
+/// step as a task tells it.
+fn set_sample_control(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::app_settings::{AllowedApp, ControlMode, DesktopControlPrefs};
+    use crate::desktop_control::session::{ControlState, Phase};
+
+    if !crate::desktop_control::SUPPORTED {
+        return Ok(());
+    }
+
+    match view {
+        "settings-control" => {
+            let prefs = if on {
+                let allowed = |name: &str, key: &str| AllowedApp {
+                    key: key.to_string(),
+                    name: name.to_string(),
+                };
+                DesktopControlPrefs {
+                    enabled: true,
+                    mode: ControlMode::Ask,
+                    allowed_apps: vec![
+                        allowed("Notepad", "c:\\windows\\notepad.exe"),
+                        allowed("Calculator", "c:\\windows\\calc.exe"),
+                    ],
+                }
+            } else {
+                DesktopControlPrefs::default()
+            };
+            let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+                .update(|s| {
+                    s.desktop_control = prefs;
+                    Ok(())
+                })
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+            crate::app_settings::broadcast(app, &saved);
+        }
+        "control-working" => {
+            let state = ControlState {
+                conversation_id: SAMPLE_CONVERSATION_ID.to_string(),
+                app: "Notepad".to_string(),
+                step: "Typing in “Text editor”".to_string(),
+                mode: ControlMode::Ask,
+                always: false,
+                phase: if on { Phase::Working } else { Phase::Ended },
+            };
+            app.emit(crate::desktop_control::tools::STATE_EVENT, &state)
+                .map_err(|e| format!("the sample desktop control: {e}"))?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1282,6 +1767,252 @@ fn set_sample_endpoint(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(),
         })
         .map_err(|e| format!("the sample own server: {e}"))?;
     crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Runs the daily review over the sample issues before a scene that shows one (`on`), and
+/// forgets it after, so every other view stands as before a first review. The strip's
+/// scene has the review's suggestions, `review-strip-model` a model's words and suggestion
+/// too (written as an answer is kept; none is asked), `review-empty` a review with none, and
+/// `inbox-review` the item in the Inbox.
+async fn set_sample_review(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::review::{sample, REVIEW_CHANGED_EVENT};
+    if !REVIEW_SCENES.contains(&view) {
+        return Ok(());
+    }
+    // Opens the engine when the loop has not yet.
+    crate::engine_commands::review(app).await?;
+    let engine = crate::engine_commands::store_if_open(app)
+        .ok_or("the sample review needs the app database")?;
+    let (dir, nothing) = (data_dir.to_path_buf(), view == "review-empty");
+    let helped = view == "review-strip-model";
+    let told = tokio::task::spawn_blocking(move || {
+        if on {
+            let told = sample::run(&engine, &dir, nothing)?;
+            if helped {
+                sample::add_help(&engine, &dir, &SAMPLE_HELP)?;
+            }
+            Ok(told)
+        } else {
+            sample::forget(&engine, &dir).map(|()| None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("the sample review: {e}"))?;
+    if view == "inbox-review" {
+        match told {
+            Some(item) => crate::inbox_commands::post(app, item).await,
+            None if on => return Err("the sample review suggests nothing".to_string()),
+            None => crate::inbox_commands::resolve(app, crate::review::ITEM.to_string()).await,
+        }
+    }
+    app.emit(REVIEW_CHANGED_EVENT, ())
+        .map_err(|e| format!("the sample review: {e}"))
+}
+
+/// The scenes a sample review stands behind.
+const REVIEW_SCENES: &[&str] = &[
+    "review-strip",
+    "review-strip-model",
+    "review-empty",
+    "inbox-review",
+];
+/// What the `review-strip-model` scene's model said of the sample review.
+const SAMPLE_HELP: crate::review::sample::SampleHelp<'static> = crate::review::sample::SampleHelp {
+    words: (
+        SAMPLE_BLOCKER_ID,
+        "The baselines wait on this, and it is a day late",
+    ),
+    start: (
+        "launch-probe-issue-08",
+        "Nothing blocks it: a good one to start",
+    ),
+};
+
+/// Turns the review's model help on for the `settings-review` scene (`on`), with the sample
+/// own server's model as the automations', or puts both back. The review's lane stays shut in
+/// a probe, so nothing is ever asked of the address.
+fn set_sample_help(app: &AppHandle, data_dir: &Path, view: &str, on: bool) -> Result<(), String> {
+    use shodh_rag::harness::model_catalog::{ModelRef, ProviderId};
+    if view != "settings-review" {
+        return Ok(());
+    }
+    set_sample_endpoint(app, data_dir, on)?;
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            s.review.model_pass = on;
+            s.automations.model =
+                on.then(|| ModelRef::new(ProviderId::Custom, "qwen3-32b".to_string()));
+            Ok(())
+        })
+        .map_err(|e| format!("the sample model help: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Fills in the Personality part of Settings for its scene (`on`), and puts the sample brief in
+/// the Inbox for its own; or takes either away again.
+async fn set_sample_personality(
+    app: &AppHandle,
+    data_dir: &Path,
+    view: &str,
+    on: bool,
+) -> Result<(), String> {
+    use crate::app_settings::{PersonalityLevel, PersonalityPrefs};
+    match view {
+        "inbox-brief" => crate::notices::sample::set(app, on)
+            .await
+            .map_err(|e| format!("the sample brief: {e}")),
+        "settings-personality" => {
+            let prefs = if on {
+                PersonalityPrefs::new(PersonalityLevel::Playful, "Asha", "Chennai")
+            } else {
+                PersonalityPrefs::default()
+            };
+            let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+                .update(|s| {
+                    s.personality = prefs;
+                    Ok(())
+                })
+                .map_err(|e| format!("the sample personality: {e}"))?;
+            crate::app_settings::broadcast(app, &saved);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Shares the sample project's workspace with other apps (`on`), or nothing again. The
+/// change is broadcast as the card's switch broadcasts it, so the app listens, or stops.
+fn set_sample_sharing(app: &AppHandle, data_dir: &Path, on: bool) -> Result<(), String> {
+    let (saved, ()) = crate::app_settings::SettingsStore::in_dir(data_dir)
+        .update(|s| {
+            s.library_sharing.enabled = on;
+            s.library_sharing.workspaces = if on {
+                vec![CODE_WORKSPACE_ID.to_string()]
+            } else {
+                Vec::new()
+            };
+            Ok(())
+        })
+        .map_err(|e| format!("the sample library sharing: {e}"))?;
+    crate::app_settings::broadcast(app, &saved);
+    Ok(())
+}
+
+/// Library sharing in the installed app: the switch opens the channel, the installed
+/// program answers as another app's bridge ([`bridge_answers`]), the request is in the
+/// Activity log with that app's name, and off closes the channel.
+async fn library_bridge(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
+    use shodh_rag::audit::{AuditEventType, AuditQuery};
+
+    if crate::library_share::is_listening(app) {
+        return Err("the library was shared before anyone turned it on".to_string());
+    }
+    set_sample_sharing(app, data_dir, true)?;
+    wait_for("library sharing to start", 30, || {
+        crate::library_share::is_listening(app)
+    })
+    .await?;
+    bridge_answers().await?;
+    let log = app
+        .state::<crate::audit_commands::AuditState>()
+        .log()
+        .ok_or("the audit log is not open")?;
+    wait_for("the other app's request in the Activity log", 10, || {
+        let asked = log.query(&AuditQuery {
+            types: vec![AuditEventType::LibraryRequest],
+            ..AuditQuery::default()
+        });
+        asked.is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                row.principal == "app:claude-code"
+                    && row.payload["client"] == "claude-code"
+                    && row.payload["tool"] == "list_documents"
+                    && row.payload["outcome"] == "refused"
+            })
+        })
+    })
+    .await?;
+    set_sample_sharing(app, data_dir, false)?;
+    wait_for("library sharing to stop", 30, || {
+        !crate::library_share::is_listening(app)
+    })
+    .await?;
+    tracing::info!("Launch probe: library sharing answered another app and recorded it");
+    Ok(())
+}
+
+/// Starts this very program as another app starts its bridge, and asks it for the shared
+/// documents: the installed program, which has no console on Windows, must speak MCP on its
+/// pipes and reach the running app. No workspace exists yet, so the answer that proves both
+/// is the app's own "No workspace is shared".
+async fn bridge_answers() -> Result<(), String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let failed = |what: &str, e: std::io::Error| format!("the library bridge {what}: {e}");
+    let exe = std::env::current_exe().map_err(|e| failed("has no program", e))?;
+    let mut child = tokio::process::Command::new(exe)
+        .arg(shodh_rag::library_mcp::BRIDGE_ARG)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| failed("did not start", e))?;
+    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("the library bridge has no pipes".to_string());
+    };
+    let mut lines = BufReader::new(output).lines();
+    let talk = async {
+        let mut answer = serde_json::Value::Null;
+        for message in [
+            serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "1" } } }),
+            serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "list_documents", "arguments": {} } }),
+        ] {
+            input
+                .write_all(format!("{message}\n").as_bytes())
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            input
+                .flush()
+                .await
+                .map_err(|e| failed("does not read", e))?;
+            let line = lines
+                .next_line()
+                .await
+                .map_err(|e| failed("does not answer", e))?
+                .ok_or("the library bridge ended without an answer")?;
+            answer = serde_json::from_str(&line)
+                .map_err(|e| format!("the library bridge said something else ({e}): {line}"))?;
+        }
+        Ok::<_, String>(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(30), talk)
+        .await
+        .map_err(|_| "the library bridge did not answer within 30 s".to_string())??;
+    let text = answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    if !text.contains("No workspace is shared") {
+        return Err(format!("the library bridge did not reach Shodh: {answer}"));
+    }
+    drop(input);
+    let status = tokio::time::timeout(Duration::from_secs(30), child.wait())
+        .await
+        .map_err(|_| "the library bridge did not end with its input".to_string())?
+        .map_err(|e| failed("ended badly", e))?;
+    if !status.success() {
+        return Err(format!("the library bridge ended with {status}"));
+    }
     Ok(())
 }
 
@@ -1718,7 +2449,30 @@ mod tests {
         files.sort();
         files.dedup();
         assert_eq!(files.len(), count);
-        assert_eq!(count, 74, "9 views and 28 scenes, in 2 themes");
+        assert_eq!(count, 144, "9 views and 63 scenes, in 2 themes");
+        // Each email scene has its sample, and no other view has one.
+        for scene in EMAIL_SCENES.iter().chain([&EMAIL_SEND_SCENE]) {
+            assert!(sample_email(scene).is_some() && TOUR_SCENES.contains(scene));
+            assert_eq!(without_conversation(scene), *scene != EMAIL_SEND_SCENE);
+        }
+        assert!(sample_email("connectors").is_none());
+        for scene in CONNECTOR_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+            assert!(crate::connectors::samples::statuses(scene).is_some());
+        }
+        assert!(crate::connectors::samples::statuses("connectors").is_none());
+        // Each Tally scene has its sample, and no other view has one.
+        for scene in TALLY_SCENES {
+            assert!(sample_tally(scene).is_some() && TOUR_SCENES.contains(scene));
+            assert!(without_conversation(scene));
+        }
+        assert!(sample_tally("connectors").is_none());
+        // Each built-in model scene has its sample, shows no conversation, and is toured.
+        for scene in BUILT_IN_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+            assert!(crate::builtin_model_commands::sample_status(scene).is_some());
+        }
+        assert!(crate::builtin_model_commands::sample_status("settings").is_none());
         // A scene is not a view of the app.
         assert!(TOUR_SCENES.iter().all(|scene| !TOUR_VIEWS.contains(scene)));
     }
@@ -1895,6 +2649,77 @@ mod tests {
         for scene in ISSUE_SCENES {
             assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
         }
+    }
+
+    #[tokio::test]
+    async fn the_review_scenes_have_a_review_and_an_issue_it_changed() {
+        use crate::review::sample;
+        use shodh_rag::engine::store::EngineStore;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shodh.db");
+        let db = std::sync::Arc::new(crate::task_db::TaskDb::open(&path, None).unwrap());
+        crate::task_db::use_database(dir.path(), db.clone());
+        let engine = EngineStore::open(&path, None).unwrap();
+        write_sample_issues(dir.path()).unwrap();
+        for scene in REVIEW_SCENES.iter().chain(&["issue-history-review"]) {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+        }
+
+        let item = sample::run(&engine, dir.path(), false)
+            .unwrap()
+            .expect("suggestions");
+        assert_eq!(item.id, crate::review::ITEM);
+        assert_eq!(item.status, shodh_rag::inbox::InboxStatus::NeedsYou);
+        let detail = item.detail.unwrap();
+        for rule in [
+            "overdue",
+            "due before a blocker",
+            "after the target",
+            "unblocked",
+            "due soon",
+            "duplicate",
+        ] {
+            assert!(detail.contains(rule), "{rule}: {detail}");
+        }
+        // The model's scene words a finding, and suggests about an issue without one.
+        sample::add_help(&engine, dir.path(), &SAMPLE_HELP).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let of = |task: &str| -> Vec<String> {
+            conn.prepare("SELECT rule FROM review_finding WHERE subject_id = ?1 AND state = 'open'")
+                .unwrap()
+                .query_map([task], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(of(SAMPLE_HELP.words.0), ["overdue"]);
+        assert_eq!(of(SAMPLE_HELP.start.0), ["model"]);
+        let nothing = sample::run(&engine, dir.path(), true).unwrap();
+        assert!(nothing.is_none());
+        sample::forget(&engine, dir.path()).unwrap();
+        assert!(engine
+            .runs(crate::review::REVIEW_JOB, 10)
+            .unwrap()
+            .is_empty());
+
+        let changed = db.history(REVIEWED_ISSUE_ID).unwrap().pop().unwrap();
+        assert_eq!(changed.actor, "user");
+        assert_eq!(changed.actor_ref.as_deref(), Some("review:launch-probe"));
+        assert_eq!(changed.field, "due");
+    }
+
+    #[test]
+    fn the_today_scenes_show_a_new_chat_and_a_chat_to_continue() {
+        for scene in TODAY_SCENES {
+            assert!(without_conversation(scene) && TOUR_SCENES.contains(scene));
+        }
+        // The stopped chat's answer is one the app itself takes for closed during.
+        let messages = stopped_messages();
+        assert_eq!(messages.first().map(|m| m.role.as_str()), Some("user"));
+        let answer = messages.last().and_then(|m| m.transcript.as_ref());
+        assert!(answer.is_some_and(crate::agent_transcript::stopped_by_close));
+        let samples = sample_conversations().unwrap();
+        assert!(samples.iter().all(|c| c.id != STOPPED_CONVERSATION_ID));
     }
 
     #[test]

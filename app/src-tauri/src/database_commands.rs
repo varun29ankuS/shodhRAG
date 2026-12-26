@@ -1,9 +1,10 @@
 //! Database management commands for clearing and resetting data
 
 use crate::rag_commands::RagState;
+use shodh_rag::connectors::zotero::SPACE as ZOTERO;
 use shodh_rag::path_case::PathSpellings;
 use shodh_rag::rag_engine::{normalize_source_path, on_disk_spelling, DocumentNames};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use tauri::State;
@@ -153,7 +154,7 @@ fn get_dir_size(path: &Path) -> u64 {
 pub async fn list_indexed_sources(
     state: State<'_, RagState>,
 ) -> Result<Vec<IndexedSourceInfo>, String> {
-    let (docs, names) = {
+    let (docs, names, zotero) = {
         let rag_guard = state.rag.read().await;
         let docs = rag_guard
             .get_document_info()
@@ -163,13 +164,21 @@ pub async fn list_indexed_sources(
             .document_names()
             .await
             .map_err(|e| format!("Failed to list sources: {}", e))?;
-        (docs, names)
+        let zotero: HashSet<String> = rag_guard
+            .document_sources()
+            .await
+            .map_err(|e| format!("Failed to list sources: {}", e))?
+            .into_iter()
+            .filter(|row| row.space_id == ZOTERO)
+            .map(|row| row.source)
+            .collect();
+        (docs, names, zotero)
     };
 
     // Documents indexed before their display path was stored are resolved
     // from disk (each folder once per process), off the async runtime.
     let sources = tokio::task::spawn_blocking(move || {
-        indexed_source_infos(docs, &names, PathSpellings::shared())
+        indexed_source_infos(docs, &names, &zotero, PathSpellings::shared())
     })
     .await
     .map_err(|e| format!("Failed to list sources: {}", e))?;
@@ -187,6 +196,7 @@ pub async fn list_indexed_sources(
 fn indexed_source_infos(
     docs: Vec<(String, String, String)>,
     names: &HashMap<String, DocumentNames>,
+    zotero: &HashSet<String>,
     spellings: &PathSpellings,
 ) -> Vec<IndexedSourceInfo> {
     docs.into_iter()
@@ -211,6 +221,7 @@ fn indexed_source_infos(
                     .unwrap_or_else(|| source.clone())
             });
             IndexedSourceInfo {
+                connector: zotero.contains(&source).then_some(ZOTERO),
                 doc_id,
                 title,
                 source,
@@ -228,6 +239,8 @@ pub struct IndexedSourceInfo {
     pub source: String,
     /// The path to show: the file system's spelling of `source`.
     pub display_path: String,
+    /// The connector the document came in by, for one that is in no folder of the Library.
+    pub connector: Option<&'static str>,
 }
 
 /// `path` with the letter case the file system gives it (Windows), for paths
@@ -326,6 +339,7 @@ mod tests {
                 doc("task", "calendar://task/1"),
             ],
             &names,
+            &HashSet::from(["calendar://task/1".to_string()]),
             &PathSpellings::new(),
         );
         assert_eq!(infos[0].source, "/no/such/folder/a.md");
@@ -334,6 +348,9 @@ mod tests {
         let json = serde_json::to_value(&infos[1]).unwrap();
         assert_eq!(json["display_path"], "calendar://task/1");
         assert_eq!(json["doc_id"], "task");
+        // Only a connector's own document names it.
+        assert_eq!(json["connector"], "zotero");
+        assert_eq!(infos[0].connector, None);
     }
 
     /// On Windows a document listed under its lowercase identity is shown with
@@ -352,8 +369,12 @@ mod tests {
         let spellings = PathSpellings::new();
 
         // No matching name kept: the file itself is resolved.
-        let resolved =
-            indexed_source_infos(vec![doc("old", &identity)], &HashMap::new(), &spellings);
+        let resolved = indexed_source_infos(
+            vec![doc("old", &identity)],
+            &HashMap::new(),
+            &HashSet::new(),
+            &spellings,
+        );
         assert_eq!(resolved[0].source, identity);
         assert_eq!(resolved[0].display_path, spelled);
 
@@ -362,11 +383,21 @@ mod tests {
             "new".to_string(),
             named(Some(spelled.to_uppercase().as_str()), None),
         )]);
-        let kept = indexed_source_infos(vec![doc("new", &identity)], &names, &spellings);
+        let kept = indexed_source_infos(
+            vec![doc("new", &identity)],
+            &names,
+            &HashSet::new(),
+            &spellings,
+        );
         assert_eq!(kept[0].display_path, spelled.to_uppercase());
 
         let gone = format!("{identity}.gone");
-        let missing = indexed_source_infos(vec![doc("gone", &gone)], &HashMap::new(), &spellings);
+        let missing = indexed_source_infos(
+            vec![doc("gone", &gone)],
+            &HashMap::new(),
+            &HashSet::new(),
+            &spellings,
+        );
         assert_eq!(missing[0].display_path, gone);
     }
 
@@ -401,7 +432,7 @@ mod tests {
                 names.insert(id, named(None, Some(format!("Paper {i}.pdf").as_str())));
             }
         }
-        let infos = indexed_source_infos(docs, &names, &spellings);
+        let infos = indexed_source_infos(docs, &names, &HashSet::new(), &spellings);
         for (i, info) in infos.iter().enumerate() {
             assert_eq!(
                 info.display_path,

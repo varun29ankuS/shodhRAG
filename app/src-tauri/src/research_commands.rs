@@ -481,13 +481,6 @@ pub struct VisionCapability {
 fn vision_choice(mode: &LLMMode, local_only: bool) -> Result<VisionModel, String> {
     match mode {
         LLMMode::Disabled => Err("No model is configured (Settings → Model).".to_string()),
-        LLMMode::Local { model_path } => Err(format!(
-            "The local model ({}) runs text-only: Shodh's built-in llama.cpp runtime loads no vision projector.",
-            model_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "local".to_string())
-        )),
         LLMMode::External {
             provider, model, ..
         } => {
@@ -505,6 +498,10 @@ fn vision_choice(mode: &LLMMode, local_only: bool) -> Result<VisionModel, String
                 ApiProvider::Ollama => Ok(VisionModel::Ollama {
                     model: model.clone(),
                 }),
+                ApiProvider::BuiltIn => Err(
+                    "Built-in models read text only. Use an OpenRouter or Ollama model that lists image input."
+                        .to_string(),
+                ),
                 _ => Err(format!(
                     "{id} does not publish which inputs {model} accepts, so Shodh cannot confirm it reads images. Use an OpenRouter or Ollama model that lists image input."
                 )),
@@ -834,14 +831,8 @@ mod tests {
         let unknown = vision_choice(&external(ApiProvider::Anthropic), false).unwrap_err();
         assert!(unknown.contains("does not publish"));
         assert!(vision_choice(&LLMMode::Disabled, false).is_err());
-        let local = vision_choice(
-            &LLMMode::Local {
-                model_path: PathBuf::from("C:/models/qwen.gguf"),
-            },
-            false,
-        )
-        .unwrap_err();
-        assert!(local.contains("qwen.gguf") && local.contains("vision projector"));
+        let built_in = vision_choice(&external(ApiProvider::BuiltIn), true).unwrap_err();
+        assert!(built_in.contains("text only"), "{built_in}");
     }
 
     #[test]

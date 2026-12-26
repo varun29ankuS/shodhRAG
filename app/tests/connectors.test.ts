@@ -523,13 +523,13 @@ test('the daily cap accepts whole numbers in range only', () => {
   assert.equal(validCap('', s), null);
 });
 
-test('the Connectors view sits after Workspaces and lists Slack, Telegram and GitHub', () => {
+test('the Connectors view sits after Workspaces and lists every connector', () => {
   // Ask · Artifacts · Library · Workspaces is the approved order (2026-11-03); Connectors follows.
   const workspaces = VIEW_TABS.indexOf('workspaces');
   assert.equal(VIEW_TABS[workspaces + 1], 'connectors');
   assert.equal(VIEW_TAB_LABELS.connectors, 'Connectors');
   assert.equal(normalizeViewTab('connectors'), 'connectors');
-  assert.deepEqual(CONNECTORS.map(c => c.id), ['slack', 'telegram', 'github']);
+  assert.deepEqual(CONNECTORS.map(c => c.id), ['slack', 'telegram', 'github', 'gmail', 'email', 'calendar', 'zotero', 'tally']);
 });
 
 test('the agent can open the Connectors view, and its list matches the shell', () => {

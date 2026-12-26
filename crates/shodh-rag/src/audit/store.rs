@@ -47,9 +47,9 @@ const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 /// (14), the evidence tables' daily call counter and fill-job state (15) and the captures
 /// of their hand fills with the `model_unavailable` pause (16), and later the scheduler
 /// engine (19), What's new (20), the ledger of model calls (21), the steps and
-/// approvals of automations (22) and the automations' cache of unchanged steps (23) use
-/// one version sequence,
-/// so every component that opens it sees the same schema.
+/// approvals of automations (22), the automations' cache of unchanged steps (23) and
+/// notices (28) use one version sequence, so every component that opens it sees the same
+/// schema.
 const MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
@@ -983,6 +983,127 @@ const MIGRATIONS: &[(i64, &str)] = &[
             PRIMARY KEY (run_id, step_id, idx)
         );
         CREATE INDEX IF NOT EXISTS chat_proposal_conversation ON chat_proposal (conversation_id);",
+    ),
+    (
+        26,
+        // The daily review (the app's `review` module): what each run found and what the
+        // user set aside.
+        //
+        // `review_run` is written with a run's findings, in one transaction, so a run taken
+        // up again after a crash finds its own row and adds nothing. A finding is about a
+        // subject (`subject_kind`, today always `task`; the Rust enum is the guard).
+        // `value_key` hashes the facts that fired its rule: when they change the finding is
+        // stale, and a dismissal, keyed on the same facts, lapses. `before_json` holds the
+        // values an applied fix replaced, for Undo. Rows go with their engine run.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS review_run (
+            run_id TEXT PRIMARY KEY,
+            cause TEXT NOT NULL CHECK (cause IN ('schedule', 'first', 'first_task', 'user')),
+            empty INTEGER NOT NULL CHECK (empty IN (0, 1)),
+            more INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS review_run_created ON review_run (created_at);
+        CREATE TABLE IF NOT EXISTS review_finding (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL,
+            rule TEXT NOT NULL,
+            subject_kind TEXT NOT NULL,
+            subject_id TEXT NOT NULL,
+            other_id TEXT NULL,
+            value_key TEXT NOT NULL,
+            fix_json TEXT NULL,
+            before_json TEXT NULL,
+            reason TEXT NOT NULL,
+            rank INTEGER NOT NULL,
+            state TEXT NOT NULL CHECK (state IN
+                ('open', 'applied', 'dismissed', 'stale', 'superseded')),
+            decided_at TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS review_finding_run ON review_finding (run_id, state);
+        CREATE TABLE IF NOT EXISTS review_dismissal (
+            rule TEXT NOT NULL,
+            subject_kind TEXT NOT NULL,
+            subject_id TEXT NOT NULL,
+            value_key TEXT NOT NULL,
+            dismissed_at TEXT NOT NULL,
+            until TEXT NOT NULL,
+            PRIMARY KEY (rule, subject_kind, subject_id, value_key)
+        );",
+    ),
+    (
+        27,
+        // The daily review's model help: at most one row a day on this computer
+        // (`local_day`, YYYY-MM-DD) and at most one call in it. The row is written before
+        // the call, so whatever happens to the call the day has no second one; a row
+        // without a call (`skipped`) may be replaced the same day. `reason` is why it was
+        // skipped or failed, `detail` the provider's words, `reply` the start of an answer
+        // that could not be read. The JSON columns name findings by rule, task and facts,
+        // so another review of the day has the same help.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS review_pass (
+            run_id TEXT PRIMARY KEY,
+            local_day TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL CHECK (state IN ('done', 'failed', 'skipped')),
+            calls INTEGER NOT NULL CHECK (calls IN (0, 1)),
+            reason TEXT NULL,
+            detail TEXT NULL,
+            reply TEXT NULL,
+            reasoning TEXT NULL,
+            ranking_json TEXT NULL,
+            words_json TEXT NULL,
+            added_json TEXT NULL,
+            created_at TEXT NOT NULL
+        );",
+    ),
+    (
+        28,
+        // Notices: what Shodh says by itself. `notice` has one row for each thing said
+        // (a kind and its subject), however often it is found again. `facts_json` and
+        // `evidence_json` are typed values the UI makes words from. `interrupted_at` and
+        // `interrupted_day` (the local date then) are set when it was also a desktop
+        // notification: the day's budget is counted from them. A `quiet` row was there
+        // before Shodh began to look, and is never shown. `notice_no` keeps the user's No
+        // by kind and subject, apart from the notices, which are pruned. `notice_look`
+        // says when each source was last looked at. `notice_written_to` has the addresses the
+        // user has sent mail to, as looked up in the mailbox (named by a hash) for a letter
+        // that waits: addresses only. The kinds are checked by the app, so a new one needs
+        // no rebuilt table.
+        // Created only if absent, so the step can be applied again safely.
+        "CREATE TABLE IF NOT EXISTS notice (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN
+                ('open', 'accepted', 'dismissed', 'quiet')),
+            facts_json TEXT NULL,
+            evidence_json TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            interrupted_at TEXT NULL,
+            interrupted_day TEXT NULL,
+            created_at TEXT NOT NULL,
+            decided_at TEXT NULL,
+            UNIQUE (kind, subject_key),
+            CHECK (state = 'quiet' OR facts_json IS NOT NULL),
+            CHECK ((interrupted_at IS NULL) = (interrupted_day IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS notice_state ON notice (state, expires_at);
+        CREATE TABLE IF NOT EXISTS notice_no (
+            kind TEXT NOT NULL,
+            subject_key TEXT NOT NULL,
+            said_at TEXT NOT NULL,
+            PRIMARY KEY (kind, subject_key)
+        );
+        CREATE TABLE IF NOT EXISTS notice_look (
+            source TEXT PRIMARY KEY,
+            looked_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS notice_written_to (
+            mailbox TEXT NOT NULL,
+            address TEXT NOT NULL,
+            PRIMARY KEY (mailbox, address)
+        );",
     ),
 ];
 
@@ -2970,6 +3091,127 @@ mod tests {
             .query_row("SELECT count(*) FROM chat_proposal", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 2, "re-applied, the rows stay");
+    }
+
+    #[test]
+    fn migration_28_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let notice = |id: &str, subject: &str, state: &str, facts: Option<&str>| {
+            conn.execute(
+                "INSERT INTO notice (id, kind, subject_key, state, facts_json, evidence_json,
+                     expires_at, created_at)
+                 VALUES (?1, 'clash', ?2, ?3, ?4, '[]', 'e', 'c')",
+                rusqlite::params![id, subject, state, facts],
+            )
+        };
+        notice("n1", "a", "open", Some("{}")).unwrap();
+        assert!(
+            notice("n2", "a", "open", Some("{}")).is_err(),
+            "one a subject"
+        );
+        assert!(notice("n2", "b", "later", Some("{}")).is_err(), "a state");
+        assert!(notice("n2", "b", "open", None).is_err(), "facts to show");
+        notice("n2", "b", "quiet", None).unwrap();
+        assert!(
+            conn.execute("UPDATE notice SET interrupted_at = 'x'", [])
+                .is_err(),
+            "an interruption has its day"
+        );
+        conn.execute_batch(
+            "INSERT INTO notice_no (kind, subject_key, said_at) VALUES ('clash', 'c', 's');
+             INSERT INTO notice_look (source, looked_at) VALUES ('clash', 'l');
+             INSERT INTO notice_written_to (mailbox, address) VALUES ('m', 'a');
+             DELETE FROM schema_version WHERE version >= 28;",
+        )
+        .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let conn = raw(&dir);
+        for (table, wanted) in [
+            ("notice", 2),
+            ("notice_no", 1),
+            ("notice_look", 1),
+            ("notice_written_to", 1),
+        ] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, wanted, "{table}: re-applied, the rows stay");
+        }
+    }
+
+    #[test]
+    fn migration_27_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let pass = |run: &str, day: &str, state: &str, calls: i64| {
+            conn.execute(
+                "INSERT INTO review_pass (run_id, local_day, state, calls, created_at)
+                 VALUES (?1, ?2, ?3, ?4, 'c')",
+                rusqlite::params![run, day, state, calls],
+            )
+        };
+        pass("r1", "2026-12-11", "done", 1).unwrap();
+        assert!(pass("r2", "2026-12-11", "done", 1).is_err(), "one a day");
+        assert!(pass("r1", "2026-12-12", "done", 1).is_err(), "one a run");
+        assert!(pass("r2", "2026-12-12", "later", 1).is_err(), "a state");
+        assert!(pass("r2", "2026-12-12", "done", 2).is_err(), "one call");
+        conn.execute_batch("DELETE FROM schema_version WHERE version >= 27;")
+            .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let rows: i64 = raw(&dir)
+            .query_row("SELECT count(*) FROM review_pass", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "re-applied, the row stays");
+    }
+
+    #[test]
+    fn migration_26_applies_twice_safely() {
+        let (dir, log) = temp_log();
+        drop(log);
+        let conn = raw(&dir);
+        let finding = |id: &str, state: &str| {
+            conn.execute(
+                "INSERT INTO review_finding (id, run_id, rule, subject_kind, subject_id,
+                     value_key, reason, rank, state, created_at)
+                 VALUES (?1, 'r1', 'overdue', 'task', 't1', 'k', 'Overdue', 0, ?2, 'c')",
+                rusqlite::params![id, state],
+            )
+        };
+        finding("f1", "open").unwrap();
+        assert!(finding("f1", "open").is_err(), "one row per finding");
+        assert!(finding("f2", "later").is_err(), "an unknown state");
+        let dismissal = || {
+            conn.execute(
+                "INSERT INTO review_dismissal (rule, subject_kind, subject_id, value_key,
+                     dismissed_at, until)
+                 VALUES ('overdue', 'task', 't1', 'k', 'd', 'u')",
+                [],
+            )
+        };
+        dismissal().unwrap();
+        assert!(dismissal().is_err(), "one dismissal per rule and facts");
+        conn.execute(
+            "INSERT INTO review_run (run_id, cause, empty, created_at)
+             VALUES ('r1', 'schedule', 0, 'c')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch("DELETE FROM schema_version WHERE version >= 26;")
+            .unwrap();
+        drop(conn);
+        drop(AuditLog::open(dir.path().join("shodh.db"), None).unwrap());
+        let conn = raw(&dir);
+        for table in ["review_run", "review_finding", "review_dismissal"] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 1, "{table}: re-applied, the rows stay");
+        }
     }
 
     #[test]

@@ -27,7 +27,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: voice_speed-${{ matrix.os }}
-          path: bench/target/release/voice_speed*
+          path: |
+            bench/target/release/voice_speed*
+            bench/target/release/voice_say*
       - name: Get the pinned files
         run: |
           set -euo pipefail
@@ -46,3 +48,8 @@ jobs:
       - run: bench/target/release/voice_speed models
       - name: Speaks and stops
         run: SHODH_VOICE_ROOT="$PWD/models" cargo test --release --manifest-path bench/Cargo.toml --lib -- --ignored --nocapture
+      - run: bench/target/release/voice_say models
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sound-${{ matrix.os }}
+          path: "*.wav"

@@ -9,6 +9,9 @@ path = "src/lib.rs"
 [[bin]]
 name = "voice_speed"
 path = "../crates/shodh-rag/examples/voice_speed.rs"
+[[bin]]
+name = "voice_say"
+path = "src/say.rs"
 [dependencies]
 ptts = { version = "=0.10.2", default-features = false }
 xn = { version = "=0.2.16", default-features = false }

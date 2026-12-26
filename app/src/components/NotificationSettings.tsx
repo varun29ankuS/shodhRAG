@@ -11,6 +11,7 @@ import {
   notificationRows,
   openSystemNotificationSettings,
   sendTestNotification,
+  systemStatus,
   testMessage,
   withSwitch,
 } from '../features/notifications/notificationPrefs';
@@ -37,6 +38,7 @@ export default function NotificationSettings() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [blocked, setBlocked] = useState(false);
   const helpId = useId();
 
   useEffect(() => {
@@ -50,6 +52,21 @@ export default function NotificationSettings() {
     return () => {
       cancelled = true;
       unsubscribe();
+    };
+  }, []);
+
+  // Asked again on return from the system's settings.
+  useEffect(() => {
+    let cancelled = false;
+    const ask = () =>
+      void systemStatus(invoke).then(status => {
+        if (!cancelled) setBlocked(status === 'off');
+      });
+    ask();
+    window.addEventListener('focus', ask);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', ask);
     };
   }, []);
 
@@ -127,6 +144,9 @@ export default function NotificationSettings() {
               {tr('settings.notificationSettings.openSystemNotificationSettings')}
             </button>
           )}
+          <span role="status" className="text-small font-medium text-shodh-warning">
+            {blocked ? tr('settings.notificationSettings.offInSystem') : ''}
+          </span>
         </div>
         <p id={helpId} className="m-0 text-small text-shodh-text-muted">{TEST_HELP}</p>
         {/* Always present, so screen readers hear each new message. */}

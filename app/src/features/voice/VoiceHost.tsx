@@ -5,7 +5,7 @@ import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/es
 import { answerText, isLive, pendingApproval } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
 import { useChatSession } from '../ask/ChatSessionContext';
-import { FOLLOW_START, followAnswer } from './followAnswer';
+import { FOLLOW_START, followAnswer, unfollow } from './followAnswer';
 import type { FollowInput } from './followAnswer';
 import { VOICE_CHANGED_EVENT, VOICE_QUIET_EVENT, refreshVoiceStatus, speech, speechKey, useSpeech, useVoiceStatus } from './voice';
 
@@ -74,7 +74,10 @@ export function VoiceHost(): null {
     };
     refresh();
     const unsubscribe = onAppSettingsChanged(refresh);
-    const heard = [listen(VOICE_CHANGED_EVENT, refresh), listen(VOICE_QUIET_EVENT, () => speech.quiet())];
+    const heard = [listen(VOICE_CHANGED_EVENT, refresh), listen(VOICE_QUIET_EVENT, () => {
+      follow.current = unfollow(follow.current);
+      speech.quiet();
+    })];
     for (const one of heard) one.catch(error => console.error('The voice is not followed:', error));
     return () => {
       unsubscribe();

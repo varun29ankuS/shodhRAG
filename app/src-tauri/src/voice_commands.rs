@@ -41,6 +41,8 @@ pub const VOICE_QUIET_EVENT: &str = "voice-quiet";
 
 /// Returned when the voice is not installed.
 pub const NOT_INSTALLED: &str = "voice_not_installed";
+/// Returned when the window is minimised or in the tray: nothing is spoken then.
+pub const IN_BACKGROUND: &str = "voice_in_background";
 /// Returned when a download runs already.
 pub const INSTALL_IN_PROGRESS: &str = "install_in_progress";
 /// Returned when the user stopped the download.
@@ -321,6 +323,13 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
     }
 }
 
+/// Whether the user can see the main window. A window that cannot be asked counts as seen:
+/// the page follows its own visibility too.
+fn in_background(app: &AppHandle) -> bool {
+    crate::background::main_window(app)
+        .is_none_or(|w| w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true))
+}
+
 /// Whether the voice is installed, its download's size, and the user's choices.
 #[tauri::command]
 pub async fn voice_status(
@@ -493,15 +502,19 @@ pub struct Speech {
 }
 
 /// Begins to speak `text`; the sentence before it ends. Its sound, or why there is none
-/// ([`NOT_INSTALLED`] too), comes from [`next_speech`].
+/// ([`NOT_INSTALLED`] too), comes from [`next_speech`]. Refused with [`IN_BACKGROUND`].
 #[tauri::command]
 pub async fn start_speech(
+    app: AppHandle,
     state: State<'_, VoiceState>,
     text: String,
     voice: Voice,
 ) -> Result<Speech, String> {
     if text.trim().is_empty() || text.chars().count() > MAX_SPEECH_CHARS {
         return Err("There is nothing to say, or too much at once.".to_string());
+    }
+    if in_background(&app) {
+        return Err(IN_BACKGROUND.to_string());
     }
     let (id, cancel, sounds) = state.speaking.begin();
     let in_use = state.in_use.clone().read_owned().await;

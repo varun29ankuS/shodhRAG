@@ -46,7 +46,7 @@ import { useChatSession } from './ChatSessionContext';
 import { useDraft } from './useDraft';
 import { useVoiceInput } from './useVoiceInput';
 import { SpeakButton } from '../voice/SpeakButton';
-import { speechKey } from '../voice/voice';
+import { speech, speechKey } from '../voice/voice';
 import { useSendOptions } from './useSendOptions';
 import { AttachmentChips, FileRefChip, useChatFileScope, useImageAttachments } from './AttachmentChips';
 import type { ConversationFile } from './fileQuestion';
@@ -1077,13 +1077,15 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const waitingStepId = waitingStep?.id ?? null;
   const sampleApproval = useSampleApproval();
 
-  // Esc denies a pending approval, otherwise interrupts the running answer.
+  // Esc makes the voice quiet, and denies a pending approval or else interrupts the running
+  // answer.
   // The source preview handles Esc first (capture phase) and marks it handled.
   useEffect(() => {
     if (!isStreaming) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
+      speech.quiet();
       if (waitingStepId) approve(waitingStepId, false);
       else cancel();
     };

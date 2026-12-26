@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FOLLOW_START, followAnswer } from '../src/features/voice/followAnswer.ts';
+import { FOLLOW_START, followAnswer, unfollow } from '../src/features/voice/followAnswer.ts';
 import type { FollowAct, FollowInput } from '../src/features/voice/followAnswer.ts';
 
 /** Runs the rule over what the page shows, with a voice that does as it is told. */
@@ -19,7 +19,7 @@ function page(first: Partial<FollowInput> = {}) {
     return out.acts;
   };
   show({});
-  return { show, saying: () => input.sayingKey };
+  return { show, saying: () => input.sayingKey, hush: () => { state = unfollow(state); input = { ...input, sayingKey: null }; } };
 }
 const answer = (key: string, text: string, status: 'live' | 'stopping' | 'done' | 'stopped' = 'live') => ({ answer: { key, text, status } });
 
@@ -90,4 +90,24 @@ test('stopping the answer, a failure, hiding the window and the switch are quiet
     assert.deepEqual(p.show(change), [{ kind: 'quiet' }]);
     assert.deepEqual(p.show({ speaks: true, ...answer('r1', 'One. Two') }), []);
   }
+});
+
+test('an answer whose window went away before its first word stays unspoken', () => {
+  const p = page();
+  p.show(answer('r1', ''));
+  p.hush();
+  assert.deepEqual(p.show(answer('r1', 'One')), []);
+  p.show(answer('r1', 'One.', 'done'));
+  p.show(answer('r2', ''));
+  assert.equal(p.show(answer('r2', 'Next')).length, 1, 'the next question is answered aloud again');
+});
+
+test('the first answer of a new chat is spoken, whether the chat opens before it or with it', () => {
+  const before = page({ conversationId: null });
+  before.show({ conversationId: 'new' });
+  before.show(answer('r1', ''));
+  assert.equal(before.show(answer('r1', 'One'))[0]?.kind, 'begin');
+  const together = page({ conversationId: null });
+  together.show({ conversationId: 'new', ...answer('r1', '') });
+  assert.equal(together.show(answer('r1', 'One'))[0]?.kind, 'begin');
 });

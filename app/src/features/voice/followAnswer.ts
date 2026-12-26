@@ -29,6 +29,11 @@ export type FollowAct =
 
 export const FOLLOW_START: FollowState = { conversationId: null, lastKey: null, following: null };
 
+/** Told to be quiet (the window went away): the answer being followed stays unspoken. */
+export function unfollow(state: FollowState): FollowState {
+  return { ...state, following: null };
+}
+
 export function followAnswer(before: FollowState, input: FollowInput): { state: FollowState; acts: FollowAct[] } {
   const acts: FollowAct[] = [];
   const { answer, conversationId } = input;

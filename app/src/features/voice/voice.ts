@@ -20,6 +20,8 @@ export const VOICE_QUIET_EVENT = 'voice-quiet';
 /** Rust's `INSTALL_STOPPED` and `NOT_INSTALLED`. */
 export const INSTALL_STOPPED = 'install_stopped';
 const NOT_INSTALLED = 'voice_not_installed';
+/** Rust's `IN_BACKGROUND`. */
+const IN_BACKGROUND = 'voice_in_background';
 /** Rust's `SAMPLE_RATE`. */
 const SAMPLE_RATE = 24_000;
 
@@ -96,6 +98,8 @@ export const speech: Speech = new Speech({
   player: new SoundPlayer(SAMPLE_RATE, () => speech.quiet()),
   wait: ms => new Promise(done => window.setTimeout(done, ms)),
   failed: error => {
+    // Quiet is what is wanted there.
+    if (String(error) === IN_BACKGROUND) return;
     console.error('Speaking failed:', error);
     if (String(error) === NOT_INSTALLED) {
       refreshVoiceStatus().catch(e => console.error('The voice was not read:', e));

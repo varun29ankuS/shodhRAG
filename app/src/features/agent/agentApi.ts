@@ -21,6 +21,14 @@ import type { AttachedContext } from '../ask/imageAttachments';
 
 export const RUNTIME_PROGRESS_EVENT = 'agent_runtime_progress';
 
+/** A conversation's answer waits for a built-in model, before its session exists. */
+export const BUILT_IN_EVENT = 'agent_built_in_model';
+
+export interface BuiltInWait {
+  conversationId: string;
+  model: string;
+}
+
 /** `AgentCommandError` from the backend. */
 export interface AgentError {
   code: FailureCode;
@@ -34,17 +42,20 @@ export interface AgentError {
   turnSaved?: boolean;
 }
 
-const CODES: readonly FailureCode[] = [
-  'runtime_missing',
-  'offline',
-  'runtime_invalid',
-  'model_config',
-  'model_cooling',
-  'busy',
-  'invalid_request',
-  'session_closed',
-  'runtime_error',
-];
+/** Every code: the compiler refuses one that is left out. */
+const CODES: Record<FailureCode, true> = {
+  runtime_missing: true,
+  offline: true,
+  stopped: true,
+  runtime_invalid: true,
+  model_config: true,
+  model_cooling: true,
+  busy: true,
+  invalid_request: true,
+  session_closed: true,
+  runtime_error: true,
+};
+const isCode = (code: unknown): code is FailureCode => typeof code === 'string' && Object.prototype.hasOwnProperty.call(CODES, code);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -53,7 +64,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Normalise anything a command rejected with. */
 export function toAgentError(error: unknown): AgentError {
   if (isRecord(error) && typeof error.message === 'string') {
-    const code = CODES.includes(error.code as FailureCode) ? (error.code as FailureCode) : 'runtime_error';
+    const code = isCode(error.code) ? error.code : 'runtime_error';
     const cooling = isRecord(error.cooling) && typeof error.cooling.model === 'string' ? error.cooling : null;
     const providerError = cooling ? readProviderError(cooling.providerError) : null;
     const saved = error.turnSaved === true ? { turnSaved: true } : {};
@@ -140,6 +151,8 @@ export interface CodeSettings {
 export interface BuildTrustStatus {
   /** Commands are sandboxed on this system: builds and tests run by themselves anyway. */
   sandboxed: boolean;
+  /** A sandboxed command can still stop the user's other programs on this computer (Linux before 6.12). */
+  commandsCanSignal: boolean;
   /** The user trusts the workspace, and its build files are as they were then. */
   trusted: boolean;
   /** Trust was given, but the project changed since (what changed). */
@@ -249,6 +262,8 @@ export interface RuntimeInstall {
 export interface RuntimeProgress {
   downloaded: number;
   total: number | null;
+  /** The connection failed: it is tried again after a wait. */
+  waiting: boolean;
 }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -338,6 +353,8 @@ export const agentApi = {
   steer: (sessionId: string, text: string, steerId: string | null = null, turn: SteerTurn | null = null) =>
     call<string>('agent_steer', { sessionId, text, steerId, turn }),
   abort: (sessionId: string) => call<void>('agent_abort', { sessionId }),
+  /** Stop a conversation's answer whose session does not exist yet: it waits for a built-in model. */
+  stopStart: (conversationId: string) => call<void>('agent_stop_start', { conversationId }),
   /**
    * `forConversation`: also allow what the prompt offered for the rest of the session.
    * `reviewToken`: from the Code command prompt that showed every file it marks reviewed.
@@ -378,7 +395,7 @@ export function useTauriEvent<T>(event: string, guard: (value: unknown) => value
 }
 
 function isProgress(value: unknown): value is RuntimeProgress {
-  return isRecord(value) && typeof value.downloaded === 'number';
+  return isRecord(value) && typeof value.downloaded === 'number' && typeof value.waiting === 'boolean';
 }
 
 /** Live session counts: read once, then kept current from `agent_sessions_changed`. */
@@ -398,6 +415,10 @@ export function useSessionCounts(): SessionCounts | null {
   }, []);
   useTauriEvent(AGENT_SESSIONS_EVENT, isSessionCounts, setCounts);
   return counts;
+}
+
+export function isBuiltInWait(value: unknown): value is BuiltInWait {
+  return typeof value === 'object' && value !== null && typeof (value as BuiltInWait).conversationId === 'string' && typeof (value as BuiltInWait).model === 'string';
 }
 
 /** Runtime download progress while `agentApi.installRuntime` runs. */

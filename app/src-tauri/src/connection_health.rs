@@ -721,6 +721,7 @@ async fn check_provider(app: &AppHandle, provider: ProviderId) -> bool {
             let result = match provider {
                 // LM Studio says what detection found, as the model picker does.
                 ProviderId::LmStudio => lmstudio_health(&connect.lmstudio()),
+                ProviderId::BuiltIn => built_in_health(),
                 _ if connect.ollama().running => KeyHealth::Works,
                 _ => KeyHealth::Unreachable {
                     message: format!("{} isn't running on this computer.", provider.label()),
@@ -752,6 +753,19 @@ async fn check_provider(app: &AppHandle, provider: ProviderId) -> bool {
     health.end_check(provider);
     notify(app);
     checked
+}
+
+/// The built-in models' health: one is on this computer, and the last start worked.
+fn built_in_health() -> KeyHealth {
+    use shodh_rag::local_models::{shared, RunState};
+    match shared().map(|models| (models.state(), models.usable())) {
+        Some((RunState::Failed { reason, .. }, _)) => KeyHealth::Unreachable { message: reason },
+        Some((_, usable)) if !usable.is_empty() => KeyHealth::Works,
+        _ => KeyHealth::Unreachable {
+            message: "No built-in model is on this computer. Download one in Settings → Models."
+                .to_string(),
+        },
+    }
 }
 
 /// LM Studio's health from its detection, in the same plain sentences as the model

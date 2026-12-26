@@ -45,6 +45,8 @@ import { UserText } from './UserText';
 import { useChatSession } from './ChatSessionContext';
 import { useDraft } from './useDraft';
 import { useVoiceInput } from './useVoiceInput';
+import { SpeakButton } from '../voice/SpeakButton';
+import { speech, speechKey } from '../voice/voice';
 import { useSendOptions } from './useSendOptions';
 import { AttachmentChips, FileRefChip, useChatFileScope, useImageAttachments } from './AttachmentChips';
 import type { ConversationFile } from './fileQuestion';
@@ -64,7 +66,7 @@ import { appRecordKind, citedNumbers, documentHit, fileExtensionOf, formatLocati
 import type { SourceGroup } from './searchResults';
 import { openExternal } from '../agent/WebSources';
 import { notify } from '../../lib/notify';
-import { clearReveal, pendingReveal, subscribeReveal } from '../visuals/reveal';
+import { clearReveal, pendingReveal, requestReveal, subscribeReveal } from '../visuals/reveal';
 import type { MessageReveal } from '../visuals/reveal';
 import { scrollBehavior } from './viewer/sourceAccess';
 import type { ChatMessage, SearchHit, SendOptions } from './types';
@@ -83,6 +85,10 @@ import { useConversationModes } from './useConversationModes';
 import { useSearchAll } from './searchAllStore';
 import { useSendKey } from '../../hooks/useSendKey';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
+import { MailNotice } from '../agent/MailNotice';
+import { onlyInItsPrompt } from '../agent/emailPreview';
+import { showSampleApproval, useSampleApproval } from '../agent/sampleApproval';
+import { ControlBar } from './ControlBar';
 import { RUN_LOCKED_REASON } from '../agent/composerRow';
 import { TokensSavedChip } from '../codeIntel/TokensSavedChip';
 import { CodeMapChip } from '../codeIntel/CodeMapChip';
@@ -101,6 +107,9 @@ import { stripTextMarks } from './visual/marks';
 import type { LibraryKind } from './starterPrompts';
 import { tr } from '../../i18n/tr';
 import { ProposalCards } from './ProposalCards';
+import { goOnStep } from './today';
+import type { GoOnRequest, TodayRow } from './today';
+import { openRow } from './todayTargets';
 
 // The artifact side panel (editors, previews) loads when an artifact is first opened.
 // The windowed conversation (and its virtualizer) loads with the first
@@ -108,12 +117,17 @@ import { ProposalCards } from './ProposalCards';
 const ConversationLog = lazy(() => import('./ConversationLog'));
 // Find in the conversation loads with the first Ctrl+F.
 const ConversationFind = lazy(() => import('./ConversationFind').then(m => ({ default: m.ConversationFind })));
+// What needs the user, on the start screen: loads once a new chat is on screen.
+const TodayBlock = lazy(() => import('./TodayBlock').then(m => ({ default: m.TodayBlock })));
 const EnhancedArtifactPanel = lazy(() => import('../../components/EnhancedArtifactPanel').then(m => ({ default: m.EnhancedArtifactPanel })));
 
 /** Room kept below the conversation before the composer is measured. */
 const COMPOSER_SPACE_FALLBACK = 190;
 /** Space between the last answer's actions and the composer's fade. */
 const COMPOSER_GAP = 16;
+
+/** Where a new chat's heading starts: near the middle of a tall window, at the top of a small one. */
+const EMPTY_CHAT_TOP = 'clamp(16px, calc(50vh - 330px), 200px)';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-ground';
@@ -151,6 +165,8 @@ export interface AskViewProps {
   searched: SearchedSources;
   llmStatus: { connected: boolean; model: string; provider: string };
   onNavigate: (tab: ViewTab) => void;
+  /** Pick a folder for the Library: it is indexed, and its new files are found. */
+  onAddFolder: () => void;
   /** Pick an image whose text is read (OCR) and attached to the next question. */
   onPickImage?: () => void;
   /** An image was pasted into the composer: its text is read and attached to the next question. */
@@ -189,7 +205,7 @@ function FileBadge({ path }: { path: string }) {
   const record = appRecordKind(path);
   const ext = record ?? fileExtensionOf(path);
   if (!ext) return null;
-  const badge = record === 'calendar' ? 'cal' : record ?? ext.slice(0, 4);
+  const badge = record === 'calendar' ? 'cal' : record === 'zotero' ? 'zot' : record ?? ext.slice(0, 4);
   return (
     <span
       className={cn(
@@ -626,6 +642,7 @@ function AssistantMessageView({
 
       {!running && (
         <div className="flex items-center gap-0.5 opacity-60 group-hover/msg:opacity-100 focus-within:opacity-100 transition-opacity duration-micro">
+          {message.content.trim().length > 0 && <SpeakButton speechKey={speechKey(message)} text={stripTextMarks(message.content)} />}
           {message.content.length > 0 && <CopyAnswerButton text={stripTextMarks(message.content)} />}
           {message.content.trim().length > 0 && <ExportPdfButton message={message} question={question} hits={hits} />}
           {(message.run || transcript) && (
@@ -730,7 +747,7 @@ function SystemNotice({ message }: { message: ChatMessage }) {
  * (centred 800px column) with a floating composer and a source preview
  * slide-over.
  */
-export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage, onPasteImage, isDraggingFile = false, dropHandlers, draftRequest = null, onDraftApplied, topBarSlot = null }: AskViewProps) {
+export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder, onPickImage, onPasteImage, isDraggingFile = false, dropHandlers, draftRequest = null, onDraftApplied, topBarSlot = null }: AskViewProps) {
   const { theme } = useTheme();
   const session = useChatSession();
   const { messages, isStreaming, streamingConversationId, sideRun, send, retry, continueAnswer, cancel, steer, approve, setRuntimeInstalled, updateMessage } = session;
@@ -1058,14 +1075,17 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
   const turnMemories = useTurnMemories(conversationId, turnIds);
   const waitingStep = liveTranscript ? pendingApproval(liveTranscript) : null;
   const waitingStepId = waitingStep?.id ?? null;
+  const sampleApproval = useSampleApproval();
 
-  // Esc denies a pending approval, otherwise interrupts the running answer.
+  // Esc makes the voice quiet, and denies a pending approval or else interrupts the running
+  // answer.
   // The source preview handles Esc first (capture phase) and marks it handled.
   useEffect(() => {
     if (!isStreaming) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
+      speech.quiet();
       if (waitingStepId) approve(waitingStepId, false);
       else cancel();
     };
@@ -1367,6 +1387,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
 
   const composer = (autoFocus: boolean) => (
     <SnippetDropZone onInsert={insertContext}>
+      <ControlBar />
       <AgentComposer
         id="ask-composer"
         ref={composerRef}
@@ -1375,7 +1396,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
         onSubmit={submit}
         onSteer={submitSteer}
         onStop={cancel}
-        onApprove={waitingStep?.tier === 'write' ? approveWaiting : undefined}
+        onApprove={waitingStep?.tier === 'write' && !onlyInItsPrompt(waitingStep.approval?.preview) ? approveWaiting : undefined}
         running={isStreaming}
         canSteer={liveTranscript?.status === 'running'}
         approvalPending={waitingStepId !== null}
@@ -1386,10 +1407,13 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
         sendKey={sendKey}
         approvalDock={waitingStep?.approval ? (
           <ApprovalPrompt
+            key={waitingStep.id}
             approval={waitingStep.approval}
             onDecide={(approved, forConversation, reviewToken) => approve(waitingStep.id, approved, forConversation, reviewToken)}
           />
-        ) : null}
+        ) : sampleApproval ? (
+          <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
+        ) : <MailNotice conversationId={conversationId} />}
         voice={voice}
         modeControl={(
           <ModePicker
@@ -1455,6 +1479,35 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
   );
 
   const canRetry = streamingConversationId === null && sideRun === null;
+
+  // A Today row's button. A stopped answer is gone on with as its own Continue does it, once
+  // its conversation is the one shown.
+  const [goOn, setGoOn] = useState<GoOnRequest | null>(null);
+  const actOnToday = useCallback((row: TodayRow) => {
+    if (row.kind === 'suggestions') {
+      session.switchConversation(row.conversationId);
+      requestReveal(row.conversationId, row.messageId);
+    } else if (row.kind === 'stopped') {
+      session.switchConversation(row.conversationId);
+      setGoOn({ conversationId: row.conversationId, messageId: row.messageId });
+    } else {
+      openRow(row);
+    }
+  }, [session]);
+  useEffect(() => {
+    if (!goOn) return;
+    const last = messages[messages.length - 1];
+    const step = goOnStep(goOn, {
+      conversationId: session.activeConversationId,
+      stored: session.activeConversation?.messages.slice(-1)[0]?.id ?? null,
+      shown: last?.id ?? null,
+      free: canRetry,
+    });
+    if (step === 'wait') return;
+    setGoOn(null);
+    if (step === 'go' && last) handleContinue(last);
+  }, [goOn, messages, session.activeConversationId, session.activeConversation, canRetry, handleContinue]);
+
   // A new Creator chat with the request in its message box, for the user to send.
   const buildInCreator = useCallback((request: string) => {
     const id = session.createConversation();
@@ -1622,8 +1675,12 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
   // element, at the same place at the bottom, before and after the first message (UI
   // structure audit, rule 3): nothing the user just used moves when they send.
   const empty = messages.length === 0;
+  // Known to be a new chat, not one whose messages are still being read.
+  const startScreen = empty && session.conversationsLoaded && (activeConversation?.messages.length ?? 0) === 0;
   const emptyChat = (
-    <div className="min-h-full flex items-center justify-center px-7 py-6" data-testid="ask-empty">
+    // Placed from the top, by the window's height: what arrives below (Today) grows downward
+    // and moves nothing already drawn.
+    <div className="min-h-full flex items-start justify-center px-7 pb-6" style={{ paddingTop: EMPTY_CHAT_TOP }} data-testid="ask-empty">
       <div className="ask-rise w-full flex flex-col gap-7" style={{ maxWidth: TEXT_COLUMN_PX }}>
         <h1 className="m-0 text-center text-display font-semibold tracking-[-0.01em] text-shodh-text">
           {tr('ask.askView.askAnythingAboutYourFiles')}
@@ -1665,6 +1722,11 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
             ))}
           </ul>
         )}
+        {startScreen && (
+          <Suspense fallback={null}>
+            <TodayBlock hasFolder={sources.length > 0} canGoOn={canRetry} onAct={actOnToday} onAddFolder={onAddFolder} />
+          </Suspense>
+        )}
       </div>
     </div>
   );
@@ -1677,7 +1739,9 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onPickImage,
         onFocus={onFocusIn}
         onBlur={onFocusOut}
         className={cn('flex-1 overflow-y-auto scrollbar-thin', WIDE_BLOCK_HOST_CLASS)}
-        style={{ paddingTop: CONVERSATION_TOP_PX, paddingBottom: composerSpace }}
+        // A new chat keeps the scrollbar's room, so rows that arrive later (Today) and need
+        // it do not move the heading and starters sideways.
+        style={{ paddingTop: CONVERSATION_TOP_PX, paddingBottom: composerSpace, scrollbarGutter: empty ? 'stable' : undefined }}
       >
         {empty ? emptyChat : (
         <DiagramHostContext.Provider value={diagramHost}>

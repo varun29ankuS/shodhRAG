@@ -119,6 +119,7 @@ impl PlanSource {
             openrouter: cached.as_ref().map(|c| c.models.as_slice()),
             connected: &connected,
             lmstudio: &lmstudio.models,
+            built_in: &crate::model_picker_commands::built_in_models(),
             endpoints: &prefs.endpoints,
             local_only,
         });
@@ -709,6 +710,7 @@ fn notice_long_failure(app: &AppHandle, model: &ModelRef) {
     crate::notifications::problem(
         app,
         item.id.clone(),
+        crate::notifications::About::item(&item),
         item.title.clone(),
         "Open Settings → Model to choose another model.",
     );

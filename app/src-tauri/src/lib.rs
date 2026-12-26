@@ -3,12 +3,16 @@ mod api_key_store;
 mod app_settings;
 mod audit_commands;
 mod background;
+mod builtin_model_commands;
+#[cfg(test)]
+mod builtin_model_live_tests;
 mod connect_commands;
 mod connection_health;
 mod connectors;
 mod creation_commands;
 mod creations;
 mod database_commands;
+mod desktop_control;
 mod document_upload_commands;
 mod durable_file;
 mod enhanced_rag_commands;
@@ -19,6 +23,7 @@ mod inbox_commands;
 mod indexing_control;
 mod launch_probe;
 mod library_profile;
+mod library_share;
 mod llm_bootstrap;
 mod llm_commands;
 mod log_file;
@@ -29,9 +34,11 @@ mod memory_commands;
 mod memory_learn;
 mod model_fallback;
 mod model_picker_commands;
+mod notices;
 mod notifications;
 mod paper_alerts;
 mod pdf_export;
+mod personality;
 mod phone_link;
 mod profile;
 mod proposal_commands;
@@ -39,14 +46,17 @@ mod rag_commands;
 mod recall_commands;
 mod reminders;
 mod research_commands;
+mod review;
 mod scan_reader;
 mod screen_context;
 mod search_model_switch;
 mod search_models_commands;
+mod search_warmup;
 mod shutdown;
 mod source_viewer_commands;
 mod space_manager;
 mod startup;
+mod startup_stores;
 mod storage_commands;
 mod store_notices;
 mod system_jobs;
@@ -54,9 +64,12 @@ mod table_commands;
 mod table_model_commands;
 mod task_db;
 mod task_repeat;
+mod task_risk;
+mod today_brief;
 mod ui_state_commands;
 mod updater;
 mod visual_commands;
+mod voice_commands;
 mod whats_new;
 mod workspace_commands;
 
@@ -84,8 +97,12 @@ use tauri::Manager;
 
 // The Slack card's commands are registered as `slack::…` (one module level, as the
 // agent coverage check reads them).
-use connectors::{github, slack, slack_index, telegram};
+use connectors::{calendar, email, github, slack, slack_index, tally, telegram, zotero};
 // Settings → General → Screen's commands, registered one module level deep too.
+use desktop_control::commands as control_commands;
+use notices::commands as notice_commands;
+use personality::commands as personality_commands;
+use review::commands as review_commands;
 use screen_context::commands as screen_commands;
 
 use enhanced_rag_commands::IndexingState;
@@ -170,6 +187,8 @@ fn setup_error(context: &str, error: impl std::fmt::Display) -> Box<dyn std::err
     message.into()
 }
 
+pub use library_share::{endpoint_of as library_endpoint_of, run_bridge as run_library_bridge};
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Shodh's own lines from INFO, the libraries' internals from WARN (`log_filter`);
@@ -218,6 +237,7 @@ pub fn run() {
             // The Artifacts preview window: its place, its end, and closing with Shodh.
             creations::preview_window::on_window_event(window, event);
             background::on_window_event(window, event);
+            voice_commands::on_window_event(window, event);
         })
         // Each page load (the first, and any reload) is drawn at the saved text size.
         .on_page_load(|webview, payload| {
@@ -230,6 +250,8 @@ pub fn run() {
                 // Nothing reports the Artifacts pane for the page before it:
                 // the embedded preview hides until the new page does.
                 creations::preview_embed::main_reloaded(webview.app_handle());
+                // Nobody listens to what the page before it had begun to say.
+                voice_commands::hush(webview.app_handle());
                 if let Some(maps) = webview.app_handle().try_state::<code_map_commands::CodeMapState>() {
                     let released = maps.release_all();
                     if released > 0 {
@@ -257,6 +279,19 @@ pub fn run() {
                 Ok(path) => tracing::info!("Shodh {} log: {:?}", app.package_info().version, path),
                 Err(e) => tracing::warn!("The log file could not be opened: {}", e),
             }
+            updater::log_install_kind();
+            // Get app data directory for persistent storage. Without it
+            // nothing can be stored, so this is the one fatal setup error.
+            let app_data_dir = crate::profile::app_data_dir(app.handle())
+                .map_err(|e| setup_error("Failed to resolve the app data directory", e))?;
+            std::fs::create_dir_all(&app_data_dir)
+                .map_err(|e| setup_error("Failed to create the app data directory", e))?;
+            tracing::info!("App data directory: {:?}", app_data_dir);
+            // The databases and the search index open while the window is built; the page
+            // gets no file before setup ends (see startup_stores.rs).
+            let stores = startup_stores::begin(app_data_dir.clone())
+                .map_err(|e| setup_error("Failed to start opening the app's data", e))?;
+
             // The main window is created here rather than from the config, so
             // its WebView storage follows the profile. Logged on both sides so
             // a startup that never shows a window says which side it stopped on.
@@ -269,20 +304,24 @@ pub fn run() {
                 .build()?;
             }
             tracing::info!("Main window created");
+            let startup_stores::Stores {
+                audit: audit_state,
+                tasks,
+                model_dir,
+                indexing: indexing_prefs,
+                rag: mut default_rag,
+                tables: table_handle,
+            } = stores
+                .finish()
+                .map_err(|e| setup_error("Failed to open the document index", e))?;
             // Drawn at the user's text size from the start.
             app_settings::apply_saved_text_size(app.handle());
             // Notices about damaged data files reach the window from here on;
             // earlier ones are listed by `store_notices`.
+            // Only after the stores' thread has finished: the main thread waits for it
+            // above, so nothing on it may wait for the window.
             store_notices::attach(app.handle());
 
-            // Get app data directory for persistent storage. Without it
-            // nothing can be stored, so this is the one fatal setup error.
-            let app_data_dir = crate::profile::app_data_dir(app.handle())
-                .map_err(|e| setup_error("Failed to resolve the app data directory", e))?;
-            std::fs::create_dir_all(&app_data_dir)
-                .map_err(|e| setup_error("Failed to create the app data directory", e))?;
-
-            tracing::info!("App data directory: {:?}", app_data_dir);
             // Leftover answer-engine downloads that can never resume (earlier builds wrote
             // them under random names) are removed; the current one is kept to resume.
             {
@@ -292,24 +331,17 @@ pub fn run() {
                 });
             }
 
-            // Audit log first, so every later event can be recorded.
-            let audit_state = audit_commands::AuditState::open(&app_data_dir);
             audit_state.spawn_retention();
             // Tasks live in shodh.db from here on; the calendar file's are moved there on
             // their first read. Without the database they stay in the file.
-            if let Some((path, key)) = audit_state.database() {
-                match task_db::TaskDb::open(&path, key.as_ref()) {
-                    Ok(db) => task_db::use_database(&app_data_dir, std::sync::Arc::new(db)),
-                    Err(e) => tracing::warn!(error = %e, "tasks stay in the calendar file"),
-                }
+            if let Some(db) = tasks {
+                task_db::use_database(&app_data_dir, db);
             }
             app.manage(audit_state);
             // Desktop notifications, before anything that sends one.
             app.manage(notifications::NotificationState::load(&app_data_dir));
+            notifications::start(app.handle());
 
-            // Resolve model directory with multi-tier fallback for portability
-            let model_dir = resolve_model_dir(&app_data_dir);
-            tracing::info!("Model directory: {:?}", model_dir);
             app.manage(search_models_commands::SearchModelsState::new(
                 model_dir.clone(),
             ));
@@ -333,6 +365,24 @@ pub fn run() {
                     ),
                     Ok(Err(e)) => tracing::warn!("{e}"),
                     Err(e) => tracing::warn!("Answer checking model load task failed: {e}"),
+                }
+            });
+
+            // The optional voice, made available the same way.
+            app.manage(voice_commands::VoiceState::new(model_dir.clone()));
+            let voice_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let loaded = tokio::task::spawn_blocking(move || {
+                    voice_handle
+                        .state::<voice_commands::VoiceState>()
+                        .load_if_installed()
+                })
+                .await;
+                match loaded {
+                    Ok(Ok(true)) => tracing::info!("Voice available"),
+                    Ok(Ok(false)) => tracing::info!("Voice not installed"),
+                    Ok(Err(e)) => tracing::warn!("Voice not loaded: {e}"),
+                    Err(e) => tracing::warn!("Voice load task failed: {e}"),
                 }
             });
 
@@ -382,8 +432,13 @@ pub fn run() {
                 manager: shared_llm_manager.clone(),
                 config: Arc::new(Mutex::new(LLMConfig::default())),
                 api_keys: Arc::new(Mutex::new(ApiKeys::default())),
-                custom_model_path: Arc::new(Mutex::new(None)),
             });
+
+            // The models Shodh runs itself: set up only, nothing is read or started.
+            app.manage(builtin_model_commands::BuiltInModelState::new(
+                app.handle(),
+                &app_data_dir,
+            )?);
 
             // Load provider API keys saved in the OS credential store, then
             // apply the opt-in SHODH_LLM_PROVIDER / SHODH_LLM_MODEL environment
@@ -452,56 +507,12 @@ pub fn run() {
                 connection_health::check_at_startup(&llm_bootstrap_handle);
             });
 
-            // Initialize the RAG engine. Without the search models (first
-            // run) it starts in a "needs setup" state; the frontend offers
-            // `install_search_models`, which attaches them without a restart.
-            let mut rag_config = shodh_rag::config::RAGConfig::default();
-            rag_config.embedding.model_dir = model_dir.clone();
-            rag_config.embedding.use_e5 = true;
-            // The vector index dimension must match the model that will be
-            // attached: the installed E5 variant, else the pinned E5 base (768).
-            rag_config.embedding.dimension =
-                shodh_rag::embeddings::e5::E5Config::auto_detect(&model_dir)
-                    .map(|c| c.dimension)
-                    .unwrap_or(768);
-            rag_config.data_dir = app_data_dir.clone();
-            // Saved indexing settings: whether search may use the graphics card,
-            // and whether indexing was paused when the app last ran.
-            let indexing_prefs = app_settings::SettingsStore::in_dir(&app_data_dir)
-                .load()
-                .map(|s| s.indexing)
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "settings unreadable; indexing runs, search may use the GPU");
-                    Default::default()
-                });
-            rag_config.embedding.compute =
-                indexing_control::compute_preference(indexing_prefs.use_gpu);
-            let mut default_rag = tauri::async_runtime::block_on(
-                shodh_rag::comprehensive_system::ComprehensiveRAG::new(rag_config),
-            )
-            .map_err(|e| setup_error("Failed to open the document index", format!("{e:#}")))?;
-            if !default_rag.has_search_models() {
-                tracing::warn!("Search models are not installed; search needs first-run setup");
-            }
-
             // The citation graph ranks library files for queries about papers and
             // citations; search reads the same snapshot the graph commands build.
             let graph_slot: shodh_rag::research::citations::GraphSlot = Default::default();
             default_rag.set_source_ranker(Some(Arc::new(
                 shodh_rag::research::citations::GraphRanker::new(graph_slot.clone()),
             )));
-            // A paper that leaves the index (any removal: a source, a deleted file, a
-            // reset) is forgotten by the evidence tables too. The handle is the engine's
-            // removal observer from the start, whether or not the database opens: a
-            // removal it cannot report is written down and reported on a later start.
-            let table_handle = Arc::new(shodh_rag::research::tables::TableStoreHandle::new(
-                app.state::<audit_commands::AuditState>().database(),
-            ));
-            default_rag.set_removal_observer(Some(table_handle.clone()));
-            let settled = tauri::async_runtime::block_on(default_rag.settle_forgotten());
-            if settled > 0 {
-                tracing::info!(files = settled, "removed files forgotten by tables");
-            }
             app.manage(table_handle.clone());
             // PDFs indexed with table-candidate pages are refined in the background.
             let refinement = table_model_commands::spawn_refinement(app.handle(), &mut default_rag);
@@ -562,8 +573,10 @@ pub fn run() {
             // (the shortcut is registered after the window's first load, when on).
             app.manage(screen_context::hotkey::HotkeyState::default());
             app.manage(screen_context::store::ReadStore::default());
-            // The embedding, reranker, OCR, answer checking and table models load on
-            // first use; unload them when idle.
+            // Desktop control: no task yet; the system is asked for nothing until one starts.
+            app.manage(desktop_control::session::DesktopControl::default());
+            // The embedding, reranker, OCR, answer checking and table models, and the voice,
+            // load on first use; unload them when idle.
             if let Some(idle) = shodh_rag::lazy_model::idle_period() {
                 let models: Vec<Arc<dyn shodh_rag::lazy_model::IdleUnload>> = vec![
                     default_rag.embedder_handle(),
@@ -575,6 +588,7 @@ pub fn run() {
                     app.state::<table_model_commands::TableModelState>()
                         .model
                         .clone(),
+                    app.state::<voice_commands::VoiceState>().engine.clone(),
                 ];
                 tauri::async_runtime::spawn(shodh_rag::lazy_model::unload_idle_models(
                     models, idle,
@@ -642,6 +656,13 @@ pub fn run() {
             // The GitHub connector: nothing runs until the user signs in; its tools ask for
             // the sign-in afresh on every call.
             app.manage(connectors::github::GitHubState::new(&app_data_dir));
+            app.manage(connectors::email::EmailState::new(&app_data_dir));
+            // Linked calendars: nothing is read until the calendar, the assistant or a
+            // reminder asks.
+            app.manage(connectors::calendar::LinkedCalendars::new(&app_data_dir));
+            // Zotero: asked a few minutes after the start, and only once it is connected.
+            app.manage(connectors::zotero::ZoteroState::new(&app_data_dir)?);
+            app.manage(connectors::tally::TallyState::new(&app_data_dir));
             // Learning from conversations (needs the memory, LLM and audit states).
             memory_learn::manage(app, &app_data_dir);
 
@@ -737,6 +758,9 @@ pub fn run() {
             // off); pairing in Settings, Phone starts it.
             phone_link::manage(app.handle());
             phone_link::start_saved(app.handle());
+            // The library shared with other AI apps: listens once the window is up, and
+            // only while it is on.
+            library_share::manage(app.handle());
             pdf_export::manage(app.handle());
 
             // Quiet update checks (off in Local-only mode or when the user
@@ -808,8 +832,22 @@ pub fn run() {
             search_models_commands::install_search_models,
             answer_check_commands::answer_check_status,
             answer_check_commands::install_answer_check_model,
+            builtin_model_commands::builtin_model_status,
+            builtin_model_commands::builtin_model_use,
+            builtin_model_commands::builtin_model_stop,
+            builtin_model_commands::builtin_model_measure_again,
+            builtin_model_commands::builtin_model_delete,
+            builtin_model_commands::builtin_model_add_file,
             table_model_commands::table_model_status,
             table_model_commands::install_table_model,
+            voice_commands::voice_status,
+            voice_commands::install_voice,
+            voice_commands::stop_voice_install,
+            voice_commands::remove_voice,
+            voice_commands::set_voice_preferences,
+            voice_commands::start_speech,
+            voice_commands::next_speech,
+            voice_commands::stop_speech,
             // Enhanced RAG commands
             enhanced_rag_commands::link_folder_enhanced,
             enhanced_rag_commands::index_single_file,
@@ -924,6 +962,7 @@ pub fn run() {
             agent_session_commands::agent_send,
             agent_session_commands::agent_steer,
             agent_session_commands::agent_abort,
+            agent_session_commands::agent_stop_start,
             agent_session_commands::agent_approve,
             agent_session_commands::run_command_stop,
             agent_session_commands::agent_code_status,
@@ -966,6 +1005,8 @@ pub fn run() {
             notifications::set_notification_preferences,
             notifications::send_test_notification,
             notifications::open_notification_settings,
+            notifications::notification_status,
+            notifications::take_notification_open,
             // Updates (Settings → Privacy)
             updater::get_update_status,
             updater::set_update_checks,
@@ -1041,6 +1082,9 @@ pub fn run() {
             phone_link::phone_device_remove,
             phone_link::phone_stay_available,
             phone_link::phone_stay_available_set,
+            // The library shared with other AI apps (Settings → Tools & connections)
+            library_share::library_sharing_status,
+            library_share::set_library_sharing,
             github::github_status,
             github::github_sign_in_start,
             github::github_sign_in_cancel,
@@ -1049,6 +1093,36 @@ pub fn run() {
             github::github_set_repo,
             github::github_remove_repo,
             github::github_activity,
+            email::email_connector_status,
+            email::email_lookup,
+            email::email_connect,
+            email::email_new_password,
+            email::email_connect_cancel,
+            email::email_retry,
+            email::email_watch_set,
+            email::email_disconnect,
+            email::email_drafts,
+            email::email_delete_draft,
+            email::email_activity,
+            calendar::linked_calendars_status,
+            calendar::linked_calendars_add,
+            calendar::linked_calendars_change,
+            calendar::linked_calendars_replace_address,
+            calendar::linked_calendars_remove,
+            calendar::linked_calendars_refresh,
+            calendar::linked_calendar_events,
+            zotero::zotero_status,
+            zotero::zotero_look,
+            zotero::zotero_choose,
+            zotero::zotero_sync,
+            zotero::zotero_start_over,
+            zotero::zotero_disconnect,
+            zotero::zotero_open,
+            tally::tally_status,
+            tally::tally_look,
+            tally::tally_connect,
+            tally::tally_check,
+            tally::tally_disconnect,
             creation_commands::creations_prepare,
             creation_commands::creations_list,
             creation_commands::creation_get,
@@ -1148,6 +1222,25 @@ pub fn run() {
             proposal_commands::proposal_save,
             proposal_commands::proposal_dismiss,
             proposal_commands::proposal_undismiss,
+            review_commands::review_today,
+            review_commands::review_apply,
+            review_commands::review_unapply,
+            review_commands::review_dismiss,
+            review_commands::review_undismiss,
+            review_commands::review_run_now,
+            review_commands::review_settings_get,
+            review_commands::review_settings_set,
+            // What Shodh says by itself (notices/)
+            notice_commands::notice_settings_get,
+            notice_commands::notice_settings_set,
+            notice_commands::notice_dismiss,
+            notice_commands::notice_accept,
+            notice_commands::notice_result_opened,
+            notice_commands::notice_ask_again,
+            // How Shodh talks to the user (personality/)
+            personality_commands::personality_get,
+            personality_commands::personality_set,
+            personality_commands::open_location_settings,
             calendar_commands::task_issue_key_get,
             calendar_commands::task_issue_key_set,
             calendar_commands::task_link,
@@ -1177,6 +1270,8 @@ pub fn run() {
             task_repeat::task_repeat_clear,
             task_repeat::task_repeat_runs,
             task_repeat::task_repeat_decide,
+            // The start screen's Today block
+            today_brief::today_brief,
             whats_new::whats_new_list,
             whats_new::whats_new_mark_seen,
             whats_new::whats_new_dismiss,
@@ -1213,6 +1308,12 @@ pub fn run() {
             screen_commands::set_screen_context_enabled,
             screen_commands::set_screen_context_shortcut,
             screen_commands::set_screen_blocked_apps,
+            // Desktop control (Settings → General → Desktop control, and Stop)
+            control_commands::desktop_control_status,
+            control_commands::stop_desktop_control,
+            control_commands::set_desktop_control_enabled,
+            control_commands::set_desktop_control_mode,
+            control_commands::forget_desktop_control_app,
             shutdown::quit_ready,
             // The main window's first-load handshake (the log says it is ready)
             startup::startup_ready,

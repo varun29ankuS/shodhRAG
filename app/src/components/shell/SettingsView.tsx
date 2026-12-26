@@ -5,11 +5,18 @@ import SearchSettings from '../SearchSettings';
 import DataManagement from '../DataManagement';
 import PrivacySettings from '../PrivacySettings';
 import BackgroundSettings from '../BackgroundSettings';
+import ReviewSettings from '../ReviewSettings';
+import NoticeSettings from '../../features/notices/NoticeSettings';
+import PersonalitySettings from '../../features/personality/PersonalitySettings';
 import ScreenSettings from '../ScreenSettings';
+import { screenReadable } from '../../features/screen/screenSettingsModel';
+import { THIS_PLATFORM } from '../../lib/startupText';
+import DesktopControlSettings from '../DesktopControlSettings';
 import NotificationSettings from '../NotificationSettings';
 import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
 import TableModelSettings from '../TableModelSettings';
+import VoiceSettings from '../../features/voice/VoiceSettings';
 import EvidenceTableSettings from '../EvidenceTableSettings';
 import ScanReaderSettings from '../ScanReaderSettings';
 import ToolsSettings from '../ToolsSettings';
@@ -17,6 +24,7 @@ import CodeSkillsSettings from '../../features/codeIntel/CodeSkillsSettings';
 import AppearanceSettings from '../AppearanceSettings';
 import SendKeySettings from '../SendKeySettings';
 import PhoneSettings from '../../features/phone/PhoneSettings';
+import LibrarySharing from '../../features/libraryShare/LibrarySharing';
 import { cn } from '../../lib/utils';
 import { useWorkspaces } from '../../features/workspaces/WorkspaceContext';
 import { useNavigationTarget } from '../../features/agent/useNavigationTarget';
@@ -56,7 +64,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string }[] = 
   {
     id: 'general',
     label: 'General',
-    description: 'Which key sends, and how Shodh runs when its window is closed.',
+    description: 'Which key sends, how Shodh runs when its window is closed, the daily review and the voice.',
   },
   {
     id: 'appearance',
@@ -183,7 +191,7 @@ export default function SettingsView({
       </nav>
 
       {section === 'models' ? (
-        <section aria-labelledby="settings-section-heading" className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
+        <section aria-labelledby="settings-section-heading" className="relative flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="max-w-[820px] px-8 pt-5 pb-page-end flex flex-col gap-7">
             <header className="flex flex-col gap-1.5">
               <h2 id="settings-section-heading" data-agent-item={agentItemKey('settings-section', active.id)} className="m-0 text-subhead font-semibold">
@@ -195,7 +203,7 @@ export default function SettingsView({
           </div>
         </section>
       ) : (
-        <section aria-labelledby="settings-section-heading" className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
+        <section aria-labelledby="settings-section-heading" className="relative flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="max-w-[820px] px-8 pt-5 pb-page-end flex flex-col gap-7">
             <header className="flex flex-col gap-1.5">
               <h2 id="settings-section-heading" data-agent-item={agentItemKey('settings-section', active.id)} className="m-0 text-subhead font-semibold">
@@ -217,7 +225,10 @@ export default function SettingsView({
                   <TableModelSettings />
                 </>
               ) : section === 'tools' ? (
-                <ToolsSettings />
+                <div className="flex flex-col gap-7">
+                  <LibrarySharing />
+                  <ToolsSettings />
+                </div>
               ) : section === 'code' ? (
                 <CodeSkillsSettings />
               ) : section === 'tables' ? (
@@ -226,7 +237,12 @@ export default function SettingsView({
                 <div className="flex flex-col gap-8">
                   <SendKeySettings />
                   <BackgroundSettings />
-                  <ScreenSettings />
+                  <ReviewSettings />
+                  <VoiceSettings />
+                  <NoticeSettings />
+                  <PersonalitySettings />
+                  {screenReadable(THIS_PLATFORM) && <ScreenSettings />}
+                  <DesktopControlSettings />
                 </div>
               ) : section === 'appearance' ? (
                 <AppearanceSettings />

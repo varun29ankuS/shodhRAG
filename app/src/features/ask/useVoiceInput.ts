@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
 import { typingActivity } from '../../lib/navigationGate';
+import { speech } from '../voice/voice';
 
 /** Minimal typing for the Web Speech API (not in TypeScript's DOM lib). */
 interface SpeechRecognitionAlternativeLike {
@@ -65,6 +66,8 @@ export function useVoiceInput(getText: () => string, setText: (text: string) => 
       notify.warning('Voice input is not supported on this system');
       return;
     }
+    // The microphone would hear the voice, not the user.
+    speech.quiet();
     const recognition = new Ctor();
     recognition.continuous = false;
     recognition.interimResults = true;

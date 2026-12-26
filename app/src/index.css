@@ -171,6 +171,12 @@
     @apply border-border;
   }
 
+  /* Every list scrolls with the same thin bar, not only those that ask for it. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-border-strong) transparent;
+  }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }
@@ -276,6 +282,11 @@
     animation: ask-rise var(--dur-panel) var(--ease-standard) both;
   }
 
+  /* A yes counts from here on (APPROVAL_SETTLE_MS in approvalGuard.ts). */
+  .approval-settle {
+    animation: approval-settle 700ms step-end;
+  }
+
   .ask-slide-in {
     animation: ask-slide-in var(--dur-screen) var(--ease-standard) both;
   }
@@ -296,6 +307,11 @@
 @keyframes ask-rise {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
+}
+
+@keyframes approval-settle {
+  from { opacity: 0.5; }
+  to { opacity: 1; }
 }
 
 @keyframes ask-slide-in {
@@ -431,6 +447,319 @@
   .agent-spin,
   .dock-pop {
     animation: none;
+  }
+}
+
+/*
+ * The floating chat in the page (components/shell/AskBody): one box that is the closed
+ * button or the open chat. `askMotion` writes its place, size and corner radius; what is in
+ * it has a size of its own, so as the box changes nothing inside is laid out again. `clip`,
+ * not `hidden`: a hidden box can still be scrolled by focus, which would shift the chat.
+ */
+.ask-frame {
+  position: fixed;
+  top: 0;
+  left: 0;
+  contain: layout style;
+}
+
+.ask-box {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  border-radius: var(--ask-radius);
+  contain: layout style;
+  transition: box-shadow var(--dur-screen) var(--ease-standard);
+}
+
+.ask-box-closed {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
+}
+
+.ask-box-open {
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.38);
+}
+
+.ask-face {
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  width: max-content;
+}
+
+.ask-panel {
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  width: var(--ask-width);
+  height: var(--ask-height);
+}
+
+.ask-logo {
+  position: absolute;
+  top: 6px;
+  inset-inline-start: 6px;
+  width: 28px;
+  height: 28px;
+  max-width: none;
+  pointer-events: none;
+}
+
+.ask-edge {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--c-border-strong);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.ask-edge-asks {
+  border: 2px solid var(--c-warning);
+}
+
+/* Thinking: thoughts rise past the button's edge, so they are drawn over the box. */
+.ask-thoughts {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: var(--c-accent-text);
+}
+
+[dir="rtl"] .ask-thoughts {
+  transform: scaleX(-1);
+}
+
+.ask-lit {
+  stroke-width: 1.2;
+  opacity: 0.45;
+}
+
+.ask-light {
+  stroke-width: 1.8;
+  stroke-dasharray: 20 200;
+  stroke-dashoffset: 20;
+  opacity: 0;
+  animation: ask-light 2.3s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+}
+
+.ask-light-head {
+  stroke-width: 2.8;
+  stroke-dasharray: 0 14 6 200;
+}
+
+.ask-thought {
+  fill: var(--c-accent-text);
+  stroke: none;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ask-thought 2.3s linear infinite;
+}
+
+/* Speaking: arcs of sound over its head. */
+.ask-wave {
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  opacity: 0.25;
+  animation: ask-wave 1.6s ease-in-out infinite;
+}
+
+@keyframes ask-wave {
+  0%, 70%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
+}
+
+@keyframes ask-light {
+  0% { opacity: 0.9; stroke-dashoffset: 20; }
+  41% { opacity: 0.9; stroke-dashoffset: -30; }
+  56%, 100% { opacity: 0; stroke-dashoffset: -30; }
+}
+
+@keyframes ask-thought {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
+  8% { opacity: 1; }
+  15% { transform: translate(7px, -13px) scale(0.85); }
+  30% { opacity: 1; transform: translate(9px, -26px) scale(1.1); }
+  45.6%, 100% { opacity: 0; transform: translate(16px, -39px) scale(1.4); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-light,
+  .ask-thought,
+  .ask-wave {
+    animation: none;
+  }
+
+  .ask-wave {
+    opacity: 1;
+  }
+
+  .ask-lit {
+    stroke-width: 2;
+    opacity: 1;
+  }
+}
+
+/*
+ * Automations: a row's eight days (features/automations/parts.tsx). A fine line, what is
+ * behind now in the accent, and a mark for each run. The percent is `--at`; marks slide to
+ * a new place when the schedule changes.
+ */
+.automation-line {
+  --mark-on: var(--c-ground);
+  position: relative;
+  display: block;
+  height: 100%;
+}
+
+.automation-open .automation-line {
+  --mark-on: var(--c-surface);
+}
+
+.automation-rail,
+.automation-past {
+  position: absolute;
+  inset-block-start: calc(50% - 1px);
+  inset-inline-start: 0;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.automation-rail {
+  inset-inline-end: 0;
+  background-color: var(--c-pressed);
+}
+
+/* Runs too often for a mark each: what is ahead is dotted. */
+.automation-rail[data-stream] {
+  inset-inline-start: var(--at);
+  background-color: transparent;
+  background-image: radial-gradient(circle, var(--c-text-faint) 1px, transparent 1.5px);
+  background-size: 6px 2px;
+}
+
+.automation-past {
+  inset-inline-end: calc(100% - var(--at));
+  background-image: linear-gradient(to right, transparent, var(--c-accent));
+  animation: automation-fill calc(var(--dur-screen) * 3) var(--ease-standard) both;
+}
+
+[dir='rtl'] .automation-past {
+  background-image: linear-gradient(to left, transparent, var(--c-accent));
+}
+
+/* Now: a small tick at the end of what is past. */
+.automation-past::after {
+  content: '';
+  position: absolute;
+  inset-block-start: -6px;
+  inset-inline-end: -1px;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background-color: var(--c-accent);
+}
+
+.automation-line:is([data-off], [data-draft]) .automation-past {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+.automation-mark {
+  --size: 6px;
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: var(--at);
+  width: var(--size);
+  height: var(--size);
+  margin-block-start: calc(var(--size) / -2);
+  margin-inline-start: calc(var(--size) / -2);
+  border-radius: 50%;
+  background-color: var(--c-text-muted);
+  box-shadow: 0 0 0 3px var(--mark-on);
+  transition: inset-inline-start calc(var(--dur-screen) * 1.6) var(--ease-standard);
+  animation: automation-mark-in var(--dur-screen) var(--ease-standard) both;
+}
+
+/* The tooltip answers to more than the dot. */
+.automation-mark::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+}
+
+.automation-mark[data-kind='done'] {
+  --size: 7px;
+  background-color: var(--c-accent-text);
+}
+
+.automation-line[data-off] .automation-mark[data-kind='done'] {
+  background-color: var(--c-text-muted);
+}
+
+.automation-mark[data-kind='next'] {
+  --size: 11px;
+  background-color: var(--c-text);
+}
+
+.automation-line[data-draft] .automation-mark[data-kind='next'] {
+  background-color: var(--mark-on);
+  box-shadow: inset 0 0 0 2px var(--c-text), 0 0 0 3px var(--mark-on);
+}
+
+.automation-mark[data-kind='needs_you'] {
+  --size: 11px;
+  background-color: var(--c-warning);
+}
+
+.automation-mark[data-kind='failed'] {
+  --size: 11px;
+  background-color: var(--mark-on);
+  box-shadow: inset 0 0 0 2.5px var(--c-error), 0 0 0 3px var(--mark-on);
+}
+
+.automation-mark[data-kind='running'] {
+  --size: 11px;
+  background-color: var(--c-accent-text);
+}
+
+.automation-mark[data-kind='running']::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background-color: var(--c-accent-text);
+  animation: automation-ping 1.4s var(--ease-enter) infinite;
+}
+
+@keyframes automation-fill {
+  from { clip-path: inset(-8px 100% -8px 0); }
+  to { clip-path: inset(-8px -2px -8px 0); }
+}
+
+@keyframes automation-mark-in {
+  from { opacity: 0; transform: scale(0); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes automation-ping {
+  from { opacity: 0.5; transform: none; }
+  to { opacity: 0; transform: scale(2.4); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .automation-past,
+  .automation-mark {
+    animation: none;
+  }
+
+  .automation-mark[data-kind='running']::after {
+    animation: none;
+    opacity: 0.3;
   }
 }
 

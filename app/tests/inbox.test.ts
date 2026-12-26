@@ -10,6 +10,7 @@ import {
   STATUS_TONE,
   actionsFor,
   inboxCommand,
+  isReviewWaiting,
   isUndoable,
   keepSelection,
   moveSelection,
@@ -38,6 +39,7 @@ import {
   INSTALL_SCAN_READER,
 } from '../src/features/inbox/model.ts';
 import type { InboxItem } from '../src/features/inbox/model.ts';
+import { parseTarget } from '../src/features/agent/navigation.ts';
 
 function item(id: string, kind: InboxItem['kind'], status: InboxItem['status']): InboxItem {
   return { id, kind, status, title: id, detail: null, link: null, data: {}, createdAt: '', updatedAt: '' };
@@ -85,6 +87,31 @@ test('a whats_new item parses and lands in info', () => {
   assert.deepEqual(actionsFor(items[0]), { primary: null, secondary: 'dismiss' });
 });
 
+test('the daily review waits in Attention with Review as its one action, then moves to Info', () => {
+  const link = { view: 'tasks', target: { kind: 'issues', view: 'review' } };
+  const [waiting] = parseItems([
+    { id: 'review', kind: 'review', status: 'needs_you', title: "Today's review: 4 suggestions", detail: '2 overdue · 1 duplicate · 1 waiting on you', link, data: { open: 4, total: 4 } },
+  ]);
+  assert.equal(waiting.kind, 'review');
+  assert.equal(tabOf(waiting), 'attention');
+  assert.equal(attentionCount([waiting]), 1);
+  assert.equal(isReviewWaiting(waiting), true);
+  assert.deepEqual(actionsFor(waiting), { primary: null, secondary: null });
+  // Review opens Tasks with the strip expanded.
+  assert.deepEqual(parseTarget(waiting.link?.target), { kind: 'issues', view: 'review', workspaceId: null, projectId: null, taskId: null });
+  // Decided, or it couldn't run: Info, with Open and Dismiss.
+  for (const status of ['done', 'failed'] as const) {
+    assert.equal(tabOf({ ...waiting, status }), 'info', status);
+    assert.equal(isReviewWaiting({ ...waiting, status }), false, status);
+    assert.deepEqual(actionsFor({ ...waiting, status }), { primary: null, secondary: 'dismiss' }, status);
+  }
+  assert.equal(isReviewWaiting(item('m', 'memory', 'needs_you')), false);
+  // The button says Review in place of Open, and the pop-up says why it is here.
+  const button = read('features/inbox/InboxButton.tsx');
+  assert.match(button, /\{review \? tr\('shell\.inbox\.review'\) : 'Open'\}/);
+  assert.match(button, /t === 'attention' \? `\$\{TAB_RULES\[t\]\} \$\{tr\('shell\.inbox\.fromTodaysReview'\)\}`/);
+});
+
 test('a repeating task question offers its three answers and no dismiss; a hold offers Resume', () => {
   const question = { ...item('repeat:j1', 'reminder', 'needs_you'), data: { taskId: 't1', jobId: 'j1', choices: ['make', 'skip', 'mark_done'] } };
   assert.deepEqual(actionsFor(question), { primary: null, secondary: null, choices: ['make', 'skip', 'mark_done'] });
@@ -110,6 +137,12 @@ test('each kind offers its actions; running work offers none', () => {
   assert.deepEqual(actionsFor(item('a', 'approval', 'needs_you')), { primary: 'approve', secondary: 'deny' });
   assert.deepEqual(actionsFor(item('m', 'memory', 'needs_you')), { primary: 'accept', secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('r', 'reminder', 'needs_you')), { primary: null, secondary: 'dismiss' });
+  assert.deepEqual(actionsFor(item('n', 'notice', 'needs_you')), { primary: null, secondary: 'dismiss' });
+  const asks = (kind: string) => actionsFor({ kind: 'notice', status: 'needs_you', data: { notice: { facts: { kind } } } });
+  assert.deepEqual(asks('suggested_automation'), { primary: 'yes', secondary: 'no', change: true });
+  assert.deepEqual(asks('unread_automation'), { primary: 'yes', secondary: 'no' });
+  assert.deepEqual(asks('clash'), { primary: null, secondary: 'dismiss' });
+  assert.equal(isUndoable('no'), true, 'a No waits for its undo');
   assert.deepEqual(actionsFor(item('i', 'indexing', 'working')), { primary: null, secondary: null });
   assert.deepEqual(actionsFor(item('i', 'indexing', 'failed')), { primary: null, secondary: 'dismiss' });
   assert.deepEqual(actionsFor(item('e', 'export', 'done')), { primary: null, secondary: 'dismiss' });
@@ -247,6 +280,8 @@ test('every kind and status lands in its tab', () => {
     model: ['info', 'attention', 'info', 'attention'],
     automation: ['info', 'attention', 'info', 'info'],
     whats_new: ['info', 'attention', 'info', 'info'],
+    review: ['info', 'attention', 'info', 'info'],
+    notice: ['info', 'attention', 'info', 'info'],
   };
   const statuses: InboxItem['status'][] = ['working', 'needs_you', 'done', 'failed'];
   for (const [kind, tabs] of Object.entries(expected) as [InboxItem['kind'], string[]][]) {
@@ -442,11 +477,12 @@ test('A on the Info tab never approves an approval in Attention', () => {
   assert.equal(keyAction(command!, focusZone(tabButton, panel)), null);
 });
 
-test('a press in the Why pop-up keeps the Inbox open; a press elsewhere outside closes it', () => {
+test('a press in the Why pop-up or on a notice keeps the Inbox open; a press elsewhere outside closes it', () => {
   const bell = el('bell');
   const root = box(bell, row, rowButton, tabButton, why);
   const page = el('page');
   assert.equal(pointerDownCloses(popover, root), false);
+  assert.equal(pointerDownCloses(el('undo', '[data-sonner-toaster]'), root), false, 'Undo brings an item back to the open Inbox');
   assert.equal(pointerDownCloses(row, root), false);
   assert.equal(pointerDownCloses(bell, root), false, 'the bell toggles it itself');
   assert.equal(pointerDownCloses(page, root), true);

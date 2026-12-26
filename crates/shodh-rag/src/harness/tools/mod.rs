@@ -14,6 +14,7 @@
 
 pub mod creation;
 pub mod deferred;
+pub mod desktop;
 pub mod documents;
 pub mod mode;
 pub mod navigate;
@@ -32,15 +33,25 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use super::code_mode::REVIEW_TOKEN_KEY;
 use super::events::{AgentEvent, NeedCheck, PlanItem, RiskTier};
 use super::modes::{self, Gate, ToolClass};
 use super::omp::{render_label, StepMeta, INVALID_ARGUMENTS_SUMMARY};
-use super::profile::AgentProfile;
+use super::profile::{app_tools, AgentProfile};
 use super::protocol::{HostToolDefinition, OutboundFrame, ToolLoadMode, ToolResultPayload};
 use super::truncate_chars;
 use crate::audit::{
     payload as audit_payload, AuditEventType, AuditLog, AuditScope, SYSTEM_PRINCIPAL,
 };
+
+/// What the capability section says to a model that is given only some of Shodh's tools
+/// ([`AgentProfile::for_small_context`]).
+const OTHER_TOOLS_NOTE: &str = "Shodh's other tools (projects, snippets, workspaces, figures, \
+     the paper graph, exports, GitHub, automations, settings) are not given to this model. When asked for one of \
+     them, say so, and that the user can do it in the app or pick another model for it.\n";
+
+/// The tools a small context's capability section does not name.
+const OTHERS_READ: &str = "- read: all others\n";
 
 /// What every system prompt adds after the mode's note: the mode is the
 /// user's to change.
@@ -120,6 +131,12 @@ pub struct RunPassages {
     /// since the model's conversation keeps it ([`RunPassages::private_seen`]).
     /// Web passages are public and do not count.
     private: AtomicBool,
+    /// The session has had text from outside it (a file, a page, a message, another
+    /// program's answer), which may try to steer the model. Kept across runs, as the
+    /// model's conversation keeps the text ([`RunPassages::outside_seen`]).
+    outside: AtomicBool,
+    /// The session has been shown what another app's window says.
+    window: AtomicBool,
     /// The web addresses the session has met, kept across runs: what tells
     /// `fetch_url` an address came from the user or a tool, not the model.
     seen: Mutex<SeenUrls>,
@@ -177,6 +194,28 @@ impl RunPassages {
     /// Note that the session holds private content ([`Self::private_seen`]).
     pub fn mark_private(&self) {
         self.private.store(true, Ordering::SeqCst);
+    }
+
+    /// Note that the session holds text from outside it ([`Self::outside_seen`]).
+    pub fn mark_outside(&self) {
+        self.outside.store(true, Ordering::SeqCst);
+    }
+
+    /// Note that the session was shown what another app's window says.
+    pub fn mark_window(&self) {
+        self.window.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the session has had text from outside it in any run so far: a passage,
+    /// a web page, a tool result that is not the app's own words, or a message that
+    /// carried such text. [`Self::reset`] keeps it.
+    pub fn outside_seen(&self) -> bool {
+        self.outside.load(Ordering::SeqCst)
+    }
+
+    /// Whether the session was shown what another app's window says.
+    pub fn window_seen(&self) -> bool {
+        self.window.load(Ordering::SeqCst)
     }
 
     fn lock_seen(&self) -> std::sync::MutexGuard<'_, SeenUrls> {
@@ -289,6 +328,7 @@ impl RunPassages {
         let kept: String = text.chars().take(room).collect();
         opened.push((path.to_string(), kept));
         self.mark_private();
+        self.mark_outside();
     }
 
     /// Every passage of the run, by number.
@@ -303,10 +343,14 @@ impl RunPassages {
 
     /// Reserve `count` consecutive numbers and return the first (1-based).
     pub fn reserve(&self, count: u32) -> u32 {
+        if count > 0 {
+            self.mark_outside();
+        }
         self.issued.fetch_add(count, Ordering::SeqCst) + 1
     }
 
     pub fn record(&self, passage: CitedPassage) {
+        self.mark_outside();
         if !passage.web {
             self.mark_private();
         }
@@ -355,6 +399,7 @@ impl RunPassages {
             return;
         }
         self.mark_private();
+        self.mark_outside();
         let mut cited = self.lock();
         for passage in passages {
             cited.insert(passage.n, passage.clone());
@@ -496,6 +541,20 @@ pub struct RunScope {
     /// ([`crate::harness::grounding::followup::is_acknowledgement`]) is not sent back to
     /// search the documents.
     pub memory_instruction: bool,
+    /// The message was typed or spoken by the person in the desktop app's own window, in
+    /// a chat where desktop control may be used. The desktop tools refuse to run without
+    /// it, so it is off unless the app said so for this very message: never for a phone,
+    /// a connector, an automation, a subagent, or a message the app composed.
+    pub desktop_control: bool,
+    /// The same person, in the same window, is there to answer a prompt: what
+    /// [`HostTool::needs_person`] waits for. Set for this very message only, like
+    /// `desktop_control`, but whatever desktop control is set to.
+    pub person_here: bool,
+    /// The sent message carries text from outside the conversation besides the user's
+    /// words (an attached picture's or a shared text, a connector's conversation, the
+    /// conversation replayed, a memory saved from other people's words): the session
+    /// counts as having seen it ([`RunPassages::outside_seen`]).
+    pub outside_context: bool,
 }
 
 /// A snippet an answer may use: the region of a page the user saved.
@@ -568,7 +627,7 @@ pub enum ToolError {
     UnknownTool(String),
     #[error("Tool {tool} is not allowed for the {profile} profile")]
     NotAllowed { tool: String, profile: String },
-    #[error("Tool call budget exhausted: at most {max} tool calls per answer")]
+    #[error("Tool call budget exhausted: at most {max} tool calls per answer. Answer the user now, from what you have")]
     BudgetExhausted { max: u32 },
     #[error("Invalid arguments for {tool}: {reasons}")]
     InvalidArguments { tool: String, reasons: String },
@@ -582,7 +641,14 @@ pub enum ToolError {
     Unavailable(String),
     #[error("{0}")]
     Failed(String),
+    /// A failure that names somebody. The model and the step on screen get both; the
+    /// one-line summary, which the logs keep, only `what`.
+    #[error("{what} {who}")]
+    FailedFor { what: String, who: String },
 }
+
+/// The key of a failed step's detail the transcript shows after its summary.
+const FAILED_FOR: &str = "failedFor";
 
 impl ToolError {
     /// Short label for the transcript.
@@ -592,7 +658,16 @@ impl ToolError {
             ToolError::InvalidArguments { .. } => INVALID_ARGUMENTS_SUMMARY.to_string(),
             ToolError::NotAllowed { .. } => "Not allowed for this profile".to_string(),
             ToolError::BudgetExhausted { .. } => "Tool budget exhausted".to_string(),
+            ToolError::FailedFor { what, .. } => truncate_chars(what, 160),
             other => truncate_chars(&other.to_string(), 160),
+        }
+    }
+
+    /// What only the screen shows of it.
+    fn detail(&self) -> Option<Value> {
+        match self {
+            ToolError::FailedFor { who, .. } => Some(serde_json::json!({ FAILED_FOR: who })),
+            _ => None,
         }
     }
 }
@@ -604,6 +679,20 @@ pub enum RegistryError {
     Duplicate(String),
     #[error("tool {tool} has an invalid JSON schema: {reason}")]
     InvalidSchema { tool: String, reason: String },
+}
+
+/// Told to a small model with a declined call: on its own it asks again, or takes the
+/// refusal to mean that it cannot do such things at all.
+const DECLINED_NOTE: &str = "This one action was not done. Do not call it again, nor another \
+     tool for the same thing. If the user asked for text, such as a list, write it in your \
+     answer now; otherwise say that nothing was changed.";
+
+/// A tool in few words, for a model that reads slowly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortTool {
+    pub description: &'static str,
+    /// The arguments it is told of; every one when empty. The others still work.
+    pub arguments: &'static [&'static str],
 }
 
 /// A capability exposed to the agent. Implemented in Rust, executed in-process.
@@ -620,6 +709,11 @@ pub trait HostTool: Send + Sync {
     fn label_template(&self) -> &str;
     /// Description for the model.
     fn description(&self) -> &str;
+    /// What a model with a small context is told instead
+    /// ([`AgentProfile::for_small_context`]). `None`: the same.
+    fn short(&self) -> Option<ShortTool> {
+        None
+    }
     /// JSON schema of the arguments.
     fn schema(&self) -> Value;
     fn tier(&self) -> RiskTier;
@@ -673,6 +767,15 @@ pub trait HostTool: Send + Sync {
     fn changes_state(&self) -> bool {
         false
     }
+    /// Whether only the person at this computer may let a call run, each time, from the
+    /// prompt that shows all of it (sending mail). The registry refuses the call in a run
+    /// no such person started ([`RunScope::person_here`]), asks in every mode, offers no
+    /// standing yes, and takes a yes only with the token of that prompt
+    /// ([`ApprovalGate::resolve_reviewed`]): the Inbox, a phone or anything else that did
+    /// not show the prompt can decline, never approve.
+    fn needs_person(&self) -> bool {
+        false
+    }
     /// What the approval prompt shows. Runs after validation and before the
     /// prompt; an error fails the call without asking the user (e.g. an
     /// unknown id). Defaults to the arguments and the rendered label.
@@ -692,6 +795,10 @@ pub trait HostTool: Send + Sync {
     ) -> Result<ApprovalPreview, ToolError> {
         self.preview(args).await
     }
+    /// The prompt [`HostTool::preview_in`] was made for ended without a yes: declined,
+    /// expired, stopped, or never shown. What was kept for the call is dropped here. Called at
+    /// most once a call, and never before [`HostTool::execute`].
+    fn prompt_closed(&self, _ctx: &ToolContext) {}
     async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
@@ -707,6 +814,7 @@ pub struct ToolContext {
     plan: Arc<RunPlan>,
     audit: Option<ToolAudit>,
     scope: Arc<RunScope>,
+    output_chars: usize,
 }
 
 /// The task list of one run, as last sent by the model and annotated by the
@@ -786,7 +894,21 @@ impl ToolContext {
             plan: Arc::new(RunPlan::new()),
             audit: None,
             scope: Arc::new(RunScope::default()),
+            output_chars: MAX_MODEL_OUTPUT_CHARS,
         }
+    }
+
+    /// Give the model at most `chars` characters of a result
+    /// ([`AgentProfile::max_output_chars`]).
+    pub fn with_output_chars(mut self, chars: usize) -> Self {
+        self.output_chars = chars;
+        self
+    }
+
+    /// The most characters of a result the model is given: a tool that returns
+    /// numbered passages fits them in it, so none is cut off after it was numbered.
+    pub fn output_chars(&self) -> usize {
+        self.output_chars
     }
 
     /// Record this call's events in `audit`.
@@ -820,6 +942,29 @@ impl ToolContext {
     /// Note that this call put private content in front of the model.
     pub fn mark_private(&self) {
         self.passages.mark_private();
+    }
+
+    /// Note that this call put text from outside the conversation in front of the model.
+    pub fn mark_outside(&self) {
+        self.passages.mark_outside();
+    }
+
+    /// Note that this call showed the model what another app's window says.
+    pub fn mark_window(&self) {
+        self.passages.mark_window();
+    }
+
+    /// Whether the model has read text from outside the conversation, which may try to
+    /// steer it ([`RunPassages::outside_seen`], [`RunScope::outside_context`]). What the
+    /// windows of apps it worked in say is not in this: see [`Self::untrusted_content`].
+    pub fn outside_content(&self) -> bool {
+        self.passages.outside_seen() || self.scope.outside_context
+    }
+
+    /// [`Self::outside_content`], or the text of another app's window: anything the model
+    /// has read that is not the user's own words.
+    pub fn untrusted_content(&self) -> bool {
+        self.outside_content() || self.passages.window_seen()
     }
 
     /// Whether the session has had private content ([`RunPassages::private_seen`],
@@ -1005,6 +1150,10 @@ pub enum ApprovalDecision {
 pub enum ApprovalError {
     #[error("No approval is pending for step {0}")]
     NotPending(String),
+    /// A yes that did not come from the prompt that shows everything
+    /// ([`HostTool::needs_person`]); the step still waits.
+    #[error("Step {0} can only be approved in its own prompt")]
+    OnlyInItsPrompt(String),
 }
 
 /// A yes for the rest of one session, never saved: `key` names what it
@@ -1030,6 +1179,9 @@ pub struct ApprovalGate {
     /// The review token an approval came with, by step id
     /// ([`ApprovalGate::resolve_reviewed`]).
     review_tokens: Mutex<HashMap<String, String>>,
+    /// The token of each prompt that must be answered itself, by step id
+    /// ([`HostTool::needs_person`]).
+    own_prompts: Mutex<HashMap<String, String>>,
     timeout: Duration,
 }
 
@@ -1049,6 +1201,7 @@ impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
         self.gate.lock().remove(&self.step_id);
         self.gate.lock_offered().remove(&self.step_id);
+        self.gate.lock_own_prompts().remove(&self.step_id);
     }
 }
 
@@ -1059,6 +1212,7 @@ impl ApprovalGate {
             offered: Mutex::new(HashMap::new()),
             granted: Mutex::new(std::collections::HashSet::new()),
             review_tokens: Mutex::new(HashMap::new()),
+            own_prompts: Mutex::new(HashMap::new()),
             timeout,
         }
     }
@@ -1114,8 +1268,39 @@ impl ApprovalGate {
         }
     }
 
-    /// Resolve a pending approval.
+    fn lock_own_prompts(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.own_prompts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `step_id` can only be approved with the token returned, which its prompt gets.
+    fn only_in_its_prompt(&self, step_id: &str) -> String {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        self.lock_own_prompts()
+            .insert(step_id.to_string(), token.clone());
+        token
+    }
+
+    /// Whether a yes to `step_id` with this `token` would be taken; the step keeps waiting
+    /// either way.
+    pub fn check_yes(&self, step_id: &str, token: Option<&str>) -> Result<(), ApprovalError> {
+        match self.lock_own_prompts().get(step_id) {
+            Some(own) if token != Some(own.as_str()) => {
+                Err(ApprovalError::OnlyInItsPrompt(step_id.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Resolve a pending approval. A yes to a step that must be answered in its own
+    /// prompt is refused and leaves it waiting ([`ApprovalGate::resolve_reviewed`]).
     pub fn resolve(&self, step_id: &str, approved: bool) -> Result<(), ApprovalError> {
+        if approved {
+            self.check_yes(step_id, None)?;
+        }
+        self.decide(step_id, approved)
+    }
+
+    fn decide(&self, step_id: &str, approved: bool) -> Result<(), ApprovalError> {
         let sender = self
             .lock()
             .remove(step_id)
@@ -1131,12 +1316,14 @@ impl ApprovalGate {
 
     /// Approve the pending `step_id` from the prompt that showed what it
     /// marks reviewed, which sends back the prompt's `token`. Fails when the
-    /// step is not pending.
+    /// step is not pending, or must be answered in its own prompt and the
+    /// token is another one's.
     pub fn resolve_reviewed(&self, step_id: &str, token: &str) -> Result<(), ApprovalError> {
+        self.check_yes(step_id, Some(token))?;
         // Kept before the decision is sent, so the waiting side finds it.
         self.lock_review_tokens()
             .insert(step_id.to_string(), token.to_string());
-        self.resolve(step_id, true).inspect_err(|_| {
+        self.decide(step_id, true).inspect_err(|_| {
             self.lock_review_tokens().remove(step_id);
         })
     }
@@ -1200,6 +1387,22 @@ struct PendingApprovalGuard<'a> {
     label: &'a str,
     tier: RiskTier,
     armed: bool,
+}
+
+/// Tells a tool that its prompt ended without a yes, however it ended: the future that waits
+/// for the answer may just be dropped.
+struct PromptGuard<'a> {
+    ctx: &'a ToolContext,
+    tool: &'a dyn HostTool,
+    armed: bool,
+}
+
+impl Drop for PromptGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tool.prompt_closed(self.ctx);
+        }
+    }
 }
 
 impl Drop for PendingApprovalGuard<'_> {
@@ -1350,12 +1553,21 @@ impl ToolRegistry {
         self.tools
             .iter()
             .filter(|r| self.offered(r, profile))
-            .map(|r| HostToolDefinition {
-                name: r.tool.name().to_string(),
-                label: r.tool.label().to_string(),
-                description: r.tool.description().to_string(),
-                parameters: nullable_optionals(r.tool.schema()),
-                load_mode: r.tool.load_mode(),
+            .map(|r| {
+                let short = profile.small_context.then(|| r.tool.short()).flatten();
+                HostToolDefinition {
+                    name: r.tool.name().to_string(),
+                    label: r.tool.label().to_string(),
+                    description: short
+                        .map_or(r.tool.description(), |s| s.description)
+                        .to_string(),
+                    parameters: if profile.small_context {
+                        short_schema(r.tool.schema(), short.map(|s| s.arguments))
+                    } else {
+                        nullable_optionals(r.tool.schema())
+                    },
+                    load_mode: r.tool.load_mode(),
+                }
             })
             .collect()
     }
@@ -1369,6 +1581,10 @@ impl ToolRegistry {
             "Your tools (exactly these; you have no other way to act on the user's computer, \
              files or the internet):\n",
         );
+        // For a small context: the names of those that change something, by how; every
+        // tool is described with its definition.
+        let mut reads = false;
+        let mut names: Vec<(&str, Vec<&str>)> = Vec::new();
         for r in self.tools.iter().filter(|r| self.offered(r, profile)) {
             let tier = match (r.tool.tier(), Self::gate(r.tool.as_ref(), profile)) {
                 (RiskTier::Read, _) => "read",
@@ -1376,11 +1592,31 @@ impl ToolRegistry {
                 (RiskTier::Write, Gate::Ask | Gate::Hidden) => "write, asks the user first",
                 (RiskTier::Destructive, _) => "destructive, always asks the user first",
             };
+            if profile.small_context {
+                if r.tool.tier() == RiskTier::Read {
+                    reads = true;
+                    continue;
+                }
+                match names.iter_mut().find(|(t, _)| *t == tier) {
+                    Some((_, tools)) => tools.push(r.tool.name()),
+                    None => names.push((tier, vec![r.tool.name()])),
+                }
+                continue;
+            }
             out.push_str(&format!(
                 "- {} ({tier}): {}\n",
                 r.tool.name(),
                 r.tool.description()
             ));
+        }
+        if profile.small_context {
+            for (tier, tools) in names {
+                out.push_str(&format!("- {tier}: {}\n", tools.join(", ")));
+            }
+            if reads {
+                out.push_str(OTHERS_READ);
+            }
+            out.push_str(OTHER_TOOLS_NOTE);
         }
         out.push_str(
             "If the user declines an approval, accept it and continue without that action.\n",
@@ -1463,7 +1699,7 @@ impl ToolRegistry {
             Ok(output) => DispatchOutcome {
                 ok: true,
                 text_for_model: {
-                    let shown = cap_for_model(&output.text_for_model);
+                    let shown = cap_for_model(&output.text_for_model, profile.max_output_chars());
                     // Addresses the model was shown are not ones it made up.
                     ctx.note_tool_urls(&shown);
                     shown
@@ -1474,9 +1710,14 @@ impl ToolRegistry {
             },
             Err(error) => DispatchOutcome {
                 ok: false,
-                text_for_model: error.to_string(),
+                text_for_model: match &error {
+                    ToolError::Declined(_) if profile.small_context => {
+                        format!("{error}. {DECLINED_NOTE}")
+                    }
+                    _ => error.to_string(),
+                },
                 summary: error.summary(),
-                detail: None,
+                detail: error.detail(),
                 invalid_arguments: matches!(error, ToolError::InvalidArguments { .. }),
             },
         };
@@ -1564,8 +1805,15 @@ impl ToolRegistry {
             });
         }
 
+        // Before anything the tool does, its preview included.
+        if tool.needs_person() && !ctx.scope().person_here {
+            return Err(ToolError::Forbidden(format!(
+                "{name} runs only when the person asks for it in a chat in Shodh's own window \
+                 on this computer, where they can approve it."
+            )));
+        }
         let gate = Self::gate(tool.as_ref(), profile);
-        let needs_approval = match gate {
+        let asks = match gate {
             Gate::Run => false,
             Gate::Ask => true,
             Gate::Hidden => {
@@ -1576,6 +1824,7 @@ impl ToolRegistry {
                 )))
             }
         };
+        let needs_approval = asks || tool.needs_person();
         let confirm = !needs_approval && tool.must_confirm_in(&args, ctx).await?;
         // A write the mode lets run is recorded as such, with the mode.
         if !needs_approval && !confirm && tool.tier() != RiskTier::Read {
@@ -1608,6 +1857,11 @@ impl ToolRegistry {
                 }),
             );
         } else if needs_approval || confirm {
+            let mut prompt = PromptGuard {
+                ctx,
+                tool: tool.as_ref(),
+                armed: true,
+            };
             let preview = tool.preview_in(&args, ctx).await?;
             let label = preview
                 .label
@@ -1626,6 +1880,15 @@ impl ToolRegistry {
                 }
                 approvals.offer(&ctx.step_id, grant.clone());
             }
+            if tool.needs_person() {
+                let map = details.as_object_mut().ok_or_else(|| {
+                    ToolError::Failed(format!("{name} has nothing to show for approval"))
+                })?;
+                map.insert(
+                    REVIEW_TOKEN_KEY.to_string(),
+                    Value::String(approvals.only_in_its_prompt(&ctx.step_id)),
+                );
+            }
             ctx.emit(AgentEvent::ApprovalRequested {
                 run_id: ctx.run_id.clone(),
                 step_id: ctx.step_id.clone(),
@@ -1643,6 +1906,10 @@ impl ToolRegistry {
             };
             let decision = approvals.wait(&ctx.step_id).await;
             abandoned.armed = false;
+            if tool.needs_person() {
+                // It proved where the yes came from; nothing else asks for it.
+                approvals.take_review_token(&ctx.step_id);
+            }
             drop(abandoned);
             let who = match decision {
                 ApprovalDecision::Approved | ApprovalDecision::Denied => ctx.audit_principal(),
@@ -1653,7 +1920,7 @@ impl ToolRegistry {
                 audit_payload::approval(name, &label, tool.tier(), decision, who),
             );
             match decision {
-                ApprovalDecision::Approved => {}
+                ApprovalDecision::Approved => prompt.armed = false,
                 ApprovalDecision::Denied => return Err(ToolError::Declined(label)),
                 ApprovalDecision::TimedOut => {
                     return Err(ToolError::Declined(format!(
@@ -1678,6 +1945,10 @@ impl ToolRegistry {
         if !PUBLIC_RESULT_TOOLS.contains(&name) {
             ctx.mark_private();
         }
+        // Marked before it runs too: an error can carry the same text.
+        if !OWN_RESULT_TOOLS.contains(&name) {
+            ctx.mark_outside();
+        }
         tool.execute(args, ctx).await
     }
 }
@@ -1691,6 +1962,29 @@ const PUBLIC_RESULT_TOOLS: [&str; 4] = [
     plan::UPDATE_PLAN,
 ];
 
+/// Tools whose results are only the app's own words: where it went in the app, what it
+/// saved, the model's own list. Every other tool's result, an unknown one's included,
+/// may hold text that tries to steer the model ([`ToolContext::outside_content`]). The
+/// desktop tools say themselves when a window was read ([`ToolContext::mark_window`]).
+const OWN_RESULT_TOOLS: [&str; 16] = [
+    plan::UPDATE_PLAN,
+    mode::SUGGEST_MODE,
+    desktop::DESKTOP_OPEN,
+    desktop::DESKTOP_READ,
+    desktop::DESKTOP_ACT,
+    app_tools::REMEMBER,
+    app_tools::FORGET,
+    app_tools::PROPOSE_ITEMS,
+    app_tools::CREATE_TASK,
+    app_tools::CREATE_EVENT,
+    app_tools::SHOW_CALENDAR,
+    app_tools::SHOW_TASKS,
+    app_tools::SHOW_SETTING,
+    app_tools::GET_SETTINGS,
+    app_tools::UPDATE_SETTING,
+    app_tools::SYSTEM_STATUS,
+];
+
 /// Remove omp's top-level `i` (intent) argument before validation, so
 /// `additionalProperties: false` schemas accept calls that still carry it.
 fn strip_intent(args: Value) -> Value {
@@ -1702,6 +1996,53 @@ fn strip_intent(args: Value) -> Value {
         Value::Null => Value::Object(serde_json::Map::new()),
         other => other,
     }
+}
+
+/// `schema` without its limits, which take room in a small context; a call is still
+/// checked against the whole schema. `arguments`: of a tool that says itself what a small
+/// model needs ([`HostTool::short`]), the ones it names (all when empty), without their
+/// explanations. `None`: another tool, whose explanations are all it has.
+fn short_schema(mut schema: Value, arguments: Option<&[&str]>) -> Value {
+    fn strip(schema: &mut Value, explained: bool) {
+        let Some(object) = schema.as_object_mut() else {
+            return;
+        };
+        for limit in [
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "minItems",
+            "maxItems",
+            "minProperties",
+            "maxProperties",
+            "additionalProperties",
+        ] {
+            object.remove(limit);
+        }
+        if explained {
+            object.remove("description");
+        }
+        if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.values_mut().for_each(|p| strip(p, explained));
+        }
+        if let Some(items) = object.get_mut("items") {
+            strip(items, explained);
+        }
+        for key in ["anyOf", "oneOf"] {
+            if let Some(options) = object.get_mut(key).and_then(Value::as_array_mut) {
+                options.iter_mut().for_each(|o| strip(o, explained));
+            }
+        }
+    }
+    let named = arguments.filter(|names| !names.is_empty());
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(names) = named {
+            properties.retain(|name, _| names.contains(&name.as_str()));
+        }
+    }
+    strip(&mut schema, arguments.is_some());
+    schema
 }
 
 /// The schema sent to the runtime: every optional top-level property also
@@ -1879,16 +2220,13 @@ pub(crate) fn unset_markers_as_null(args: Value, schema: &Value) -> Value {
     Value::Object(map)
 }
 
-fn cap_for_model(text: &str) -> String {
+fn cap_for_model(text: &str, most: usize) -> String {
     let total = text.chars().count();
-    if total <= MAX_MODEL_OUTPUT_CHARS {
+    if total <= most {
         return text.to_string();
     }
-    let kept: String = text.chars().take(MAX_MODEL_OUTPUT_CHARS).collect();
-    format!(
-        "{kept}\n[truncated, {} more characters]",
-        total - MAX_MODEL_OUTPUT_CHARS
-    )
+    let kept: String = text.chars().take(most).collect();
+    format!("{kept}\n[truncated, {} more characters]", total - most)
 }
 
 /// Read an optional string argument.
@@ -2304,6 +2642,39 @@ mod tests {
         assert!(gate.resolve("step-1", true).is_err());
     }
 
+    /// A small model is also told what a refusal means for its answer.
+    #[tokio::test]
+    async fn a_small_model_is_told_to_answer_when_the_user_declines() {
+        let (reg, runs) = registry(RiskTier::Write);
+        let (ctx, mut rx) = ctx();
+        let gate = Arc::new(ApprovalGate::default());
+        let p = AgentProfile {
+            small_context: true,
+            ..profile(&["probe"])
+        };
+        let task = {
+            let gate = gate.clone();
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                reg.dispatch(call("probe", json!({"target": "db"})), &p, &gate, &ctx)
+                    .await
+            })
+        };
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            AgentEvent::ApprovalRequested { .. }
+        ));
+        gate.resolve("step-1", false).unwrap();
+        let outcome = task.await.unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(
+            outcome.text_for_model,
+            format!("User declined: Probing “db”. {DECLINED_NOTE}")
+        );
+        assert_eq!(outcome.summary, "Declined");
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn approval_runs_the_tool_and_timeout_declines() {
         let (reg, runs) = registry(RiskTier::Destructive);
@@ -2715,6 +3086,196 @@ mod tests {
         assert!(rows.iter().all(|r| r.event_type != "retrieval"));
     }
 
+    /// A tool only a person at this computer may let run; `tier` is what it would ask by.
+    struct ForAPerson {
+        tier: RiskTier,
+        previews: Arc<AtomicU32>,
+        runs: Arc<AtomicU32>,
+    }
+
+    #[async_trait]
+    impl HostTool for ForAPerson {
+        fn name(&self) -> &'static str {
+            "for_a_person"
+        }
+        fn label(&self) -> &'static str {
+            "For a person"
+        }
+        fn label_template(&self) -> &'static str {
+            "For a person"
+        }
+        fn description(&self) -> &'static str {
+            "Test tool"
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object", "properties": {}, "additionalProperties": false})
+        }
+        fn tier(&self) -> RiskTier {
+            self.tier
+        }
+        fn needs_person(&self) -> bool {
+            true
+        }
+        async fn preview(&self, _args: &Value) -> Result<ApprovalPreview, ToolError> {
+            self.previews.fetch_add(1, Ordering::SeqCst);
+            Ok(ApprovalPreview {
+                label: None,
+                details: json!({"shown": "everything"}),
+            })
+        }
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput {
+                text_for_model: "done".into(),
+                summary_for_ui: "Done".into(),
+                detail: None,
+            })
+        }
+    }
+
+    fn for_a_person(tier: RiskTier) -> (Arc<ToolRegistry>, Arc<AtomicU32>, Arc<AtomicU32>) {
+        let (previews, runs) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(Arc::new(ForAPerson {
+                tier,
+                previews: previews.clone(),
+                runs: runs.clone(),
+            }))
+            .unwrap();
+        (Arc::new(registry), previews, runs)
+    }
+
+    #[tokio::test]
+    async fn without_the_person_nothing_of_the_tool_runs_in_any_mode() {
+        for tier in [RiskTier::Read, RiskTier::Write, RiskTier::Destructive] {
+            for mode in modes::AgentMode::ALL {
+                let (registry, previews, runs) = for_a_person(tier);
+                let (ctx, mut rx) = ctx();
+                // Everything else a run may carry does not stand in for the person.
+                let ctx = ctx.with_scope(Arc::new(RunScope {
+                    own_words: Some("send it".into()),
+                    desktop_control: true,
+                    ..RunScope::default()
+                }));
+                let mut profile = profile(&["for_a_person"]);
+                profile.mode = mode;
+                let gate = ApprovalGate::default();
+                let outcome = registry
+                    .dispatch(call("for_a_person", json!({})), &profile, &gate, &ctx)
+                    .await;
+                assert!(!outcome.ok, "{tier:?} {mode:?}");
+                assert!(rx.try_recv().is_err(), "no prompt nobody can answer");
+                assert_eq!(previews.load(Ordering::SeqCst), 0);
+                assert_eq!(runs.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_prompt_itself_can_say_yes_and_it_is_asked_every_time() {
+        for tier in [RiskTier::Read, RiskTier::Write, RiskTier::Destructive] {
+            for mode in modes::AgentMode::ALL {
+                let mut profile = profile(&["for_a_person"]);
+                profile.mode = mode;
+                let (registry, _, runs) = for_a_person(tier);
+                if !registry.offers("for_a_person", &profile) {
+                    continue;
+                }
+                let gate = Arc::new(ApprovalGate::default());
+                let (ctx, mut rx) = ctx();
+                let ctx = ctx.with_scope(Arc::new(RunScope {
+                    person_here: true,
+                    ..RunScope::default()
+                }));
+                for round in 1..=2 {
+                    let task = {
+                        let (registry, profile) = (registry.clone(), profile.clone());
+                        let (gate, ctx) = (gate.clone(), ctx.clone());
+                        tokio::spawn(async move {
+                            registry
+                                .dispatch(call("for_a_person", json!({})), &profile, &gate, &ctx)
+                                .await
+                        })
+                    };
+                    let Some(AgentEvent::ApprovalRequested { preview, .. }) = rx.recv().await
+                    else {
+                        panic!("{tier:?} {mode:?} did not ask");
+                    };
+                    assert_eq!(preview["shown"], "everything");
+                    assert!(preview.get("allowForConversation").is_none());
+                    let token = preview[REVIEW_TOKEN_KEY].as_str().unwrap().to_string();
+                    let only = ApprovalError::OnlyInItsPrompt("step-1".into());
+                    assert_eq!(gate.resolve("step-1", true), Err(only.clone()));
+                    assert_eq!(gate.resolve_reviewed("step-1", "guess"), Err(only.clone()));
+                    assert_eq!(gate.check_yes("step-1", None), Err(only));
+                    assert!(gate.resolve_for_session("step-1").is_err());
+                    tokio::task::yield_now().await;
+                    assert!(!task.is_finished(), "still waiting for the person");
+                    assert_eq!(runs.load(Ordering::SeqCst), round - 1);
+                    while gate.resolve_reviewed("step-1", &token).is_err() {
+                        tokio::task::yield_now().await;
+                    }
+                    assert!(task.await.unwrap().ok);
+                    assert_eq!(runs.load(Ordering::SeqCst), round);
+                    assert!(
+                        gate.resolve_reviewed("step-1", &token).is_err(),
+                        "used once"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_automation_neither_has_it_nor_runs_a_saved_call_of_it() {
+        let (registry, previews, runs) = for_a_person(RiskTier::Write);
+        let saved = Arc::new(deferred::DeferredCalls::new());
+        let automation = deferred::deferring_registry(&registry, &saved);
+        assert!(!automation.offers("for_a_person", &profile(&["for_a_person"])));
+        let (ctx, _rx) = ctx();
+        let ctx = ctx.with_scope(Arc::new(RunScope {
+            person_here: true,
+            ..RunScope::default()
+        }));
+        let refused = registry
+            .run_approved("for_a_person", json!({}), "Send", "local", &ctx)
+            .await;
+        assert!(matches!(refused, Err(ToolError::Forbidden(_))));
+        assert_eq!(previews.load(Ordering::SeqCst), 0);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn anyone_may_decline_what_only_the_person_may_approve() {
+        let (registry, _, runs) = for_a_person(RiskTier::Write);
+        let gate = Arc::new(ApprovalGate::default());
+        let (ctx, mut rx) = ctx();
+        let ctx = ctx.with_scope(Arc::new(RunScope {
+            person_here: true,
+            ..RunScope::default()
+        }));
+        let task = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                registry
+                    .dispatch(
+                        call("for_a_person", json!({})),
+                        &profile(&["for_a_person"]),
+                        &gate,
+                        &ctx,
+                    )
+                    .await
+            })
+        };
+        rx.recv().await.unwrap();
+        while gate.resolve("step-1", false).is_err() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!task.await.unwrap().ok);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
     /// A read tool that asks only when its target is "guarded".
     struct Guarded {
         runs: Arc<AtomicU32>,
@@ -3056,6 +3617,46 @@ mod tests {
         ));
     }
 
+    /// What a tool brings in from outside counts from then on, in later runs too; the
+    /// app's own words, a refused call and a window's text do not count as that.
+    #[tokio::test]
+    async fn outside_content_is_noted_and_kept() {
+        let (reg, _) = registry(RiskTier::Read);
+        let run = |tools: &'static [&'static str]| {
+            let (ctx, _rx) = ctx();
+            (ctx, profile(tools))
+        };
+        let gate = ApprovalGate::default();
+        let args = json!({ "target": "x" });
+        let (own, p) = run(&["probe"]);
+        assert!(!own.outside_content());
+        own.mark_window();
+        assert!(!own.outside_content(), "a window is told apart");
+        assert!(own.untrusted_content());
+        let refused = reg
+            .dispatch(call("probe", args.clone()), &profile(&[]), &gate, &own)
+            .await;
+        assert!(!refused.ok && !own.outside_content());
+        let out = reg.dispatch(call("probe", args), &p, &gate, &own).await;
+        assert!(out.ok && own.outside_content());
+        own.passages.reset();
+        assert!(own.outside_content(), "the conversation still holds it");
+
+        let (read, _) = run(&[]);
+        read.reserve_passages(1);
+        assert!(read.outside_content(), "a passage is from outside");
+        let carried = run(&[]).0.with_scope(Arc::new(RunScope {
+            outside_context: true,
+            ..RunScope::default()
+        }));
+        assert!(carried.outside_content());
+        assert!(OWN_RESULT_TOOLS.contains(&plan::UPDATE_PLAN));
+        assert!(!OWN_RESULT_TOOLS.contains(&app_tools::RECALL));
+        for tool in crate::connectors::tally::tools::ALL_TOOLS {
+            assert!(!PUBLIC_RESULT_TOOLS.contains(&tool) && !OWN_RESULT_TOOLS.contains(&tool));
+        }
+    }
+
     #[test]
     fn capability_manifest_lists_exactly_the_allowed_registered_tools() {
         let (reg, _) = registry(RiskTier::Destructive);
@@ -3071,6 +3672,73 @@ mod tests {
         assert!(manifest.contains("You cannot, and must not offer to:\n- Change API keys"));
         let none = reg.capability_manifest(&p, &[]);
         assert!(!none.contains("You cannot"));
+    }
+
+    /// A small context names the same tools with the same tiers, once.
+    #[test]
+    fn a_small_context_names_its_tools_without_describing_them_twice() {
+        let (reg, _) = registry(RiskTier::Destructive);
+        let mut p = profile(&["probe", "update_plan"]);
+        p.small_context = true;
+        let manifest = reg.capability_manifest(&p, &["Change API keys"]);
+        assert!(manifest.contains("- destructive, always asks the user first: probe\n"));
+        assert!(manifest.contains(OTHERS_READ));
+        assert!(!manifest.contains("update_plan"));
+        assert!(!manifest.contains("Test tool"));
+        assert!(manifest.contains(OTHER_TOOLS_NOTE));
+        assert!(manifest.contains("If the user declines an approval"));
+        assert!(manifest.contains("You cannot, and must not offer to:\n- Change API keys"));
+        assert!(manifest.contains(MODE_IS_THE_USERS));
+        assert!(reg
+            .definitions(&p)
+            .iter()
+            .any(|d| d.name == "probe" && d.description.contains("Test tool")));
+    }
+
+    /// A small context gets the arguments a tool names, without their limits; nested
+    /// ones too, and a property may itself be called like a limit.
+    #[test]
+    fn a_short_schema_keeps_the_shape_and_drops_the_limits() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "description": "What"},
+                "description": {"type": ["string", "null"], "maxLength": 9},
+                "items": {"type": "array", "maxItems": 3, "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer", "minimum": 1}},
+                    "additionalProperties": false
+                }},
+                "hidden": {"type": "boolean"}
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        });
+        let short = json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "description": {"type": ["string", "null"]},
+                "items": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"n": {"type": "integer"}}
+                }}
+            },
+            "required": ["query"]
+        });
+        assert_eq!(
+            short_schema(schema.clone(), Some(&["query", "description", "items"])),
+            short
+        );
+        let all = short_schema(schema.clone(), Some(&[]));
+        assert!(all["properties"]["hidden"].is_object());
+        // A tool without a short form keeps its explanations.
+        let whole = short_schema(schema, None);
+        assert_eq!(
+            whole["properties"]["query"],
+            json!({"type": "string", "description": "What"})
+        );
+        assert!(whole["properties"]["hidden"].is_object());
     }
 
     #[test]
@@ -3194,7 +3862,7 @@ mod tests {
     #[test]
     fn model_output_is_capped() {
         let long = "x".repeat(MAX_MODEL_OUTPUT_CHARS + 10);
-        let capped = cap_for_model(&long);
+        let capped = cap_for_model(&long, MAX_MODEL_OUTPUT_CHARS);
         assert!(capped.ends_with("[truncated, 10 more characters]"));
     }
 }

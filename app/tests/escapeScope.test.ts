@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ESC_LOCAL_SELECTOR, OPEN_DIALOG_TRIGGER_SELECTOR, escapeStaysLocal, insideOtherDialog, instructionsEscape, leavesSnippetMode, onOpenDialogTrigger } from '../src/lib/escapeScope.ts';
+import { ESC_LOCAL_SELECTOR, OPEN_DIALOG_TRIGGER_SELECTOR, escapeStaysLocal, insideOtherDialog, instructionsEscape, leavesSnippetMode, onOpenDialogTrigger, voiceEscape } from '../src/lib/escapeScope.ts';
 
 interface Node {
   id: string;
@@ -95,4 +95,12 @@ test('Esc on the trigger of an open dialog (the Instructions button) is left to 
   assert.equal(onOpenDialogTrigger(trigger(false)), false);
   assert.equal(onOpenDialogTrigger(null), false);
   assert.equal(OPEN_DIALOG_TRIGGER_SELECTOR, '[aria-expanded="true"][aria-haspopup="dialog"]');
+});
+
+test('Esc makes the voice quiet, and only that, unless an answer is written or the key is not its own', () => {
+  const voice = (over: Partial<Parameters<typeof voiceEscape>[0]> = {}) =>
+    voiceEscape({ key: 'Escape', handled: false, speaking: true, elsewhere: false, live: false, ...over });
+  assert.equal(voice(), 'quiet-and-take');
+  assert.equal(voice({ live: true }), 'quiet', 'the same key stops the answer');
+  for (const over of [{ key: 'Enter' }, { handled: true }, { speaking: false }, { elsewhere: true }]) assert.equal(voice(over), 'ignore');
 });

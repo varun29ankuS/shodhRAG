@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useId, useMemo, useState } from 'reac
 import * as Dialog from '@radix-ui/react-dialog';
 import { FileText, Scissors, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { useFocus } from '../focus/focusHost';
 import { isInFocusOverlay } from '../focus/focusDom';
 import type { FileHighlight } from '../library/FileViewer';
@@ -35,7 +35,7 @@ const DIALOG_CLASS =
  */
 export function SnippetHost() {
   const focus = useFocus();
-  const { activeConversationId } = useChatSession();
+  const { activeConversationId } = useChatShell();
   const [dialogSnippet, setDialogSnippet] = useState<Snippet | null>(null);
   const [source, setSource] = useState<SourceBoxRequest | null>(null);
 

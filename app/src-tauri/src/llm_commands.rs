@@ -3,7 +3,6 @@
 use serde::Serialize;
 use shodh_rag::harness::model_catalog::ProviderId;
 use shodh_rag::llm::{LLMConfig, LLMManager, LLMMode};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
@@ -18,8 +17,6 @@ pub struct LLMState {
     pub manager: Arc<AsyncRwLock<Option<LLMManager>>>,
     pub config: Arc<Mutex<LLMConfig>>,
     pub api_keys: Arc<Mutex<ApiKeys>>,
-    /// GGUF file chosen for local inference (llama.cpp).
-    pub custom_model_path: Arc<Mutex<Option<PathBuf>>>,
 }
 
 /// In-memory provider API keys. Persisted copies live only in the OS
@@ -427,7 +424,6 @@ mod tests {
             manager: Arc::new(AsyncRwLock::new(Some(manager))),
             config: Arc::new(Mutex::new(config)),
             api_keys: Arc::new(Mutex::new(ApiKeys::default())),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewTab } from '../../lib/viewTabs';
 import { RETIRED_DOCK_STORAGE_KEYS, dockLayout } from '../../lib/dockMode';
 import type { DockLayout } from '../../lib/dockMode';
@@ -24,16 +24,11 @@ import { useDockModel } from '../../features/modelPicker/useModelLabel';
 import { useSendKey } from '../../hooks/useSendKey';
 import { RUN_LOCKED_REASON } from '../../features/agent/composerRow';
 import type { DockModel } from './DockPanel';
-
-/**
- * Height kept clear below the top of the page content for the overlay. Every
- * non-Ask view puts its primary actions at the top of the page (Library's
- * "Add folder" header, the Tasks layout switch and list toolbar, the Activity
- * and Settings headers) and none has a bottom action bar, so bounding the
- * overlay's top below them keeps those actions uncovered.
- */
-const OVERLAY_TOOLBAR_RESERVE = 112;
-const OVERLAY_EDGE = 16;
+import { MailNotice } from '../../features/agent/MailNotice';
+import { mailWords } from '../../features/agent/mailOutcome';
+import { foremost } from '../../features/agent/outbox';
+import { useMails } from '../../features/agent/useOutbox';
+import { speech, useSpeech } from '../../features/voice/voice';
 
 function removeRetiredRecords() {
   try {
@@ -41,17 +36,6 @@ function removeRetiredRecords() {
   } catch {
     // Storage unavailable (private mode): nothing was stored either.
   }
-}
-
-/** The window's size, so the floating chat stays inside it as it is resized. */
-function useWindowSize(): { width: number; height: number } {
-  const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  useEffect(() => {
-    const onResize = () => setSize({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  return size;
 }
 
 /** Grows with every new message, step and text segment: the unread measure. */
@@ -72,13 +56,13 @@ interface ConversationDockProps {
 /**
  * The active conversation while another view is open.
  *
- * Minimised it is a pill (bottom-right) with a working indicator and an unread
- * count. Expanded (pill, Ctrl+J, or the assistant opening a view for the user
- * to watch) it floats over the page in that corner, kept below the page's
- * toolbar, at every window size: it never takes a column. Working on the page
- * leaves it open; Esc in it or Minimise collapses it. Layout rules live in
- * `lib/dockMode`; the markup, shared with the floating chat over the embedded
- * preview, in `DockPanel`.
+ * Minimised it is a button with what the assistant is doing and an unread count,
+ * in the corner where it covers least of the page (`lib/dockPlacement`). Expanded
+ * (button, Ctrl+J, or the assistant opening a view for the user to watch) the same
+ * box opens over the page (`AskBody`), kept below the page's toolbar, at every
+ * window size: it never takes a column. Working on the page leaves it open; Esc in
+ * it or Minimise collapses it. Layout rules live in `lib/dockMode`; the markup,
+ * shared with the floating chat over the embedded preview, in `DockPanel`.
  */
 export function ConversationDock({ activeTab, sources, onExpand }: ConversationDockProps) {
   const session = useChatSession();
@@ -89,7 +73,6 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
   const [override, setOverride] = useState<{ tab: ViewTab; open: boolean } | null>(null);
   const [dismissed, setDismissed] = useState(false);
   useEffect(removeRetiredRecords, []);
-  const [overlayTop, setOverlayTop] = useState(OVERLAY_TOOLBAR_RESERVE);
   // The same draft as the Ask composer: "Open in Ask" keeps what was typed here.
   const [draft, setDraft] = useDraft(session.activeConversationId);
   // Sending, with Ask's rules (attachments, the file limit, setup), as the floating chat does.
@@ -100,7 +83,6 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
   const composerRef = useRef<AgentComposerHandle>(null);
   const focusComposerRef = useRef(false);
   const focusPillRef = useRef(false);
-  const windowSize = useWindowSize();
   const offAsk = activeTab !== 'ask';
 
   const expand = useCallback(() => {
@@ -133,6 +115,7 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
   const modes = useConversationModes();
   const { model: modelLabel } = useDockModel(visible);
   const { sendKey } = useSendKey();
+  const speaking = useSpeech().phase === 'speaking';
   // Each visit starts minimised; an expand or collapse made on another view
   // does not carry over.
   const open = override !== null && override.tab === activeTab && override.open;
@@ -171,14 +154,6 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
     }
   }, [layout]);
 
-  // Overlay: keep its top below the page's toolbar, measured from the content area.
-  useLayoutEffect(() => {
-    if (layout !== 'overlay') return;
-    const main = document.getElementById('main-content');
-    const top = main ? main.getBoundingClientRect().top : 0;
-    setOverlayTop(Math.max(0, Math.round(top)) + OVERLAY_TOOLBAR_RESERVE);
-  }, [layout, windowSize]);
-
   // A connector's conversation is read-only here too.
   const readOnlySource = session.activeConversation?.source ?? null;
 
@@ -202,6 +177,7 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
     dictating: false,
     // The in-page chat offers no microphone (Ask does).
     voiceSupported: false,
+    speaking,
     open,
     unread,
     theme,
@@ -211,13 +187,14 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   const onAction = (action: DockAction) => {
     switch (action.kind) {
       case 'send': submitDraft(draft); break;
       case 'steer': submitSteer(); break;
       case 'cancel': cancel(); break;
+      case 'quiet': speech.quiet(); break;
       case 'approve': approve(action.id, action.allow, action.forConversation, action.reviewToken); break;
       case 'draft': setDraft(action.text); break;
       case 'open':
@@ -235,6 +212,8 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
       default: break;
     }
   };
+
+  const mail = foremost(useMails(session.activeConversationId));
 
   if (layout === null) return null;
 
@@ -258,6 +237,8 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
         onOpenSettings={() => window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }))}
       />
     ),
+    mail: mail && { words: mailWords(mail), trouble: mail.phase === 'notSent' || mail.phase === 'unsure' },
+    mailNotice: <MailNotice conversationId={session.activeConversationId} />,
     wrapComposer: composer => (
       <SnippetDropZone onInsert={text => setDraft(prev => appendToDraft(prev, text))}>{composer}</SnippetDropZone>
     ),
@@ -268,7 +249,7 @@ export function ConversationDock({ activeTab, sources, onExpand }: ConversationD
       model={model}
       onExpandAsk={onExpand}
       fixed
-      maxHeight={`calc(100vh - ${overlayTop + OVERLAY_EDGE}px)`}
+      view={activeTab}
       pillRef={pillRef}
       composerRef={composerRef}
     />

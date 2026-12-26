@@ -1187,7 +1187,7 @@ mod tests {
         let path = e.file("a.pdf");
         assert!(e
             .whats_new
-            .files_added("s1", &e.folder(), &[path.clone()], 0)
+            .files_added("s1", &e.folder(), std::slice::from_ref(&path), 0)
             .await
             .unwrap());
         // Deleted and put back within the retention: its row is still there.
@@ -1195,7 +1195,7 @@ mod tests {
         let path = e.file("a.pdf");
         assert!(!e
             .whats_new
-            .files_added("s1", &e.folder(), &[path.clone()], 0)
+            .files_added("s1", &e.folder(), std::slice::from_ref(&path), 0)
             .await
             .unwrap());
         // Past the retention its row was pruned: restored, it is new again.
@@ -1204,7 +1204,7 @@ mod tests {
             .unwrap();
         assert!(e
             .whats_new
-            .files_added("s1", &e.folder(), &[path.clone()], 0)
+            .files_added("s1", &e.folder(), std::slice::from_ref(&path), 0)
             .await
             .unwrap());
         // Removed with its folder, its row went too: added back, it is new.

@@ -10,6 +10,10 @@ import type { CalendarEvent as CalendarEntry, TodoItem as CalendarTask } from '.
 import { ReminderBadge } from './ReminderField';
 import { agentItemKey } from '../../lib/agentHighlight';
 import { ViewState } from '../../components/shell/ViewState';
+import { COLOUR_VALUE } from '../connectors/calendarModel';
+import { LinkedCalendarsLine, LinkedDayEvents } from './LinkedCalendarEvents';
+import { linkedByDay, linkedChipTime, type LinkedEvent } from './linkedEvents';
+import { useLinkedEvents } from './useLinkedEvents';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-ground';
@@ -21,6 +25,9 @@ const ICON_BUTTON = cn(
 
 /** Chips shown in a day cell before "+N more". */
 const MAX_CHIPS = 3;
+
+/** One value, so days without linked events are not drawn again. */
+const NO_LINKED: readonly LinkedEvent[] = [];
 
 const WEEKDAYS = Array.from({ length: 7 }, (_, i) =>
   new Date(2026, 1, 1 + i).toLocaleDateString(undefined, { weekday: 'short' }),
@@ -263,6 +270,11 @@ export default function TasksCalendar() {
     return map;
   }, [events]);
 
+  // Linked calendars' events are read-only and stay apart from Shodh's own.
+  const [firstDay, lastDay] = [weeks[0][0].key, weeks[weeks.length - 1][6].key];
+  const linked = useLinkedEvents(firstDay, lastDay);
+  const linkedDays = useMemo(() => linkedByDay(linked.events, firstDay, lastDay), [linked.events, firstDay, lastDay]);
+
   const selectedKey = dayKey(selected);
   const todayKey = dayKey(new Date());
   const monthLabel = new Date(month.year, month.month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -338,6 +350,7 @@ export default function TasksCalendar() {
 
   const dayTasks = tasksByDay.get(selectedKey) ?? [];
   const dayEvents = eventsByDay.get(selectedKey) ?? [];
+  const dayLinked = linkedDays.get(selectedKey) ?? [];
   const selectedLabel = selected.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
   return (
@@ -388,6 +401,7 @@ export default function TasksCalendar() {
                   isSelected={day.key === selectedKey}
                   tasks={tasksByDay.get(day.key) ?? []}
                   events={eventsByDay.get(day.key) ?? []}
+                  linked={linkedDays.get(day.key) ?? NO_LINKED}
                   isDropTarget={drag !== null && drag.overDay === day.key && drag.fromDay !== day.key}
                   onTaskPointerDown={startDrag}
                   onSelect={() => { if (!suppressClick.current) select(day.date, false); }}
@@ -397,6 +411,7 @@ export default function TasksCalendar() {
             </div>
           ))}
         </div>
+        <LinkedCalendarsLine linked={linked} />
       </section>
 
       <aside aria-labelledby="tasks-calendar-day" className="w-72 shrink-0 flex flex-col min-h-0">
@@ -405,7 +420,7 @@ export default function TasksCalendar() {
         </h2>
         <DayComposer key={selectedKey} dayKeyValue={selectedKey} inputRef={composerRef} />
         <div className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col gap-4">
-          {dayEvents.length === 0 && dayTasks.length === 0 ? (
+          {dayEvents.length === 0 && dayTasks.length === 0 && dayLinked.length === 0 ? (
             <ViewState kind="empty" title="Nothing on this day" detail="Add something above, or ask Shodh." />
           ) : null}
           {dayTasks.length > 0 && (
@@ -440,6 +455,7 @@ export default function TasksCalendar() {
               </ul>
             </div>
           )}
+          <LinkedDayEvents events={dayLinked} day={selectedKey} />
           {dayTasks.length > 0 && (
             <div className="flex flex-col gap-1.5">
               <h3 className="text-caption font-semibold uppercase tracking-[0.08em] text-shodh-text-faint">Due</h3>
@@ -506,6 +522,7 @@ function DayCell({
   isSelected,
   tasks,
   events,
+  linked,
   isDropTarget,
   onTaskPointerDown,
   onSelect,
@@ -517,6 +534,7 @@ function DayCell({
   isSelected: boolean;
   tasks: CalendarTask[];
   events: CalendarEntry[];
+  linked: readonly LinkedEvent[];
   isDropTarget: boolean;
   onTaskPointerDown: (e: React.PointerEvent, task: CalendarTask) => void;
   onSelect: () => void;
@@ -525,15 +543,20 @@ function DayCell({
   const chips = [
     ...events.map(e => {
       const time = e.allDay ? '' : formatTime(e.startTime);
-      return { id: `e-${e.id}`, title: time ? `${time} ${e.title}` : e.title, kind: 'event' as const, done: false, task: null as CalendarTask | null };
+      return { id: `e-${e.id}`, title: time ? `${time} ${e.title}` : e.title, kind: 'event' as const, done: false, task: null as CalendarTask | null, edge: null as string | null };
     }),
-    ...tasks.map(t => ({ id: `t-${t.id}`, title: t.title, kind: 'task' as const, done: isDone(t), task: t as CalendarTask | null })),
+    ...linked.map(e => {
+      const time = linkedChipTime(e, day.key);
+      return { id: `l-${e.calendarId}-${e.id}`, title: time ? `${time} ${e.title}` : e.title, kind: 'linked' as const, done: false, task: null as CalendarTask | null, edge: COLOUR_VALUE[e.colour] };
+    }),
+    ...tasks.map(t => ({ id: `t-${t.id}`, title: t.title, kind: 'task' as const, done: isDone(t), task: t as CalendarTask | null, edge: null as string | null })),
   ];
   const shown = chips.slice(0, MAX_CHIPS);
   const more = chips.length - shown.length;
   const dateLabel = day.date.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const summary = [
     events.length > 0 ? `${events.length} event${events.length === 1 ? '' : 's'}` : null,
+    linked.length > 0 ? `${linked.length} in linked calendars` : null,
     tasks.length > 0 ? `${tasks.length} task${tasks.length === 1 ? '' : 's'} due` : null,
   ].filter(Boolean).join(', ');
 
@@ -573,9 +596,10 @@ function DayCell({
               <span
                 key={chip.id}
                 onPointerDown={chip.task ? e => onTaskPointerDown(e, chip.task as CalendarTask) : undefined}
+                style={chip.edge ? { borderInlineStartColor: chip.edge } : undefined}
                 className={cn(
                   'truncate text-caption leading-4 px-1.5 rounded select-none',
-                  chip.kind === 'event' ? 'bg-shodh-info/15 text-shodh-text' : 'bg-shodh-raised-2 text-shodh-text-secondary cursor-grab',
+                  chip.kind === 'linked' ? 'border-s-[3px] text-shodh-text-secondary' : chip.kind === 'event' ? 'bg-shodh-info/15 text-shodh-text' : 'bg-shodh-raised-2 text-shodh-text-secondary cursor-grab',
                   chip.done && 'line-through text-shodh-text-faint',
                 )}
               >

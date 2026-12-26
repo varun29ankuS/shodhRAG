@@ -5,6 +5,7 @@
  * most. Rust shows the page only while the latest report says it is on screen and uncovered;
  * leaving the pane reports it gone. While it shows, the chat floats over it in a layer of its
  * own (`features/dock`). Pop out moves the page to its own window; Show here brings it back.
+ * On Linux the page cannot be placed here, so it always shows in its own window (`previewEmbeds`).
  *
  * The box takes all the height its parent leaves (the page is the main thing on screen), and
  * the status line says what the page is doing, or, when something of the app's own hides it,
@@ -22,8 +23,9 @@ import { sidePane } from '../../lib/sidePane';
 import { PANEL_EDGE, PANEL_HEIGHT, PANEL_WIDTH } from '../../components/shell/DockPanel';
 import { useCodeReview } from '../code/codeReviewHost';
 import { dockLayer } from '../dock/layerState';
+import { THIS_PLATFORM } from '../../lib/startupText';
 import { creationsApi, errorText, onPreviewEvent } from './api';
-import { PREVIEW_BLOCKED_TEXT, previewLoadAfter, previewLoadAtEmbed, previewStateLine } from './model';
+import { PREVIEW_BLOCKED_TEXT, previewEmbeds, previewLoadAfter, previewLoadAtEmbed, previewStateLine } from './model';
 import type { PreviewEnd, PreviewEvent, PreviewInfo, PreviewLoad, PreviewState } from './model';
 
 const FOCUS_RING =
@@ -42,6 +44,9 @@ const OUTLINE_BUTTON = cn(
  * words are for screen readers only; its icon and title still show, and the row stays one row.
  */
 export const COMPACT_LABEL = 'group-data-[compact=true]/artifact:sr-only';
+
+/** Whether the page can show in this pane; otherwise it opens in its own window. */
+const EMBEDS = previewEmbeds(THIS_PLATFORM);
 
 /** Labels whose reports are kept while the pane does not know its label yet, at most. */
 const MAX_EARLY_LABELS = 4;
@@ -99,7 +104,7 @@ export function EmbeddedPreview({ creationId, version, network, reloadSeq, focus
   const { theme } = useTheme();
   const review = useCodeReview();
   const [label, setLabel] = useState<string | null>(null);
-  const [poppedOut, setPoppedOut] = useState(false);
+  const [poppedOut, setPoppedOut] = useState(!EMBEDS);
   const [status, setStatus] = useState<PreviewLoad>('opening');
   const [end, setEnd] = useState<PreviewEnd | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -124,14 +129,15 @@ export function EmbeddedPreview({ creationId, version, network, reloadSeq, focus
     setStatus(previewLoadAtEmbed(info.loaded, before));
   }, []);
 
-  // Embed (again) for this version and switch; Rust keeps the same page when nothing changed.
+  // Embed (again) for this version and switch; Rust keeps the same page when nothing changed,
+  // and gives a window that is already open a new theme without raising it.
   useEffect(() => {
-    if (poppedOut) return;
+    if (poppedOut && EMBEDS) return;
     let active = true;
     setStatus('opening');
     setError(null);
-    creationsApi
-      .embedPreview(creationId, version, network, theme === 'dark')
+    const open = EMBEDS ? creationsApi.embedPreview : creationsApi.preview;
+    open(creationId, version, network, theme === 'dark')
       .then(info => {
         if (!active) return;
         adopt(info);
@@ -164,7 +170,7 @@ export function EmbeddedPreview({ creationId, version, network, reloadSeq, focus
         const ours = leaving.current.delete(event.label);
         setLabel(null);
         if (!ours) setEnd('closed');
-        if (event.place === 'window') setPoppedOut(false);
+        if (event.place === 'window') setPoppedOut(!EMBEDS);
         return;
       }
       const state = event.state;
@@ -360,12 +366,14 @@ export function EmbeddedPreview({ creationId, version, network, reloadSeq, focus
                   Bring to front
                 </span>
               </button>
-              <button type="button" onClick={() => void showHere()} title="Show here" className={OUTLINE_BUTTON}>
-                <PanelBottomOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className={COMPACT_LABEL}>
-                  Show here
-                </span>
-              </button>
+              {EMBEDS && (
+                <button type="button" onClick={() => void showHere()} title="Show here" className={OUTLINE_BUTTON}>
+                  <PanelBottomOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className={COMPACT_LABEL}>
+                    Show here
+                  </span>
+                </button>
+              )}
             </>
           ) : (
             <button type="button" onClick={() => void popOut()} disabled={!label} title="Open in its own window" className={QUIET_BUTTON}>

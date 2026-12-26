@@ -295,7 +295,7 @@ async fn runtime(dir: &Path) -> Result<PathBuf> {
         "Downloading the pinned agent runtime into {}",
         dir.display()
     );
-    let installed = fetch_omp(dir, &|_, _| {})
+    let installed = fetch_omp(dir, &|_| {})
         .await
         .context("downloading the agent runtime")?;
     Ok(installed.path)

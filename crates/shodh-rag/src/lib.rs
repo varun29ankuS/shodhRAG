@@ -3,14 +3,18 @@
 #![cfg_attr(not(feature = "strict"), allow(unused_variables))]
 #![cfg_attr(not(feature = "strict"), allow(unused_imports))]
 
+pub mod appimage;
 pub mod audit;
 pub mod chat;
+#[cfg(windows)]
+pub(crate) mod child_job;
 pub mod code_map;
 pub mod code_review;
 pub mod compute;
 pub mod config;
 pub mod connectors;
 pub mod design_check;
+pub mod download_retry;
 pub mod embeddings;
 pub mod engine;
 pub mod folder_sync;
@@ -18,6 +22,8 @@ pub mod harness;
 pub mod inbox;
 pub mod indexing;
 pub mod lazy_model;
+pub mod library_mcp;
+pub mod local_models;
 pub mod log_safe;
 pub mod path_case;
 pub mod processing;
@@ -33,6 +39,7 @@ pub mod table_refinement;
 pub mod types;
 pub mod user_memory;
 pub mod visuals;
+pub mod voice;
 pub mod whats_new;
 pub mod workspaces;
 

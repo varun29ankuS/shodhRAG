@@ -4,13 +4,14 @@
 //!
 //! Items live in `<app_data_dir>/shodh.db` (see `shodh_rag::inbox`); the store opens
 //! on first use with the database path and key the audit log was opened with. Pending
-//! memory suggestions are not stored here: [`inbox_list`] reads them from the learner
-//! and merges them in. Every change is broadcast as [`INBOX_CHANGED_EVENT`].
+//! memory suggestions and notices ([`crate::notices`]) are not stored here:
+//! [`inbox_list`] reads them where they are kept and merges them in. Every change is broadcast as [`INBOX_CHANGED_EVENT`].
 //!
 //! Desktop notifications go through [`crate::notifications`]: the agent event forwarder
-//! announces an approval there (title and body only; Approve / Deny live in the Inbox
-//! and in the chat), and [`post`] hands it every item, so a folder's indexing or sync
-//! that ended is announced as finished work or a problem.
+//! announces an approval there (its one button, Review, opens the conversation; Approve /
+//! Deny live in the Inbox and in the chat), and [`post`] hands it every item, so a folder's
+//! indexing or sync that ended is announced as finished work or a problem. A notification
+//! is about the same id as its item, so an item that goes takes it back.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use serde_json::json;
 use shodh_rag::audit::AuditKey;
-use shodh_rag::harness::code_mode::REVIEW_NOTE_KEY;
+use shodh_rag::harness::code_mode::{REVIEW_NOTE_KEY, REVIEW_TOKEN_KEY};
 use shodh_rag::inbox::{
     aggregate, InboxItem, InboxKind, InboxLink, InboxResult, InboxStatus, InboxStore, NewInboxItem,
 };
@@ -92,7 +93,8 @@ impl InboxState {
     }
 }
 
-fn broadcast(app: &AppHandle) {
+/// Tells the Inbox to read its items again.
+pub(crate) fn broadcast(app: &AppHandle) {
     if let Err(e) = app.emit(INBOX_CHANGED_EVENT, ()) {
         tracing::warn!(target: "shodh::inbox", error = %e, "inbox change not broadcast");
     }
@@ -115,6 +117,7 @@ pub async fn post(app: &AppHandle, item: NewInboxItem) {
 
 /// Removes an item (it was answered elsewhere) and tells the Inbox.
 pub async fn resolve(app: &AppHandle, id: String) {
+    crate::notifications::withdraw(app, &id);
     let state = app.state::<InboxState>().inner().clone();
     match state.run(move |store| store.remove(&id)).await {
         Ok(true) => broadcast(app),
@@ -126,6 +129,7 @@ pub async fn resolve(app: &AppHandle, id: String) {
 /// Removes the items of `kind` whose id starts with `prefix`, and tells the Inbox
 /// when any went.
 pub async fn resolve_prefixed(app: &AppHandle, kind: InboxKind, prefix: String) {
+    crate::notifications::withdraw_prefixed(app, &prefix);
     let state = app.state::<InboxState>().inner().clone();
     match state
         .run(move |store| store.remove_prefixed(kind, &prefix))
@@ -141,6 +145,7 @@ pub async fn resolve_prefixed(app: &AppHandle, kind: InboxKind, prefix: String) 
 pub async fn resolve_session_approvals(app: &AppHandle, session_id: &str) {
     let state = app.state::<InboxState>().inner().clone();
     let prefix = approval_prefix(session_id);
+    crate::notifications::withdraw_prefixed(app, &prefix);
     match state
         .run(move |store| store.remove_prefixed(InboxKind::Approval, &prefix))
         .await
@@ -260,7 +265,10 @@ pub fn approval_item(
     preview: &serde_json::Value,
 ) -> NewInboxItem {
     let unreviewed = preview.get(REVIEW_NOTE_KEY).is_some();
-    let detail = if unreviewed {
+    let own_prompt = preview.get(REVIEW_TOKEN_KEY).is_some() && !unreviewed;
+    let detail = if own_prompt {
+        "Open the conversation to see all of it and answer.".to_string()
+    } else if unreviewed {
         format!(
             "The assistant waits for your approval ({tool}). Files changed without your review are listed in the conversation; approving here runs it but does not mark them reviewed."
         )
@@ -286,6 +294,8 @@ pub fn approval_item(
             "stepId": step_id,
             "tool": tool,
             "conversationId": conversation_id,
+            // Answered only in the prompt that shows everything (sending mail).
+            "ownPrompt": own_prompt,
         }),
     }
 }
@@ -369,7 +379,7 @@ async fn pending_memory_items(learn: &LearnState) -> Vec<InboxItem> {
     }
 }
 
-/// Everything in the Inbox: stored items and pending memory suggestions, in order.
+/// Everything in the Inbox: stored items, pending memory suggestions and notices, in order.
 #[tauri::command]
 pub async fn inbox_list(
     app: AppHandle,
@@ -394,7 +404,8 @@ pub async fn inbox_list(
             }
         }
     }
-    let live = pending_memory_items(&learn).await;
+    let mut live = pending_memory_items(&learn).await;
+    live.extend(crate::notices::inbox_items(&app).await);
     Ok(aggregate(stored, live))
 }
 
@@ -429,13 +440,14 @@ fn settled_reminders(items: &[InboxItem], calendar: &CalendarData) -> Vec<String
 }
 
 /// Removes a stored item (Dismiss on a finished item or a reminder). True when it was
-/// there. Memory suggestions are dismissed by rejecting them.
+/// there. Memory suggestions are dismissed by rejecting them, notices by a No.
 #[tauri::command]
 pub async fn inbox_dismiss(
     id: String,
     app: AppHandle,
     inbox: State<'_, InboxState>,
 ) -> Result<bool, String> {
+    crate::notifications::withdraw(&app, &id);
     let removed = inbox.run(move |store| store.remove(&id)).await?;
     if removed {
         broadcast(&app);
@@ -492,6 +504,24 @@ mod tests {
             .detail
             .unwrap()
             .contains("approving here runs it but does not mark them reviewed"));
+    }
+
+    /// Sending mail: the Inbox points to the prompt that shows it, and offers no yes.
+    #[test]
+    fn an_approval_with_its_own_prompt_is_answered_there() {
+        let send = approval_item(
+            "s1",
+            "c",
+            "a",
+            "Send an email",
+            "email_send",
+            &json!({ REVIEW_TOKEN_KEY: "t", "email": { "text": "private words" } }),
+        );
+        assert_eq!(send.data["ownPrompt"], true);
+        let stored = format!("{send:?}");
+        assert!(!stored.contains("private words"), "{stored}");
+        let plain = approval_item("s1", "c", "a", "Run: pytest", "run_command", &json!({}));
+        assert_eq!(plain.data["ownPrompt"], false);
     }
 
     #[test]

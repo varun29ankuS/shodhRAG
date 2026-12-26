@@ -42,6 +42,11 @@ import { RecallViewer } from '../recall/RecallViewer';
 import { isReceipt } from '../recall/recallModel';
 import { WhatsNewSection } from '../whatsNew/WhatsNewSection';
 import { PageFrame } from '../../components/shell/PageFrame';
+import { PlainMark } from '../connectors/PlainMark';
+import { requestConnectorPage } from '../connectors/navigation';
+import { papersText } from '../connectors/zoteroModel';
+import { ZOTERO_SOURCE, type ZoteroHoldings } from './zoteroSource';
+import { tr } from '../../i18n/tr';
 import { ViewState } from '../../components/shell/ViewState';
 
 const FOCUS_RING =
@@ -72,6 +77,10 @@ interface LibraryViewProps {
   onFileCount: (id: string, count: number) => void;
   /** Source the agent pointed at (`show_source`): its card is scrolled to and highlighted. */
   focusedSourceId?: string | null;
+  /** What the index holds from Zotero, and whether answers use it. */
+  zotero: ZoteroHoldings | null;
+  zoteroInAsk: boolean;
+  onToggleZotero: () => void;
   /** Indexed files inside no listed folder, and their folders (see `reconcile`). */
   unlisted: Reconciliation;
   /** How many of the group folders "Add these folders" adds (see `addableFolders`). */
@@ -98,6 +107,9 @@ export function LibraryView({
   onAskAboutFile,
   onFileCount,
   focusedSourceId = null,
+  zotero,
+  zoteroInAsk,
+  onToggleZotero,
   unlisted,
   addableFolders,
   onAddUnlisted,
@@ -201,7 +213,7 @@ export function LibraryView({
   const fileTotal = sources.reduce((sum, s) => sum + (s.fileCount || 0), 0);
   const unlistedCount = unlisted.unlisted.length;
   // Indexed files outside every folder still make a library: never show it as empty.
-  const hasLibrary = sources.length > 0 || unlistedCount > 0;
+  const hasLibrary = sources.length > 0 || unlistedCount > 0 || zotero !== null;
   const unlistedCard = unlistedCount > 0 && (
     <UnlistedFilesCard
       unlisted={unlisted}
@@ -217,6 +229,8 @@ export function LibraryView({
       lede={
         !hasLibrary
           ? 'Everything Shodh can search'
+          : sources.length === 0 && unlistedCount === 0
+            ? tr('library.zotero.only')
           : sources.length === 0
             ? `${countOf(unlistedCount, 'file')} in the index, in no folder listed here`
             : `${countOf(Math.max(totalDocs, fileTotal), 'file')} in ${countOf(sources.length, 'source')}${indexing > 0 ? ` · indexing ${indexing}` : ''}`
@@ -239,6 +253,8 @@ export function LibraryView({
         {unlistedCard}
 
         {hasLibrary && <WhatsNewSection />}
+
+        {zotero && <ZoteroCard zotero={zotero} inAsk={zoteroInAsk} onToggle={onToggleZotero} focused={focusedSourceId === ZOTERO_SOURCE} />}
 
         {!hasLibrary ? (
           <EmptyLibrary onAddFolder={onAddFolder} />
@@ -400,6 +416,37 @@ function EmptyLibrary({ onAddFolder }: { onAddFolder: () => void }) {
         </button>
       }
     />
+  );
+}
+
+/** The papers read from Zotero: one source, managed on its connector's page. */
+function ZoteroCard({ zotero, inAsk, onToggle, focused }: { zotero: ZoteroHoldings; inAsk: boolean; onToggle: () => void; focused: boolean }) {
+  const nameId = useId();
+  const manage = () => {
+    requestConnectorPage({ connector: 'zotero', tab: null });
+    window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
+  };
+  return (
+    <article
+      id={`library-source-${ZOTERO_SOURCE}`}
+      data-agent-item={agentItemKey('source', ZOTERO_SOURCE)}
+      aria-labelledby={nameId}
+      aria-current={focused ? 'true' : undefined}
+      className={cn('rounded-xl border bg-shodh-surface p-4 flex flex-wrap items-center gap-3', focused ? 'border-shodh-accent ring-1 ring-shodh-accent' : 'border-shodh-border')}
+    >
+      <PlainMark connector="zotero" />
+      <div className="flex-1 min-w-0">
+        <h2 id={nameId} className="m-0 text-body font-semibold text-shodh-text">Zotero</h2>
+        <p className="m-0 text-small text-shodh-text-secondary">{tr('library.zotero.holds', { papers: papersText(zotero.papers), files: countOf(zotero.files, 'PDF') })}</p>
+      </div>
+      <label className="flex items-center gap-1.5 text-caption text-shodh-text-muted cursor-pointer select-none">
+        <input type="checkbox" checked={inAsk} onChange={onToggle} className={cn('w-3.5 h-3.5 accent-[var(--c-accent)] rounded', FOCUS_RING)} />
+        {tr('library.zotero.useInAsk')}
+      </label>
+      <button type="button" className={QUIET_BUTTON} onClick={manage}>
+        {tr('library.zotero.manage')}
+      </button>
+    </article>
   );
 }
 

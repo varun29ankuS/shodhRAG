@@ -5,16 +5,15 @@ import { Bell, Check, ExternalLink, Inbox as InboxIcon, RotateCcw, X } from 'luc
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
 import { removeWithUndo, undoLast } from '../../lib/undoToast';
+import { tr } from '../../i18n/tr';
 import { relativeTime } from '../../utils/time';
 import { InfoPopover } from '../../components/ui/InfoPopover';
 import { acceptSuggestion, errorText, rejectSuggestion } from '../memory/api';
 import { pendingRejections } from '../memory/rejecting';
-import { parseTarget, publishTarget } from '../agent/navigation';
 import { announceApproval } from './approvalBus';
-import { normalizeViewTab } from '../../lib/viewTabs';
+import { approvalGuard } from '../agent/approvalGuard';
 import type { ViewTab } from '../../lib/viewTabs';
-import { requestSettingsSection } from '../memory/navigation';
-import { parseConnectorTarget, requestConnectorPage } from '../connectors/navigation';
+import { NOTIFICATION_OPEN_EVENT, followNotification, openLink } from './openLink';
 import {
   CHOICE_LABEL,
   EMPTY_COPY,
@@ -27,6 +26,7 @@ import {
   focusZone,
   inboxCounts,
   inboxCommand,
+  isReviewWaiting,
   keyAction,
   keepSelection,
   moveSelection,
@@ -36,13 +36,16 @@ import {
   pointerDownCloses,
   requestGate,
   retryButton,
-  settingsSectionOf,
   tabItems,
 } from './model';
-import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate } from './model';
+import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate, SecondaryAction } from './model';
 import { repeatDecide, repeatGet, repeatSet } from '../tasks/repeatApi';
 import { whatsNewApi } from '../whatsNew/api';
-import { automationsApi } from '../automations/api';
+import { automationsApi, openNewAutomation } from '../automations/api';
+import { noticesApi } from '../notices/api';
+import { lineUnder, noticeOf, noticeWords, suggestionForm } from '../notices/model';
+import type { Notice } from '../notices/model';
+import { NoticeDetails } from '../notices/NoticeDetails';
 import { useWindowedList } from '../../hooks/useWindowedList';
 
 /** An item's height before it is measured, and the list's padding above and below (`p-1`). */
@@ -57,7 +60,8 @@ const ACTION =
 
 const CLOSED_PANEL: PanelNav = { open: false, tab: 'attention' };
 
-const PRIMARY_LABEL: Record<PrimaryAction, string> = { approve: 'Approve', accept: 'Accept', install: 'Install' };
+const PRIMARY_LABEL: Record<PrimaryAction, () => string> = { approve: () => 'Approve', accept: () => 'Accept', install: () => 'Install', yes: () => tr('shell.notices.yes') };
+const SECONDARY_LABEL: Record<SecondaryAction, () => string> = { deny: () => 'Deny', dismiss: () => 'Dismiss', no: () => tr('shell.notices.no') };
 
 /** Opened from the command palette ("Inbox"). */
 export const OPEN_INBOX_EVENT = 'shodh:open-inbox';
@@ -69,6 +73,11 @@ interface InboxButtonProps {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** The id a notice's item carries after its prefix (`notices/mod.rs::inbox_item`). */
+function noticeId(item: InboxItem): string {
+  return item.id.replace(/^notice:/, '');
 }
 
 function targetElement(target: EventTarget | null): Element | null {
@@ -149,6 +158,30 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     };
   }, [load]);
 
+  // A click on a desktop notification opens what the item's Open would.
+  const hostRef = useRef({ onNavigate, onOpenConversation });
+  useEffect(() => {
+    hostRef.current = { onNavigate, onOpenConversation };
+  });
+  useEffect(() => {
+    const follow = () =>
+      followNotification(invoke, {
+        onNavigate: view => {
+          nav({ type: 'close' });
+          hostRef.current.onNavigate(view);
+        },
+        onOpenConversation: id => {
+          nav({ type: 'close' });
+          hostRef.current.onOpenConversation(id);
+        },
+        openInbox: () => nav({ type: 'open' }),
+      }).catch(err => notify.error('The notification could not be opened', { description: errorText(err) }));
+    const unlisten = listen(NOTIFICATION_OPEN_EVENT, () => void follow());
+    // The click may have come before the page was there to hear it.
+    void unlisten.then(follow, follow);
+    return () => void unlisten.then(off => off());
+  }, []);
+
   // Opening lands on Attention (panelNav) and focuses its selected row.
   useEffect(() => {
     if (open) focusRowRef.current = true;
@@ -225,22 +258,9 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     });
 
   const openItem = (item: InboxItem) => {
-    const link = item.link;
-    if (!link) return;
-    const view = normalizeViewTab(link.view);
-    const target = parseTarget(link.target);
+    if (!item.link) return;
     nav({ type: 'close' });
-    if (target?.kind === 'conversation') {
-      onOpenConversation(target.conversationId);
-      return;
-    }
-    if (target) publishTarget(target);
-    // A connector's item opens its page, at the tab it names.
-    const connectorPage = view === 'connectors' ? parseConnectorTarget(link.target) : null;
-    if (connectorPage) requestConnectorPage(connectorPage);
-    const section = settingsSectionOf(item);
-    if (section) requestSettingsSection(section);
-    if (view) onNavigate(view);
+    openLink(item.link, item.kind, { onNavigate, onOpenConversation });
   };
 
   const run = async (item: InboxItem, action: () => Promise<unknown>, failure: string) => {
@@ -268,6 +288,8 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
 
   const primary = (item: InboxItem) => {
     const { primary: action } = actionsFor(item);
+    // The next item moves up under the pointer: a double click answers one.
+    if (action && !approvalGuard.answer(item.id, true)) return;
     if (action === 'approve') {
       decide(item, true);
     } else if (action === 'accept') {
@@ -276,7 +298,16 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     } else if (action === 'install') {
       // The scan reader is installed with the search models: only its files are missing.
       void run(item, () => invoke('install_search_models'), 'The scan reader was not installed');
+    } else if (action === 'yes') {
+      void run(item, () => noticesApi.accept(noticeId(item)), tr('shell.notices.notDone'));
     }
+  };
+
+  // The suggestion in the automations' own editor; saving it there is the Yes.
+  const change = (notice: Notice) => {
+    if (notice.facts.kind !== 'suggested_automation') return;
+    nav({ type: 'close' });
+    openNewAutomation(suggestionForm(notice.id, notice.facts));
   };
 
   // Answer a repeating task's question, or resume one on hold (saving its repeat again).
@@ -323,14 +354,15 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       decide(item, false);
       return;
     }
-    if (action !== 'dismiss') return;
+    if (action === null) return;
     const suggestionId = item.kind === 'memory' ? str(item.data.suggestionId) : null;
     // A dismissed suggestion is still pending until the undo window ends: Settings →
     // Memory's batch accept leaves it out meanwhile (shared ids).
+    const notice = noticeOf(item);
     const rejection = suggestionId ? pendingRejections.around(suggestionId, () => rejectSuggestion(suggestionId)) : null;
     removeWithUndo({
       message: item.kind === 'memory' ? 'Suggestion dismissed' : 'Removed from the Inbox',
-      description: item.title,
+      description: notice ? noticeWords(notice.facts, Date.now()).title : item.title,
       hide: () => {
         hide(item.id, true);
         rejection?.hide();
@@ -341,7 +373,13 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       },
       commit: async () => {
         if (rejection) await rejection.commit();
-        else await invoke('inbox_dismiss', { id: item.id });
+        else if (item.kind === 'notice') await noticesApi.dismiss(noticeId(item));
+        else {
+          await invoke('inbox_dismiss', { id: item.id });
+          // A result dismissed here was read here: its row says what it came to.
+          const automationId = item.kind === 'automation' ? str(item.data.jobId) : null;
+          if (automationId) noticesApi.opened(automationId);
+        }
         await load();
         hide(item.id, false);
       },
@@ -431,7 +469,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
             <h2 id={headingId} className="m-0 text-small font-semibold text-shodh-text">Inbox</h2>
             <InfoPopover label="Why is this here?" title="Why is this here?">
               {INBOX_TABS.map(t => (
-                <p key={t} className="m-0 mt-2 text-small text-shodh-text-secondary">{TAB_RULES[t]}</p>
+                <p key={t} className="m-0 mt-2 text-small text-shodh-text-secondary">{t === 'attention' ? `${TAB_RULES[t]} ${tr('shell.inbox.fromTodaysReview')}` : TAB_RULES[t]}</p>
               ))}
             </InfoPopover>
           </header>
@@ -532,6 +570,10 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                   const disabled = busy === item.id;
                   // An item with one-click answers opens from its row: the answers need the width.
                   const showOpen = item.link !== null && !actions.choices;
+                  const review = isReviewWaiting(item);
+                  const notice = noticeOf(item);
+                  const { title, detail } = notice ? noticeWords(notice.facts, Date.now()) : item;
+                  const under = notice && lineUnder(notice.facts);
                   return (
                     <li
                       key={row.key}
@@ -555,14 +597,20 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                       >
                         <span className={cn('mt-1 w-2 h-2 rounded-full shrink-0', tone.dot)} aria-hidden="true" />
                         <span className="min-w-0 flex-1 flex flex-col gap-0.5">
-                          <span className="text-small font-medium text-shodh-text break-words">{item.title}</span>
+                          <span className="text-small font-medium text-shodh-text break-words">{title}</span>
                           <span className="text-caption text-shodh-text-muted break-words">
-                            <span className={tone.text}>{STATUS_LABEL[item.status]}</span>
-                            {item.detail ? ` · ${item.detail}` : ''}
+                            {notice ? detail : (
+                              <>
+                                <span className={tone.text}>{STATUS_LABEL[item.status]}</span>
+                                {detail ? ` · ${detail}` : ''}
+                              </>
+                            )}
                             {item.updatedAt ? ` · ${relativeTime(item.updatedAt)}` : ''}
                           </span>
+                          {under && <span className="text-caption text-shodh-text-secondary break-words" data-testid="brief-line">{under}</span>}
                         </span>
                       </button>
+                      {notice && <NoticeDetails notice={notice} tabbable={isSelected} onOpen={link => openItem({ ...item, link })} />}
                       {(actions.primary || actions.secondary || actions.choices || showOpen) && (
                         <div className="flex flex-nowrap items-center gap-1.5 ps-4 min-w-0">
                           {actions.choices?.map((choice, i) => (
@@ -592,7 +640,18 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               className={cn(ACTION, 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover', FOCUS_RING)}
                             >
                               <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                              {PRIMARY_LABEL[actions.primary]}
+                              {PRIMARY_LABEL[actions.primary]()}
+                            </button>
+                          )}
+                          {notice && actions.change && (
+                            <button
+                              type="button"
+                              tabIndex={isSelected ? 0 : -1}
+                              disabled={disabled}
+                              onClick={() => change(notice)}
+                              className={cn(ACTION, 'border border-shodh-border text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
+                            >
+                              {tr('shell.notices.change')}
                             </button>
                           )}
                           {actions.secondary && (
@@ -604,7 +663,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               className={cn(ACTION, 'border border-shodh-border text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
                             >
                               <X className="w-3.5 h-3.5" aria-hidden="true" />
-                              {actions.secondary === 'deny' ? 'Deny' : 'Dismiss'}
+                              {SECONDARY_LABEL[actions.secondary]()}
                             </button>
                           )}
                           {showOpen && (
@@ -612,10 +671,16 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               type="button"
                               tabIndex={isSelected ? 0 : -1}
                               onClick={() => openItem(item)}
-                              className={cn(ACTION, 'text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
+                              className={cn(
+                                ACTION,
+                                review
+                                  ? 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover'
+                                  : 'text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text',
+                                FOCUS_RING,
+                              )}
                             >
-                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                              Open
+                              {!review && <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />}
+                              {review ? tr('shell.inbox.review') : 'Open'}
                             </button>
                           )}
                         </div>

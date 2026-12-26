@@ -4,7 +4,7 @@ import IssuesView from '../issues/IssuesView';
 import { issuesRequestOf, peekIssuesRequest, requestIssues, subscribeIssuesRequest } from '../issues/location';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
 import { cn } from '../../lib/utils';
-import { useChatSession } from '../ask/ChatSessionContext';
+import { useChatShell } from '../ask/ChatSessionContext';
 import { StaleNotice } from '../../components/ui/StaleNotice';
 import { freshness } from '../../lib/freshness';
 import TasksCalendar from './TasksCalendar';
@@ -79,7 +79,7 @@ export default function TasksView() {
 
 function TasksLayouts() {
   const [mode, setMode] = useState<TasksMode>(readMode);
-  const { navigation } = useChatSession();
+  const { navigation } = useChatShell();
   const { tasks, events, error, refresh } = useTasksStore();
   // Each layout shows its own error when it has nothing to show; over a list
   // kept from an earlier read, a failed refresh is said here (lib/freshness).

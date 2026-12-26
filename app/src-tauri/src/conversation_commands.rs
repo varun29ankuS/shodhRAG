@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use shodh_rag::harness::modes::AgentMode;
 use std::path::{Path, PathBuf};
@@ -171,6 +171,142 @@ struct ConversationsFile {
     conversations: Vec<ConversationRecord>,
 }
 
+/// A recent conversation as the start screen reads it ([`crate::today_brief`]): when it
+/// changed and its answers' transcripts, without its text.
+#[derive(Debug, Clone)]
+pub struct ConversationOutline {
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<MessageOutline>,
+    pub updated_at: DateTime<Utc>,
+    /// It is an automation run's conversation.
+    pub automation: bool,
+}
+
+/// A message of a [`ConversationOutline`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct MessageOutline {
+    pub id: String,
+    pub role: String,
+    pub transcript: Option<serde_json::Value>,
+}
+
+/// The conversations file with each conversation's messages left as they are written.
+#[derive(Deserialize)]
+struct OutlinesFile<'a> {
+    #[serde(borrow)]
+    conversations: Vec<OutlineHead<'a>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutlineHead<'a> {
+    id: String,
+    title: String,
+    updated_at: String,
+    workspace_id: Option<String>,
+    source: Option<serde::de::IgnoredAny>,
+    automation: Option<serde::de::IgnoredAny>,
+    seed: Option<serde::de::IgnoredAny>,
+    about_file: Option<serde::de::IgnoredAny>,
+    #[serde(borrow)]
+    messages: &'a serde_json::value::RawValue,
+}
+
+/// The user's own conversations in the file's `text` updated since `since`; only their
+/// messages are parsed. A connector's conversation is left out.
+fn outlines_in(text: &str, since: DateTime<Utc>) -> Result<Vec<ConversationOutline>, String> {
+    let file: OutlinesFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for head in file.conversations {
+        let Ok(updated_at) = DateTime::parse_from_rfc3339(&head.updated_at) else {
+            continue;
+        };
+        let updated_at = updated_at.with_timezone(&Utc);
+        if head.source.is_some() || updated_at < since {
+            continue;
+        }
+        out.push(ConversationOutline {
+            id: head.id,
+            title: head.title,
+            messages: serde_json::from_str(head.messages.get()).map_err(|e| e.to_string())?,
+            updated_at,
+            automation: head.automation.is_some(),
+        });
+    }
+    Ok(out)
+}
+
+/// The question a conversation of the user's began with, in the words they typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub conversation_id: String,
+    pub message_id: String,
+    pub workspace_id: Option<String>,
+    pub text: String,
+    pub at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+struct AskedMessage {
+    id: String,
+    role: String,
+    content: String,
+    timestamp: String,
+    metadata: Option<serde_json::Value>,
+}
+
+/// The [`Question`]s in the file's `text` of conversations updated since `since`. Only words
+/// the user typed by themselves: not of a connector's conversation or one continued from it,
+/// not an automation's run, not one about a file, and not a message with anything attached
+/// or that the app composed (both are marked in its `metadata`).
+fn questions_in(text: &str, since: DateTime<Utc>) -> Result<Vec<Question>, String> {
+    let file: OutlinesFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for head in file.conversations {
+        let recent = DateTime::parse_from_rfc3339(&head.updated_at)
+            .is_ok_and(|at| at.with_timezone(&Utc) >= since);
+        if !recent
+            || head.source.is_some()
+            || head.automation.is_some()
+            || head.seed.is_some()
+            || head.about_file.is_some()
+        {
+            continue;
+        }
+        let messages: Vec<AskedMessage> =
+            serde_json::from_str(head.messages.get()).map_err(|e| e.to_string())?;
+        let Some(first) = messages.into_iter().find(|m| m.role == "user") else {
+            continue;
+        };
+        let plain = match &first.metadata {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Object(marks)) => marks.is_empty(),
+            Some(_) => false,
+        };
+        let Ok(at) = DateTime::parse_from_rfc3339(&first.timestamp) else {
+            continue;
+        };
+        if plain {
+            out.push(Question {
+                conversation_id: head.id,
+                message_id: first.id,
+                workspace_id: head.workspace_id,
+                text: first.content,
+                at: at.with_timezone(&Utc),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// When the conversations file was last written, and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
 pub const CONVERSATIONS_FILE: &str = "conversations.json";
 
 /// Serialises every read-modify-write of the conversations file (UI saves
@@ -240,6 +376,35 @@ impl ConversationStore {
         self.read_unlocked().map(|loaded| loaded.value)
     }
 
+    /// What the start screen reads of the user's own conversations updated since `since`
+    /// ([`ConversationOutline`]); the messages of the others are not parsed. A damaged file
+    /// is read from its backup as [`Self::load`] does, which is what reports it.
+    pub fn outlines(&self, since: DateTime<Utc>) -> Result<Vec<ConversationOutline>, String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        durable_file::read_with_backup(&self.path, |text| outlines_in(text, since), Vec::new)
+            .map(|loaded| loaded.value)
+            .map_err(|e| format!("The saved conversations could not be read: {e}"))
+    }
+
+    /// What the user's own conversations updated since `since` began with (see
+    /// [`questions_in`]).
+    pub fn questions(&self, since: DateTime<Utc>) -> Result<Vec<Question>, String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        durable_file::read_with_backup(&self.path, |text| questions_in(text, since), Vec::new)
+            .map(|loaded| loaded.value)
+            .map_err(|e| format!("The saved conversations could not be read: {e}"))
+    }
+
+    /// The conversations file as it is now: a different stamp means it was written since.
+    /// `None` when it was never saved, or its time cannot be read.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        let meta = std::fs::metadata(&self.path).ok()?;
+        Some(FileStamp {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+        })
+    }
+
     /// Apply `change` and save. Nothing is written when it fails, or when
     /// the saved conversations cannot be read.
     pub fn update<R>(
@@ -266,6 +431,20 @@ impl ConversationStore {
         };
         self.write_unlocked(conversations, &origin)?;
         Ok(Some(result))
+    }
+
+    /// Deletes a conversation, from the copy kept before the last save too: what was said in
+    /// it (the text of an email a prompt showed, for one) is not to be found there after.
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _guard = CONVERSATIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Loaded {
+            value: mut conversations,
+            origin,
+        } = self.read_unlocked()?;
+        conversations.retain(|c| c.id != id);
+        self.write_unlocked(conversations.clone(), &origin)?;
+        // What was just written becomes the backup.
+        self.write_unlocked(conversations, &Origin::Main)
     }
 }
 
@@ -637,10 +816,7 @@ pub async fn save_conversation_messages(
 
 #[tauri::command]
 pub async fn delete_conversation(app: AppHandle, conversation_id: String) -> Result<(), String> {
-    store(&app)?.update(|conversations| {
-        conversations.retain(|c| c.id != conversation_id);
-        Ok(())
-    })?;
+    store(&app)?.delete(&conversation_id)?;
     // Code mode's scratch folder for the conversation (its commands' home
     // and temporary files) goes with it. A file a running program still
     // holds can keep it from going; the conversation is deleted anyway.
@@ -739,6 +915,57 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.load().unwrap()[0].focus_threads, record.focus_threads);
+    }
+
+    #[test]
+    fn only_what_the_user_typed_to_begin_a_chat_of_their_own_is_a_question() {
+        let chat = |id: &str, more: serde_json::Value, message: serde_json::Value| {
+            let mut first = serde_json::json!({"id": "m1", "role": "user",
+                "content": format!("what {id} asks"), "timestamp": "2026-12-14T09:00:00Z"});
+            for (key, value) in message.as_object().unwrap() {
+                first[key] = value.clone();
+            }
+            let later = serde_json::json!({"id": "m2", "role": "user", "content": "go on",
+                "timestamp": "2026-12-14T09:05:00Z"});
+            let mut chat = serde_json::json!({"id": id, "title": "T",
+                "messages": [first, later], "createdAt": "2026-12-14T09:00:00Z",
+                "updatedAt": "2026-12-14T09:05:00Z", "pinned": false});
+            for (key, value) in more.as_object().unwrap() {
+                chat[key] = value.clone();
+            }
+            chat
+        };
+        let none = || serde_json::json!({});
+        let file = serde_json::json!({"conversations": [
+            chat("plain", serde_json::json!({"workspaceId": "w1"}), none()),
+            chat("slack", serde_json::json!({"source": {"kind": "slack"}}), none()),
+            chat("run", serde_json::json!({"automation": {"id": "a", "name": "A"}}), none()),
+            chat("seeded", serde_json::json!({"seed": {"any": 1}}), none()),
+            chat("file", serde_json::json!({"aboutFile": {"any": 1}}), none()),
+            chat("old", serde_json::json!({"updatedAt": "2026-10-01T00:00:00Z"}), none()),
+            chat("composed", none(), serde_json::json!({"metadata": {"composedBy": "x"}})),
+            chat("bare", none(), serde_json::json!({"metadata": {}})),
+        ]})
+        .to_string();
+        let since = DateTime::parse_from_rfc3339("2026-12-01T00:00:00Z").unwrap();
+        let found = questions_in(&file, since.with_timezone(&Utc)).unwrap();
+        let of: Vec<(&str, &str, Option<&str>)> = found
+            .iter()
+            .map(|q| {
+                (
+                    q.conversation_id.as_str(),
+                    q.text.as_str(),
+                    q.workspace_id.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            of,
+            [
+                ("plain", "what plain asks", Some("w1")),
+                ("bare", "what bare asks", None),
+            ]
+        );
     }
 
     #[test]
@@ -851,6 +1078,31 @@ mod tests {
             std::fs::read(kept_aside).unwrap(),
             &full.as_bytes()[..full.len() / 2]
         );
+    }
+
+    #[test]
+    fn deleting_a_conversation_leaves_the_email_a_prompt_showed_in_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::in_dir(dir.path());
+        add(&store, "c1").unwrap();
+        add(&store, "c2").unwrap();
+        let mut answer = message("a1", "assistant", "");
+        answer.transcript = Some(serde_json::json!({
+            "steps": { "s1": { "approval": { "preview": { "email": { "text": "the private words" } } } } }
+        }));
+        store.append_turn("c1", answer).unwrap();
+        let path = dir.path().join(CONVERSATIONS_FILE);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("the private words"));
+
+        store.delete("c1").unwrap();
+        assert_eq!(ids(&store.load().unwrap()), ["c2"]);
+        for file in std::fs::read_dir(dir.path()).unwrap() {
+            let file = file.unwrap().path();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("the private words"), "{}", file.display());
+        }
     }
 
     #[test]

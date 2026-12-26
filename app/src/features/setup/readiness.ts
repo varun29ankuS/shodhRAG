@@ -64,6 +64,7 @@ export interface RuntimeStatusInput {
 export interface RuntimeProgressInput {
   downloaded: number;
   total: number | null;
+  waiting: boolean;
 }
 
 /** What the answer engine side of setup knows (the runtime provider's state). */
@@ -102,7 +103,7 @@ function searchPart(input: SearchInput): PartView {
   if (input.installing) {
     const fraction = installFraction(input.progress);
     const detail = input.progress && input.progress.overallTotal > 0
-      ? `Downloading · ${formatMegabytes(input.progress.overallBytes)} of ${formatMegabytes(input.progress.overallTotal)}`
+      ? `${input.progress.phase === 'waiting' ? 'Reconnecting' : 'Downloading'} · ${formatMegabytes(input.progress.overallBytes)} of ${formatMegabytes(input.progress.overallTotal)}`
       : 'Starting the download…';
     const remaining = input.progress
       ? Math.max(0, input.progress.overallTotal - input.progress.overallBytes)
@@ -139,11 +140,12 @@ function runtimePart(input: RuntimeInput): PartView {
     const total = input.progress?.total ?? size;
     const downloaded = input.progress?.downloaded ?? 0;
     const fraction = input.progress && total && total > 0 ? Math.min(1, Math.max(0, downloaded / total)) : null;
+    const doing = input.progress?.waiting ? 'Reconnecting' : 'Downloading';
     const detail = !input.progress
       ? 'Starting the download…'
       : total
-        ? `Downloading · ${formatMegabytes(downloaded)} of ${formatMegabytes(total)}`
-        : `Downloading · ${formatMegabytes(downloaded)}`;
+        ? `${doing} · ${formatMegabytes(downloaded)} of ${formatMegabytes(total)}`
+        : `${doing} · ${formatMegabytes(downloaded)}`;
     return { ...base, state: 'installing', fraction, detail, remainingBytes: total ? Math.max(0, total - downloaded) : 0 };
   }
   if (!input.status) {

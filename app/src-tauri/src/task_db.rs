@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use shodh_rag::audit::{open_shared_connection, AuditKey, SharedConnection};
 
 use crate::calendar_store::{Owner, OwnerKind, SubTask, TodoItem};
+use crate::review::FindingMove;
 
 /// The key of tasks with no workspace.
 pub const NO_WORKSPACE_KEY: &str = "TASK";
@@ -35,6 +36,28 @@ pub const MAX_KEY_CHARS: usize = 5;
 const LABEL_COLORS: [&str; 8] = [
     "#5e6ad2", "#26b5ce", "#4cb782", "#f2c94c", "#f2994a", "#eb5757", "#bb87fc", "#95a2b3",
 ];
+
+/// What the reference of a change made from the daily review starts with, before its run.
+pub const REVIEW_REF: &str = "review:";
+
+/// What is written together with a change of tasks, or not at all: a link made or removed,
+/// or a suggestion of the daily review decided. A `blocks` link is made with
+/// [`TaskDb::link`] instead, which looks for a circle first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveEdit {
+    Link {
+        task_id: String,
+        kind: &'static str,
+        target: String,
+    },
+    Unlink {
+        task_id: String,
+        kind: &'static str,
+        target: String,
+    },
+    /// Refuses the whole change when the suggestion was decided otherwise meanwhile.
+    Finding(FindingMove),
+}
 
 /// Who made a change of a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +83,10 @@ impl Actor {
     /// The user, on a paired phone (`reference`: the phone's name as paired).
     pub fn phone(reference: Option<String>) -> Self {
         Self::of("phone", reference)
+    }
+    /// The user, applying what the daily review `run_id` suggested.
+    pub fn user_from_review(run_id: &str) -> Self {
+        Self::of("user", Some(format!("{REVIEW_REF}{run_id}")))
     }
     /// The app itself (a reminder that rang, a deleted workspace).
     pub fn system() -> Self {
@@ -250,12 +277,72 @@ fn record(
     Ok(())
 }
 
+/// Links two tasks, recording it on `task_id`.
+fn add_link(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    kind: &str,
+    target: &str,
+    actor: &Actor,
+    at: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO task_link (task_id, kind, target, created_at, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![task_id, kind, target, at, actor.kind],
+    )?;
+    record(
+        tx,
+        task_id,
+        actor,
+        "link",
+        &Value::Null,
+        &json!({ "kind": kind, "target": target }),
+        at,
+    )
+}
+
+/// Removes a link, recording it on `task_id`; refused when there is none.
+fn remove_link(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    kind: &str,
+    target: &str,
+    actor: &Actor,
+    at: &str,
+) -> Result<(), WriteError> {
+    let removed = tx.execute(
+        "DELETE FROM task_link WHERE task_id = ?1 AND kind = ?2 AND target = ?3",
+        params![task_id, kind, target],
+    )?;
+    if removed == 0 {
+        return Err(WriteError::Refused(
+            "Those tasks are not linked that way.".to_string(),
+        ));
+    }
+    record(
+        tx,
+        task_id,
+        actor,
+        "unlink",
+        &json!({ "kind": kind, "target": target }),
+        &Value::Null,
+        at,
+    )?;
+    Ok(())
+}
+
 impl TaskDb {
     /// Opens the tasks of `shodh.db` at `path`, applying pending migrations.
     pub fn open(path: &Path, key: Option<&AuditKey>) -> Result<Self, String> {
         Ok(Self {
             conn: open_shared_connection(path, key).map_err(db_error)?,
         })
+    }
+
+    /// The connection, for the tables that hang on the tasks (the daily review's).
+    pub(crate) fn connection(&self) -> &SharedConnection {
+        &self.conn
     }
 
     /// Every task, in the calendar's order.
@@ -331,16 +418,18 @@ impl TaskDb {
 
     /// Writes what a change did: `before` is the calendar's tasks as loaded, `after` as the
     /// change left them. New tasks are numbered, projects and labels are made as named,
-    /// and `after` is given the ids and keys it was stored with. One transaction.
+    /// and `after` is given the ids and keys it was stored with. `links` are made or removed
+    /// with them. One transaction.
     pub fn save(
         &self,
         before: &[TodoItem],
         after: &mut [TodoItem],
         actor: &Actor,
+        edits: &[SaveEdit],
     ) -> Result<(), String> {
         let at = now();
         self.conn
-            .write(|tx| -> rusqlite::Result<()> {
+            .write(|tx| -> Result<(), WriteError> {
                 let kept: HashSet<&str> = after.iter().map(|t| t.id.as_str()).collect();
                 for gone in before.iter().filter(|t| !kept.contains(t.id.as_str())) {
                     delete_task(tx, &gone.id)?;
@@ -366,9 +455,31 @@ impl TaskDb {
                     }
                     store_task(tx, task, position, previous.map(|(_, t)| t), actor, &at)?;
                 }
+                for edit in edits {
+                    match edit {
+                        SaveEdit::Link {
+                            task_id,
+                            kind,
+                            target,
+                        } => add_link(tx, task_id, kind, target, actor, &at)?,
+                        SaveEdit::Unlink {
+                            task_id,
+                            kind,
+                            target,
+                        } => remove_link(tx, task_id, kind, target, actor, &at)?,
+                        SaveEdit::Finding(finding) => {
+                            if !finding.write(tx)? {
+                                return Err(WriteError::Refused(
+                                    "That suggestion changed meanwhile, so nothing was written."
+                                        .to_string(),
+                                ));
+                            }
+                        }
+                    }
+                }
                 Ok(())
             })
-            .map_err(db_error)
+            .map_err(String::from)
     }
 
     /// Imports the tasks of the calendar file, keeping their ids and their order after the
@@ -510,22 +621,7 @@ impl TaskDb {
         self.check_link(task_id, kind, target)?;
         let at = now();
         self.conn
-            .write(|tx| -> rusqlite::Result<()> {
-                tx.execute(
-                    "INSERT OR IGNORE INTO task_link (task_id, kind, target, created_at, created_by)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![task_id, kind, target, at, actor.kind],
-                )?;
-                record(
-                    tx,
-                    task_id,
-                    actor,
-                    "link",
-                    &Value::Null,
-                    &json!({ "kind": kind, "target": target }),
-                    &at,
-                )
-            })
+            .write(|tx| add_link(tx, task_id, kind, target, actor, &at))
             .map_err(db_error)
     }
 
@@ -1384,27 +1480,7 @@ impl TaskDb {
     ) -> Result<(), String> {
         let at = now();
         self.conn
-            .write(|tx| -> Result<(), WriteError> {
-                let removed = tx.execute(
-                    "DELETE FROM task_link WHERE task_id = ?1 AND kind = ?2 AND target = ?3",
-                    params![task_id, kind, target],
-                )?;
-                if removed == 0 {
-                    return Err(WriteError::Refused(
-                        "Those tasks are not linked that way.".to_string(),
-                    ));
-                }
-                record(
-                    tx,
-                    task_id,
-                    actor,
-                    "unlink",
-                    &json!({ "kind": kind, "target": target }),
-                    &Value::Null,
-                    &at,
-                )?;
-                Ok(())
-            })
+            .write(|tx| remove_link(tx, task_id, kind, target, actor, &at))
             .map_err(String::from)
     }
 

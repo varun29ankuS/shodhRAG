@@ -162,6 +162,19 @@ export function testMessage(result: TestResult): string {
     : 'Sent. It should appear in the corner of your screen or in the notification centre.';
 }
 
+/** Whether the system shows Shodh's notifications, as far as it says (`notifications.rs::Allowed`). */
+export type SystemStatus = 'on' | 'off' | 'unknown';
+
+/** Asks the system; `unknown` when it does not say (Linux never does). */
+export async function systemStatus(call: Invoke): Promise<SystemStatus> {
+  try {
+    const status = await call<unknown>('notification_status');
+    return status === 'on' || status === 'off' ? status : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
 /** Opens the system's notification settings (only on the user's click). */
 export function openSystemNotificationSettings(call: Invoke): Promise<void> {
   return call<void>('open_notification_settings');

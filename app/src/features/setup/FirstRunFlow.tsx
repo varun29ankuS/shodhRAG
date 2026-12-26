@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, Check, CheckCircle2, FolderPlus, Loader2, Lock, MessageCircle, Quote, Search } from 'lucide-react';
 import { useModelPicker } from '../modelPicker/modelApi';
 import { ConnectPanel } from '../modelPicker/ConnectPanel';
+import { BuiltInModelCard } from '../builtinModel/BuiltInModelCard';
 import { ModelPicks } from '../modelPicker/ModelPicks';
 import { cn } from '../../lib/utils';
 import { ENTER_TRANSITION, EXIT_TRANSITION } from '../../lib/motion';
@@ -330,7 +331,7 @@ function ModelStep({ llmStatus, ...props }: StepProps & { llmStatus: FirstRunFlo
       <div className="flex flex-col gap-1">
         <StepHeading {...props}>Choose the model that answers</StepHeading>
         <p className="text-small text-shodh-text-muted">
-          Connect a model to write the answers.</p>
+          Download one, or connect your own.</p>
       </div>
       {llmStatus.connected && (
         <p role="status" className="flex items-center gap-2 p-3 rounded-xl bg-shodh-success-soft text-small text-shodh-text">
@@ -341,6 +342,7 @@ function ModelStep({ llmStatus, ...props }: StepProps & { llmStatus: FirstRunFlo
           </span>
         </p>
       )}
+      <BuiltInModelCard className="rounded-xl border border-shodh-border p-4" />
       <div className="rounded-xl border border-shodh-border p-4">
         <ConnectPanel picker={picker} />
       </div>

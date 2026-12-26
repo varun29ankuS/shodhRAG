@@ -821,7 +821,6 @@ impl TableState {
             manager: self.inner.manager.clone(),
             config: self.inner.config.clone(),
             api_keys: self.inner.api_keys.clone(),
-            custom_model_path: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1119,12 +1118,12 @@ async fn announce_end(
     };
     let (s, table, id) = (store, job.table_id.clone(), job.id.clone());
     let read = blocking(move || Ok((s.table(&table)?, s.fill_job(&id)?))).await;
-    let (name, last_error) = match read {
-        Ok((table, job)) => (
-            table.map(|t| t.name).unwrap_or_default(),
-            job.and_then(|j| j.last_error),
-        ),
-        Err(_) => (String::new(), None),
+    let (name, workspace_id, last_error) = match read {
+        Ok((table, job)) => {
+            let (name, workspace_id) = table.map(|t| (t.name, t.workspace_id)).unwrap_or_default();
+            (name, workspace_id, job.and_then(|j| j.last_error))
+        }
+        Err(_) => (String::new(), String::new(), None),
     };
     let end = TableRunEnd {
         outcome,
@@ -1151,7 +1150,7 @@ async fn announce_end(
             return;
         }
     }
-    announce_table(app, notice);
+    announce_table(app, &job.table_id, &workspace_id, notice);
 }
 
 async fn blocking<T, F>(job: F) -> TableResult<T>
@@ -1581,6 +1580,7 @@ pub async fn fill_start(
     check_planned_calls(planned_calls)?;
     let runner = tables.runner().await?;
     let job = runner.start(&table_id, planned_calls).await?;
+    crate::notifications::table_answered(&app, &table_id);
     let hold = job_hold(tables.store().await?, &job.id).await?;
     let calls_today = tables.calls_today().await?;
     let scheduler = tables.inner.scheduler.clone();
@@ -1628,6 +1628,7 @@ pub async fn fill_cancel(
         });
     };
     let job = cancel_job(store.clone(), &active.id).await?;
+    crate::notifications::table_answered(&app, &table_id);
     let hold = job_hold(store, &active.id).await?;
     emit_changed(&app, &table_id);
     Ok(FillCancel {

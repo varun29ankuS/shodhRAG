@@ -70,11 +70,14 @@ import { applyFolderSync, applyFolderSyncProgress, applyLibraryChange, cancelled
 import { explainFailure } from './features/library/indexingAdvice';
 import type { FolderSyncOutcome, FolderSyncProgress, LibraryChange, LibrarySource } from './features/library/sources';
 import { addableFolders, indexedFilePaths, librarySourcesChip, nativePath, NOT_ADDED_REASON, reconcileSources, searchedSources } from './features/library/reconcile';
+import { ZOTERO_SOURCE, readZoteroInAsk, saveZoteroInAsk, splitZotero, type ZoteroHoldings } from './features/library/zoteroSource';
 import type { FileNode } from './features/library/fileTree';
 import { errorMessage as searchErrorMessage } from './features/setup/searchModels';
 import Sidebar from './components/shell/Sidebar';
 import { ConversationDock } from './components/shell/ConversationDock';
 import { DockBridge } from './features/dock/useDockBridge';
+import { VoiceHost } from './features/voice/VoiceHost';
+import { MailSky } from './features/agent/MailSky';
 import { useDockLayerActive } from './features/dock/layerState';
 import { useSidePaneWidth } from './lib/sidePane';
 import { MODEL_CHANGED_EVENT } from './features/modelPicker/modelApi';
@@ -84,9 +87,11 @@ import { isBlankConversation } from './lib/conversationGroups';
 import type { ViewTab } from './lib/viewTabs';
 import { useTheme } from './contexts/ThemeContext';
 import { useSidebar } from './contexts/SidebarContext';
+import { useOpenedResult } from './features/notices/useOpenedResult';
 import { useQueuedQuestionSender } from './features/setup/useQueuedQuestion';
 import { useTextSizeShortcuts } from './hooks/useTextSize';
-import { ChatSessionProvider, useChatSession } from './features/ask/ChatSessionContext';
+import { ChatSessionProvider, useChatShell } from './features/ask/ChatSessionContext';
+import type { ChatMessage } from './features/ask/types';
 import { WorkspaceProvider, useWorkspaces } from './features/workspaces/WorkspaceContext';
 import { scopeChip, sourceSummary, workspaceForNewChat } from './features/workspaces/model';
 import { useSearchAll } from './features/ask/searchAllStore';
@@ -199,7 +204,6 @@ function AppSplitView() {
     deleteConversation,
     pinConversation,
     updateConversationMeta,
-    messages,
     appendMessage,
     appendMessageTo,
     updateMessage,
@@ -210,8 +214,9 @@ function AppSplitView() {
     noteViewOpened,
     streamingConversationId,
     sideRun,
-  } = useChatSession();
+  } = useChatShell();
   // A question asked before Shodh was ready goes out once it is, whichever view is open.
+  useOpenedResult(activeConversation?.automation?.id ?? null, activeConversationId);
   useQueuedQuestionSender(activeConversationId, streamingConversationId !== null || sideRun !== null);
 
   // Workspaces: the sidebar groups chats by them, new chats start in the current one.
@@ -393,6 +398,19 @@ function AppSplitView() {
   // folders above so the Library never contradicts what answers cite. Read
   // once the index is open and again after each indexing run or removal.
   const [indexedFiles, setIndexedFiles] = useState<string[]>([]);
+  /** What the index holds from Zotero, kept apart: its files are in no folder here. */
+  const [zoteroHoldings, setZoteroHoldings] = useState<ZoteroHoldings | null>(null);
+  const [zoteroInAsk, setZoteroInAsk] = useState(readZoteroInAsk);
+  const toggleZotero = useCallback(() => {
+    setZoteroInAsk(now => {
+      saveZoteroInAsk(!now);
+      return !now;
+    });
+  }, []);
+  const askSources = useMemo(
+    () => (zoteroHoldings ? [...sources, { id: ZOTERO_SOURCE, name: 'Zotero', selected: zoteroInAsk, status: 'ready' }] : sources),
+    [sources, zoteroHoldings, zoteroInAsk],
+  );
   /** Whether the list has been read (first-run waits for it). */
   const [indexedLoad, setIndexedLoad] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const indexedReadRef = useRef(0);
@@ -402,12 +420,15 @@ function AppSplitView() {
       const docs = await invoke<unknown>('list_indexed_sources');
       if (read !== indexedReadRef.current) return;
       // Shown as the file system spells them; compared case-insensitively.
-      setIndexedFiles(indexedFilePaths(docs));
+      const { others, zotero } = splitZotero(docs);
+      setIndexedFiles(indexedFilePaths(others));
+      setZoteroHoldings(zotero);
       setIndexedLoad('loaded');
     } catch (error) {
       if (read !== indexedReadRef.current) return;
       console.error('The indexed files could not be listed:', error);
       setIndexedFiles([]);
+      setZoteroHoldings(null);
       setIndexedLoad('failed');
     }
   }, []);
@@ -450,8 +471,9 @@ function AppSplitView() {
     () => searchedSources(
       scopeKey ? scopeKey.split('\u0000').map(entry => ({ selected: entry[0] === '1', path: entry.slice(1) })) : [],
       indexedLoad === 'loaded' ? indexedFiles : null,
+      zoteroHoldings && { files: zoteroHoldings.files, selected: zoteroInAsk },
     ),
-    [scopeKey, indexedFiles, indexedLoad],
+    [scopeKey, indexedFiles, indexedLoad, zoteroHoldings, zoteroInAsk],
   );
   // The home folder: it and the folders holding it are never added for the user.
   const [homePath, setHomePath] = useState<string | null>(null);
@@ -1462,7 +1484,7 @@ function AppSplitView() {
   };
 
   /** Save the conversation as Markdown where the user picks. */
-  const exportChat = async () => {
+  const exportChat = async (messages: readonly ChatMessage[]) => {
     try {
       const md = messages.map(m =>
         `**${m.role === 'user' ? 'You' : 'Shodh'}** (${new Date(m.timestamp || Date.now()).toLocaleString()}):\n\n${m.content}`
@@ -1644,8 +1666,7 @@ function AppSplitView() {
               <ChatActionsMenu
                 conversationId={activeConversationId}
                 conversationTitle={activeConversation?.title ?? ''}
-                messages={messages}
-                onExport={messages.length > 0 ? () => void exportChat() : null}
+                onExport={messages => void exportChat(messages)}
               />
             )}
             {viewTab === 'ask' && activeConversationId && (
@@ -1896,10 +1917,11 @@ function AppSplitView() {
           {/* Ask Tab */}
           {viewTab === 'ask' && (
             <AskView
-              sources={sources}
+              sources={askSources}
               searched={searched}
               llmStatus={llmStatus}
               onNavigate={setActiveTab}
+              onAddFolder={() => void handleAddSource()}
               onPickImage={handlePickImage}
               onPasteImage={image => void handlePasteImage(image)}
               draftRequest={askDraft}
@@ -1978,6 +2000,9 @@ function AppSplitView() {
               onAskAboutFile={handleAskAboutFile}
               onFileCount={handleFileCount}
               focusedSourceId={focusedSourceId}
+              zotero={zoteroHoldings}
+              zoteroInAsk={zoteroInAsk}
+              onToggleZotero={toggleZotero}
               unlisted={reconciliation}
               addableFolders={addableUnlisted.length}
               onAddUnlisted={() => void handleAddUnlistedFolders()}
@@ -2052,8 +2077,10 @@ function AppSplitView() {
       {/* Active conversation while another view is open */}
       {/* Over the embedded preview the chat floats in a layer of its own, which this window runs. */}
       {dockLayerActive
-        ? <DockBridge active sources={sources} onExpand={() => setActiveTab('ask')} />
-        : <ConversationDock activeTab={viewTab} sources={sources} onExpand={() => setActiveTab('ask')} />}
+        ? <DockBridge active sources={askSources} onExpand={() => setActiveTab('ask')} />
+        : <ConversationDock activeTab={viewTab} sources={askSources} onExpand={() => setActiveTab('ask')} />}
+      <MailSky />
+      <VoiceHost />
 
     </div>
   );

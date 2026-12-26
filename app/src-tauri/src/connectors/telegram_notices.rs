@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager};
 
 use super::slack_notices::{Alert, Delivery, DOWN_NOTICE_AFTER};
 use crate::inbox_commands::one_off;
-use crate::notifications::{self, Category, Notice};
+use crate::notifications::{self, About, Category, Notice};
 
 /// The tabs of the Telegram page an item can open (`features/connectors/navigation.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,13 +292,14 @@ pub struct TelegramNoticeState {
 /// Posts `notice` to the Inbox and alerts as [`delivery`] says.
 pub fn tell(app: &AppHandle, bot: &str, notice: &TelegramNotice) {
     let Delivery { item, alert } = delivery(bot, notice);
+    let about = About::item(&item);
     match alert {
         Alert::Problem { source, notice } => {
-            notifications::problem(app, source, notice.title, notice.body)
+            notifications::problem(app, source, about, notice.title, notice.body)
         }
         Alert::Finished(done) => notifications::work_finished(app, done),
         Alert::Resolved(notice) => {
-            notifications::notify(app, Category::Problems, notice.title, notice.body)
+            notifications::notify(app, Category::Problems, about, notice.title, notice.body)
         }
         Alert::None => {}
     }

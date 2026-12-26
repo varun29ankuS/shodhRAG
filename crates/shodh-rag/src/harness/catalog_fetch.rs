@@ -52,9 +52,22 @@ fn client(timeout: Duration) -> Result<reqwest::Client, FetchError> {
 
 /// GET `url` and read at most [`MAX_LIST_BYTES`] of its body.
 pub(crate) async fn get_bounded(url: &str, timeout: Duration) -> Result<String, FetchError> {
-    let response = client(timeout)?
+    get_bounded_as(url, None, timeout).await
+}
+
+/// [`get_bounded`] with the server's API token, when it has one.
+pub(crate) async fn get_bounded_as(
+    url: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<String, FetchError> {
+    let mut request = client(timeout)?
         .get(url)
-        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request
         .send()
         .await
         .map_err(|e| FetchError::Http(e.without_url().to_string()))?;

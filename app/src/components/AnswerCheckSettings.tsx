@@ -78,7 +78,7 @@ function useAnswerCheckModel() {
     ? Math.min(100, Math.round((progress.overallBytes / progress.overallTotal) * 100))
     : null;
 
-  return { status, percent, error, install };
+  return { status, percent, waiting: progress?.phase === 'waiting', error, install };
 }
 
 /**
@@ -86,7 +86,7 @@ function useAnswerCheckModel() {
  * button. Shown in Settings → Search and offered during first-run setup.
  */
 export function AnswerCheckModelRow() {
-  const { status, percent, error, install } = useAnswerCheckModel();
+  const { status, percent, waiting, error, install } = useAnswerCheckModel();
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start justify-between gap-6">
@@ -99,7 +99,7 @@ export function AnswerCheckModelRow() {
           </p>
           {status?.installing && (
             <p className="m-0 mt-1 text-caption text-shodh-text-secondary tabular-nums" role="status" aria-live="polite">
-              {percent !== null ? `Downloading… ${percent}%` : 'Installing…'}
+              {percent !== null ? `${waiting ? 'Reconnecting' : 'Downloading'}… ${percent}%` : 'Installing…'}
             </p>
           )}
         </div>

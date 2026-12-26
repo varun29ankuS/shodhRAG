@@ -118,6 +118,12 @@ pub fn probe_gpus() -> GpuProbe {
     platform::probe()
 }
 
+/// The memory, in bytes, of the largest graphics card with memory of its own;
+/// `None` when there is none, or it cannot be read on this platform.
+pub fn largest_card_memory() -> Option<u64> {
+    platform::largest_card_memory()
+}
+
 #[cfg(windows)]
 mod platform {
     use super::{Accelerator, Device, GpuProbe};
@@ -135,11 +141,28 @@ mod platform {
     /// memory first (a discrete card before an integrated one). Their index
     /// is DXGI's, which DirectML's device id refers to.
     pub fn probe() -> GpuProbe {
+        match adapters() {
+            Ok(found) => GpuProbe::Devices(found.into_iter().map(|(_, device)| device).collect()),
+            Err(e) => GpuProbe::Failed(format!("listing the graphics cards failed: {e}")),
+        }
+    }
+
+    /// Integrated graphics report a small slice (128 MB to 2 GB) of the
+    /// computer's own memory as dedicated: not a card's.
+    const LEAST_CARD_MEMORY: u64 = 3 * 1024 * 1024 * 1024;
+
+    pub fn largest_card_memory() -> Option<u64> {
+        adapters()
+            .ok()?
+            .first()
+            .map(|(memory, _)| *memory as u64)
+            .filter(|memory| *memory >= LEAST_CARD_MEMORY)
+    }
+
+    /// The hardware adapters with their dedicated memory, the most first.
+    fn adapters() -> windows::core::Result<Vec<(usize, Device)>> {
         // SAFETY: creating a DXGI factory has no preconditions.
-        let factory: IDXGIFactory1 = match unsafe { CreateDXGIFactory1() } {
-            Ok(factory) => factory,
-            Err(e) => return GpuProbe::Failed(format!("listing the graphics cards failed: {e}")),
-        };
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }?;
         let mut found = Vec::new();
         for index in 0u32.. {
             // SAFETY: enumerating adapters by index; the end is reported as
@@ -147,9 +170,7 @@ mod platform {
             let adapter = match unsafe { factory.EnumAdapters1(index) } {
                 Ok(adapter) => adapter,
                 Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => break,
-                Err(e) => {
-                    return GpuProbe::Failed(format!("listing the graphics cards failed: {e}"))
-                }
+                Err(e) => return Err(e),
             };
             // SAFETY: reads the adapter's description into a returned struct.
             let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
@@ -199,7 +220,7 @@ mod platform {
         }
         // Stable: equal memory keeps DXGI's order (the primary card first).
         found.sort_by(|a, b| b.0.cmp(&a.0));
-        GpuProbe::Devices(found.into_iter().map(|(_, device)| device).collect())
+        Ok(found)
     }
 }
 
@@ -256,6 +277,11 @@ mod platform {
             driver: os_version(),
         }])
     }
+
+    /// Apple silicon's graphics processor uses the computer's memory.
+    pub fn largest_card_memory() -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
@@ -266,6 +292,10 @@ mod platform {
     /// library for it has none).
     pub fn probe() -> GpuProbe {
         GpuProbe::Unsupported
+    }
+
+    pub fn largest_card_memory() -> Option<u64> {
+        None
     }
 }
 

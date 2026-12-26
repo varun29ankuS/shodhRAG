@@ -4,8 +4,8 @@
 //!
 //! Event-type items (approvals and background work) are kept in `shodh.db`
 //! ([`InboxStore`]). Items that have their own store (pending memory
-//! suggestions) are not copied: the app derives them when the Inbox is read and
-//! [`aggregate`] merges both into one ordered list.
+//! suggestions, notices) are not copied: the app derives them when the Inbox is
+//! read and [`aggregate`] merges both into one ordered list.
 //!
 //! Done and failed items are pruned [`DONE_RETENTION_DAYS`] after they last
 //! changed. Approvals belong to a running assistant session, which does not
@@ -116,6 +116,11 @@ pub enum InboxKind {
     Automation,
     /// What's new: files new in a watched folder, one item per folder and day.
     WhatsNew,
+    /// The daily review of the tasks: one item, updated by each review.
+    Review,
+    /// Something Shodh says by itself (a brief, a meeting's papers, an automation it
+    /// suggests): derived from the notices' own table, not stored.
+    Notice,
 }
 
 impl InboxKind {
@@ -133,6 +138,8 @@ impl InboxKind {
             Self::Model => "model",
             Self::Automation => "automation",
             Self::WhatsNew => "whats_new",
+            Self::Review => "review",
+            Self::Notice => "notice",
         }
     }
 
@@ -150,6 +157,8 @@ impl InboxKind {
             "model" => Self::Model,
             "automation" => Self::Automation,
             "whats_new" => Self::WhatsNew,
+            "review" => Self::Review,
+            "notice" => Self::Notice,
             _ => return None,
         })
     }
@@ -519,6 +528,18 @@ mod tests {
         assert_eq!(stored.kind, InboxKind::WhatsNew);
         assert_eq!(InboxKind::parse("whats_new"), Some(InboxKind::WhatsNew));
         assert_eq!(InboxKind::WhatsNew.as_str(), "whats_new");
+        assert_eq!(inbox.list().unwrap(), vec![stored]);
+    }
+
+    #[test]
+    fn a_review_item_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = store(&dir);
+        let item = new("review", InboxKind::Review, InboxStatus::NeedsYou);
+        let stored = inbox.put(&item, at(1, 9)).unwrap();
+        assert_eq!(stored.kind, InboxKind::Review);
+        assert_eq!(InboxKind::parse("review"), Some(InboxKind::Review));
+        assert_eq!(InboxKind::Review.as_str(), "review");
         assert_eq!(inbox.list().unwrap(), vec![stored]);
     }
 

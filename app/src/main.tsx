@@ -5,8 +5,6 @@ import "./index.css";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App-SplitView";
-import PrintView from "./features/print/PrintView";
-import DockView from "./features/dock/DockView";
 import { ThemeProvider, useTheme } from "./contexts/ThemeContext";
 import { SidebarProvider } from "./contexts/SidebarContext";
 import { SearchModelsProvider } from "./features/setup/SearchModelsContext";
@@ -20,6 +18,10 @@ import { markStartup } from "./lib/startupTiming";
 import { keepsNativeContextMenu, selectionHasText } from "./lib/contextMenu";
 
 markStartup("modules-evaluated");
+
+// Pages of windows of their own: the main window does not read them.
+const PrintView = React.lazy(() => import("./features/print/PrintView"));
+const DockView = React.lazy(() => import("./features/dock/DockView"));
 
 initErrorReporting();
 
@@ -72,7 +74,9 @@ if (path === '/print-view') {
     <React.StrictMode>
       <ErrorBoundary>
         <ThemeProvider forced="light">
-          <PrintView />
+          <React.Suspense fallback={null}>
+            <PrintView />
+          </React.Suspense>
         </ThemeProvider>
       </ErrorBoundary>
     </React.StrictMode>,
@@ -83,7 +87,9 @@ if (path === '/print-view') {
   root.render(
     <React.StrictMode>
       <ErrorBoundary>
-        <DockView />
+        <React.Suspense fallback={null}>
+          <DockView />
+        </React.Suspense>
       </ErrorBoundary>
     </React.StrictMode>,
   );

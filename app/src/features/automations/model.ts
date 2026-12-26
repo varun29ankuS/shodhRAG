@@ -457,13 +457,34 @@ export function formOf(schedule: Schedule | null, trigger: EventTrigger | null =
   }
 }
 
+/** When an automation runs, as it is stored. */
+export interface Given {
+  schedule: Schedule | null;
+  trigger: EventTrigger | null;
+}
+
+/**
+ * What a form says starts the automation, keeping `given` to the letter while the form
+ * still says the same: changing a name must not restart a repeat of every few hours.
+ */
+export function planOf(form: WhenForm, given: Given | null, nowIso: string): Given | { error: string } {
+  // A single date is no form's to say: "manual" chosen over it is a change.
+  if (given && given.schedule?.kind !== 'once' && JSON.stringify(form) === JSON.stringify(formOf(given.schedule, given.trigger))) return given;
+  return whenOf(form, nowIso);
+}
+
+/** Changes when an automation's runs do: one came, moved on or ended. */
+export function runsKey(a: Automation): string {
+  return [a.active, a.last].map(run => (run ? `${run.id} ${run.state} ${run.waitReason ?? ''} ${run.endedAt ?? ''}` : '')).join('|');
+}
+
 /** The quota pool a model counts against (`ModelRef::quota_pool` in Rust). */
 export function poolOf(model: ModelRef): string {
   if (model.provider === 'openrouter') return model.model.trim().endsWith(':free') ? 'openrouter:free' : 'openrouter:paid';
   return model.provider;
 }
 
-const LOCAL_PROVIDERS: readonly ProviderId[] = ['lmstudio', 'ollama'];
+const LOCAL_PROVIDERS: readonly ProviderId[] = ['builtin', 'lmstudio', 'ollama'];
 
 /** The tag next to the automations' model: whose limit it counts against, in a word or two. */
 export function limitTag(model: ModelRef | null, chat: ModelRef | null): { label: string; tooltip: string } {
@@ -501,6 +522,8 @@ export interface FormPrefill {
   answerOnly: boolean;
   /** One line under the form's buttons (why a draft was not used). */
   note: string | null;
+  /** Shodh's suggestion the form changes: saving it is the Yes to that notice. */
+  noticeId?: string;
 }
 
 /** An automation the model drafted (`Drafted`). */
@@ -535,6 +558,14 @@ export function prefillFromDraft(drafted: Drafted, current: WhenForm): FormPrefi
     answerOnly: false,
     note: drafted.note,
   };
+}
+
+/**
+ * The form the user's own words open when no model drafted them: the words are the
+ * instruction, and it runs when started until the user says when.
+ */
+export function prefillFromWords(words: string, note: string | null): FormPrefill {
+  return { name: '', instruction: words.trim(), when: { ...DEFAULT_WHEN, kind: 'manual' }, workspaceId: null, answerOnly: false, note };
 }
 
 /** An automation ready to set up (`Template`). */

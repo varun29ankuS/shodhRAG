@@ -91,7 +91,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - OCR runs in a child process at below-normal priority on half the cores, so the computer stays responsive. Progress reads "Reading scanned pages: 12 of 240".
 - OCR results are cached per file, so an unchanged scan is not read twice.
 - When OCR cannot read some pages, it keeps the rest and names the pages it missed. When it reads nothing, it says why.
-- On Windows, Windows OCR is the fallback while the PP-OCRv6 model is missing. macOS uses PP-OCRv6 only.
+- On Windows, Windows OCR is the fallback while the PP-OCRv6 model is missing. macOS and Linux use PP-OCRv6 only.
 
 ## Search and retrieval
 
@@ -131,7 +131,7 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - **Activity** shows usage and the audit log of questions, tool calls, approvals, retrievals, answers and setting changes. The log can be filtered and exported (JSONL, CSV), and it has a retention setting. Retention deletes only events older than the window, even after the system clock jumps.
   - Each event is hash-chained to the one before it.
   - **Verify integrity** reports the first event that was edited, deleted or reordered.
-- **Desktop notifications** on Windows and macOS for reminders, approvals that wait for you, finished work (answers, indexing, extracted results) and problems (failed indexing or sync, a failed background model call, a data file that had to be recovered).
+- **Desktop notifications** for reminders, approvals that wait for you, finished work (answers, indexing, extracted results) and problems (failed indexing or sync, a failed background model call, a data file that had to be recovered).
   - They appear only while the Shodh window is not in front. They name titles and counts, never document or answer text.
   - **Settings → Notifications** has a switch per category, **Send a test notification**, and **Open system notification settings**.
   - Routine folder syncs stay quiet, including the one-time update of an existing library after an upgrade; indexing you start, and new failures, are announced.
@@ -144,11 +144,12 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - **Built-in tools:** library search and documents, web search and pages, paper search, tasks and calendar, memory, workspaces, conversations, settings and exports.
 - **Web lookups after private content:** once a conversation has read your documents, memories or other private content, a web search, paper search or page fetch that could carry that content out asks first. You can allow web search, or one site, for the rest of that conversation.
 - **More tools:** add MCP servers and skills in **Settings → Tools & connections**.
+- **Library sharing:** other AI apps on this computer (Claude Code, Claude Desktop, Cursor, Codex and other MCP clients) can search your library and get passages with document and page. Off until you turn it on in **Settings → Tools & connections**, where you pick the workspaces they may read and copy what connects each app. Read-only, over a channel only your account can open, and every request is in **Activity**. See the [design](superpowers/specs/2026-12-23-library-mcp-design.md).
 - **Code mode:** the **Research | Code** switch in Ask lets a conversation read, change and run commands in a workspace's code folder.
   - File tools are confined to that folder: Shodh checks the path the tool will actually open and refuses ambiguous ones. Files that can run programs (`.git`, editor tasks, hooks, CI workflows, `package.json` and similar) are never changed without asking, and `.git` cannot be edited. Shell commands cannot be confined by path, so each one needs approval unless you allow it exactly.
   - Each workspace has a mode: **Ask** (asks before every change), **Accept edits**, **Plan** or **Auto**.
   - In a git repository, changes go on a branch of their own and can be discarded.
-  - On macOS, commands run in macOS's sandbox. On Windows they run with your account's access, after your approval (see [Known limitations](#known-limitations)).
+  - On macOS and Linux, commands run in a sandbox. On Windows they run with your account's access, after your approval (see [Known limitations](#known-limitations)).
 
 ## Recall: your coding sessions
 
@@ -161,6 +162,8 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 - **Slack:** answers questions people ask the Shodh bot, with citations from the one workspace you selected, and can index the channels you choose. It connects out over Slack's Socket Mode; it opens no port on this computer.
 - **Telegram:** answers your messages to the bot, and those of people and groups you allow, polled from this computer over the Telegram Bot API.
 - **GitHub:** a connector with per-repository permissions for the repositories you allow.
+- **Email:** Gmail with an app password, or another provider's IMAP and SMTP. In a chat the assistant searches and reads mail, drafts answers, and saves an attachment to the Library after you approve it. A message is sent only after you approve it in a prompt that shows every recipient, the subject, the attachments and the whole text. Shodh never deletes, moves or marks mail as read. With **Find waiting mail** on (it is off at first), Shodh says when a question from someone you have written to before has waited 3 days for your answer. After a refused sign-in it stops looking until you act. Outlook.com, Hotmail and Microsoft 365 are not supported.
+- **Tally:** answers questions about the companies you allow in TallyPrime on this computer: dues with bill-wise ageing, sales and purchases, cash and bank, trial balance, profit and loss, balance sheet and stock. Figures are added up by Shodh, not by the model. Read-only: Shodh can only ask Tally for exports. It works in chats in this window, not from the phone, Slack, Telegram, automations or Code; a chat that read Tally opens only on the computer.
 - **Shodh for Android** (Android 7 or later, 64-bit phones): pairs with Shodh on your computer over an encrypted link (**Settings → Phone**). From the phone you ask questions, which Shodh on your computer answers from its library, and see your conversations, tasks and the approvals that wait for you. The phone and the computer must run the same version. It is installed from the release's APK, not from Google Play.
 
 What each of these sends, and to whom, is listed under [Data and privacy](#data-and-privacy-what-leaves-your-computer).
@@ -169,18 +172,18 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 - **Cloud with your API key:** OpenRouter, Anthropic, OpenAI, Google Gemini and xAI.
 - **Cloud with a subscription:** sign in with Claude Pro/Max, ChatGPT Plus/Pro or Google Antigravity (it uses Antigravity's own sign-in; Google may restrict accounts).
-- **Local:** Ollama or LM Studio. The assistant needs tool calling, so GGUF files loaded in-process cannot answer questions.
+- **Local:** a built-in model (Shodh downloads and runs it, or your own GGUF file), Ollama or LM Studio.
 - No model is set up out of the box: you choose one in **Settings → Models**.
 - **Pre-configuration:** set the model with environment variables, so IT can lock in the approved provider on managed machines. See [Configuration](#configuration).
 
 ## Privacy controls and app
 
-- **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models and the update check: the assistant may only use a local model.
+- **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models, library sharing with other apps and the update check: the assistant may only use a local model.
 - **Web access:** the assistant's web access can be turned off on its own.
 - **API keys** are kept in the OS credential store. A removed key is never sent again: answers running on it stop and say so.
 - **Crash-safe data:** conversations, settings, the calendar and app state are written through a temporary file, keeping the previous version as a backup. A damaged file falls back to its backup and is set aside, never overwritten.
-- **Background:** Shodh can keep running in the tray and start when you log in (**Settings → General**). On macOS, clicking the Dock icon brings the window back.
-- **Updates:** Shodh checks for updates a few minutes after start and then once a day. An update is downloaded and installed only when you choose to. Updates are signed, and one whose signature does not verify is refused. You can turn the check off in **Settings → Privacy**, and it never runs in Local-only mode.
+- **Background:** Shodh can keep running in the tray and start when you log in (**Settings → General**). On macOS, clicking the Dock icon brings the window back. On a Linux desktop that shows no tray icons, closing the window quits Shodh.
+- **Updates:** Shodh checks for updates a few minutes after start and then once a day. An update is downloaded and installed only when you choose to (a Linux `.deb` links to the download page instead). Updates are signed, and one whose signature does not verify is refused. You can turn the check off in **Settings → Privacy**, and it never runs in Local-only mode.
 
 ## Data and privacy: what leaves your computer
 
@@ -192,12 +195,16 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 | Paper lookups | Building the paper graph online looks papers up on OpenAlex, only when you ask for it and the web is allowed. |
 | Downloads | Models come from Hugging Face and the agent runtime from GitHub, each pinned and checked by SHA-256. The update check contacts GitHub once a day; it is off in Local-only mode, and you can turn it off yourself. |
 | Agent runtime | With a cloud provider, the pinned runtime was also observed fetching public model metadata from its catalog (`catalog.stencil.so`). |
+| Your name and city (Personality) | Your first name is read from your account on this computer. Your system's location service (Windows, macOS or GeoClue) is asked for your position at most once a day; the service may contact its maker, and Shodh itself looks nothing up. Shodh keeps the city's name and the day, never the position. Neither is put in the prompt of a cloud model unless you typed it in Settings; an answer a local model wrote with them is kept like any other answer, so a cloud model you later use for that chat, for searching past chats or for learning memories can read it there. Shodh does not look with Personality off, with a city typed, or in Local-only mode. |
 | Notifications | Desktop notifications carry titles and counts only, never document or answer text. |
 | Phone link | Only once a phone is paired or a pairing is started, and never in Local-only mode. The computer and the phone connect over iroh (QUIC, encrypted end to end, dialled by public key), directly where they can and otherwise through n0's public relays, which forward only encrypted traffic. Each side also publishes and looks up its address through n0's address lookup, under its public key (`crates/shodh-link/src/lib.rs`). |
 | Phone notifications | Only when you turn on notifications on the phone, and never in Local-only mode: the computer posts a one-word, content-free wake-up to the UnifiedPush address the phone registered (its push server sees the post, not what it is about). The details come over the link when you open the app (`app/src-tauri/src/phone_link/push.rs`). |
 | Slack (when connected) | Over Slack's Socket Mode from this computer. The questions people ask the bot, and the channels you choose to index, come from Slack; answers, with citations from the one workspace you selected, go back to Slack, with paths, user names and ids removed. |
 | Telegram (when connected) | Over the Telegram Bot API, polled from this computer. Your messages to the bot, and those of people and groups you allow, come from Telegram; answers go back to the same chat. |
+| Email (when connected) | Over IMAP and SMTP to your provider, always with TLS, while a chat uses it, and, only if you turn on **Find waiting mail** on the mailbox's page, about once an hour and before a meeting. Those looks are read-only and made by Shodh itself: no model sees the mail, and Shodh keeps message ids, dates and the addresses you have written to, never a subject or a text. Mail is not copied into the Library. What the assistant reads in a chat goes to the model you chose. To find another provider's servers, Shodh asks the mail domain itself and sends only the domain. |
 | GitHub (when connected) | Calls to GitHub's API with the Shodh GitHub App's user token, for the repositories you allowed and only what you let it do there (read or change code, pull requests, issues). |
+| Tally (when connected) | From TallyPrime to Shodh on this computer (`127.0.0.1`), only when a chat asks. With a cloud model, the figures a question needs go to that model; with a model on this computer they stay here. |
+| Library sharing (when on) | Other AI apps on this computer receive passages, page text and document titles from the workspaces you picked, never file paths. Shodh sends nothing over the network for this, but the other app may send what it reads to its own cloud model. Off in Local-only mode. |
 | API keys | Stored in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux). They are never kept in the app's web storage or shown back in the UI. A key set through an environment variable applies to that session only. Subscription sign-ins are held by the agent runtime's own account store, in Shodh's app data folder. |
 | Audit log | Kept in `shodh.db` on this computer. |
 | Graphics card search (Windows) | Windows GPU search uses Microsoft's DirectML (`DirectML.dll`, installed with Shodh). Its licence says it "may collect information about you and your use of the software, and send that to Microsoft", and that you can opt out of many of these scenarios but not all. Turn off "Use the graphics card for search" (System status panel) and Shodh does not use DirectML: search runs on the CPU and stays fully local. The DLL is still loaded with the app, as it has been since ONNX Runtime was added; it is not called. On macOS, graphics card search uses Apple's Core ML, part of macOS. |
@@ -206,14 +213,30 @@ What each of these sends, and to whom, is listed under [Data and privacy](#data-
 
 - **Unsigned installers:** the Windows installer and the macOS app are not signed with a publisher certificate, so the system warns before the first launch (the [README](../README.md#download) has the steps).
 - **No Intel Mac build:** macOS builds are for Apple silicon only.
-- **Unencrypted storage:** released builds do not encrypt the local index (LanceDB, Tantivy) or the app database (`shodh.db`). The app database can use SQLCipher only as a build option that released builds do not use. Use OS full-disk encryption (BitLocker or FileVault).
+- **Unencrypted storage:** released builds do not encrypt the local index (LanceDB, Tantivy) or the app database (`shodh.db`). The app database can use SQLCipher only as a build option that released builds do not use. Use OS full-disk encryption (BitLocker, FileVault or LUKS).
 - **Audit chain without a key:** the hash chain shows edited, deleted or reordered events. Someone who can write to `shodh.db` could still rebuild the whole chain.
 - **Agent runtime egress:** the pinned runtime's catalog fetch cannot be turned off (see [ADR 0001](adr/0001-agent-harness-omp.md)).
-- **Code mode commands on Windows run as you:** on Windows, approved shell commands run with your user account's permissions, without a sandbox (with time and memory limits, and without Shodh's API keys in their environment). On macOS they run in macOS's sandbox: no network, changes only in the project folder (its `.git` folder included) and the conversation's scratch folder, and nothing of the rest of your home folder, your keychain or Shodh's data is read. Files outside your home folder, such as other drives, stay readable there.
-- **Provider keys in Code mode:** Shodh does not pass API keys or tokens to commands. On Windows a command runs as you, so it could still reach a key through your account (for example the credential store); on macOS the sandbox closes the keychain and Shodh's data.
+- **Code mode commands on Windows run as you:** on Windows, approved shell commands run with your user account's permissions, without a sandbox (with time and memory limits, and without Shodh's API keys in their environment). On macOS they run in macOS's sandbox: no network, changes only in the project folder (its `.git` folder included) and the conversation's scratch folder, and nothing of the rest of your home folder, your keychain or Shodh's data is read. Files outside your home folder, such as other drives, stay readable there. Linux: [below](#linux).
+- **Provider keys in Code mode:** Shodh does not pass API keys or tokens to commands. On Windows a command runs as you, so it could still reach a key through your account (for example the credential store); on macOS and Linux the sandbox closes the keychain or keyring and Shodh's data.
 - **Chunking:** Word, PowerPoint, HTML and plain text are chunked with sliding windows, not by their structure.
 - **Answer quality:** no answer-quality baseline is published; only retrieval is measured in CI (below).
-- **No local bot servers or Google Drive sync:** the old WhatsApp, Telegram and Discord bot backends and the Google Drive connector have been removed; they ran unauthenticated local HTTP servers. Today's Slack and Telegram connectors open no port: each connects out from this computer.
+- **No local bot servers or Google Drive sync:** the old WhatsApp, Telegram and Discord bot backends and the Google Drive connector have been removed; they ran unauthenticated local HTTP servers. Today's Slack and Telegram connectors open no port: each connects out from this computer. Library sharing opens none either: it uses a named pipe (Windows) or a Unix socket (macOS) that only your account can open.
+
+### Linux
+
+- **Systems:** x64 with glibc 2.39 or later: Ubuntu 24.04, Debian 13 and newer. Ubuntu 22.04 and Debian 12 are too old. CI starts both packages on Ubuntu 24.04 and 26.04, and installs the `.deb` on clean Ubuntu 24.04 and Debian 13. Other distributions, such as Fedora 40 or newer, should run the AppImage but are not tested.
+- **Code mode commands** run in a sandbox the kernel enforces (Landlock and seccomp), and need Linux 6.2 or later with Landlock on. Without it, commands are refused, never run outside it.
+  - No network, no connection to a local service (Docker, an SSH agent) and no `sudo`. Commands change only the project folder and the conversation's scratch folder, and read nothing of the rest of your home folder or Shodh's data.
+  - Files outside your home folder stay readable. A command can also change the permissions and dates of your files, and before Linux 6.12 it can stop your other programs.
+  - A project folder that contains credentials (such as `~/.config`) is refused.
+  - Python's `multiprocessing` locks do not work, because `/dev/shm` is closed. System V shared memory, semaphores and message queues and POSIX message queues are refused too (`fakeroot` and a local PostgreSQL server need them).
+  - The memory limit counts what a command's processes have mapped. Memory a command writes to a `memfd` without mapping it is not counted.
+  - What a command starts is stopped when it ends, except a process that detaches and clears its environment. It stays in the sandbox and under the CPU-time limit.
+- **API keys, connector sign-ins and phone pairing** are saved in the desktop's keyring (GNOME Keyring or KWallet), and cannot be saved without one. For a model, set the provider's environment variable, such as `OPENROUTER_API_KEY`, before starting Shodh.
+- **Artifacts previews** open in their own window, not beside the conversation.
+- **Not on Linux:** search on the graphics card, the table-structure model, saving a PDF directly (the print dialog does it), and keeping the computer available for the phone.
+- **Tray:** GNOME shows tray icons only with an extension (Ubuntu includes it).
+- **A blank window** with some NVIDIA drivers is a WebKitGTK problem. Start Shodh with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 
 ## Retrieval quality
 
@@ -252,7 +275,8 @@ Choose a model in **Settings → Models**, or pre-configure it with environment 
 A key saved in the app is used before a key from an environment variable.
 
 Local models:
-- **Ollama:** run `ollama pull <model>`, then set `SHODH_LLM_PROVIDER=ollama` or pick it in **Settings → Models**.
+- **Built-in:** click **Download** in **Settings → Models**. Shodh suggests a model for your computer's memory; no other app is needed.
+- **Ollama:** run `ollama pull <model>`, then start Shodh with `SHODH_LLM_PROVIDER=ollama` and `SHODH_LLM_MODEL=<model>` (it cannot be picked in **Settings → Models** yet). Start Ollama with `OLLAMA_CONTEXT_LENGTH=32768`: its usual window is too small for Shodh's instructions.
 - **LM Studio:** load a model in LM Studio and pick it under **Settings → Models → Run locally**.
 
 ### Separate profile (demo or testing)
@@ -275,7 +299,7 @@ Run one instance per folder. WebView storage is separated on Windows, Linux and 
 - Platform build tools:
   - **Windows:** [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) and `protoc` (`choco install protoc`).
   - **macOS:** `xcode-select --install`
-  - **Linux** (not built in CI): `sudo apt install build-essential libssl-dev libwebkit2gtk-4.1-dev protobuf-compiler`
+  - **Linux** (Ubuntu 24.04 or later): `sudo apt install build-essential cmake file libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config protobuf-compiler xdg-utils`
 - **Search models** (about 650 MB with the OCR model): on first run the app shows **Set up search** in Ask and Library and downloads the pinned, SHA-256-verified files itself.
   - Debug builds install them into `models/` at the root of the checkout; release builds use `<app data>/models`.
   - Setting `MODEL_PATH` overrides the location (and the install target).
@@ -347,6 +371,7 @@ shodhRAG/
 │   │       ├── embeddings/     # E5 via ONNX Runtime, pinned model downloads
 │   │       ├── reranking/      # Cross-encoder reranker
 │   │       ├── harness/        # omp sidecar, host tools, citation check, provider errors, web, MCP, Code mode
+│   │       ├── library_mcp/    # The library shared with other AI apps: MCP bridge and local channel
 │   │       ├── folder_sync.rs  # Folder manifests and sync
 │   │       ├── research/       # Paper graph, paper results
 │   │       ├── workspaces/     # Workspaces and templates

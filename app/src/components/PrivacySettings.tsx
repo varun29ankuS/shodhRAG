@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
+import type { ReactNode } from 'react';
 import { cn } from '../lib/utils';
 import { notify } from '../lib/notify';
 import { getAppSettings, onAppSettingsChanged, setCodeMode, setDefaultAgentMode, setPolicy } from '../lib/appSettings';
@@ -22,27 +23,30 @@ const BUTTON = cn(
 
 interface SwitchRowProps {
   label: string;
-  description: string;
+  description?: string;
   checked: boolean;
   disabled?: boolean;
+  /** A setting that belongs to the switch (a time), beside it. */
+  control?: ReactNode;
   onChange: (checked: boolean) => void;
 }
 
-export function SwitchRow({ label, description, checked, disabled = false, onChange }: SwitchRowProps) {
+export function SwitchRow({ label, description, checked, disabled = false, control, onChange }: SwitchRowProps) {
   const labelId = useId();
   const descriptionId = useId();
   return (
     <div className="flex items-start justify-between gap-6">
       <div className="min-w-0">
         <p id={labelId} className="m-0 text-body font-semibold text-shodh-text">{label}</p>
-        <p id={descriptionId} className="m-0 mt-0.5 text-small text-shodh-text-muted">{description}</p>
+        {description && <p id={descriptionId} className="m-0 mt-0.5 text-small text-shodh-text-muted">{description}</p>}
       </div>
+      {control && <div className="ms-auto shrink-0">{control}</div>}
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         aria-labelledby={labelId}
-        aria-describedby={descriptionId}
+        aria-describedby={description ? descriptionId : undefined}
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className={cn(

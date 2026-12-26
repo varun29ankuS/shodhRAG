@@ -20,7 +20,11 @@ export type InboxKind =
   /** Scheduled work that needs the user, e.g. a repeating task that stopped after failing. */
   | 'automation'
   /** What's new: files new in a watched folder, one item per folder and day. */
-  | 'whats_new';
+  | 'whats_new'
+  /** The daily review: one item, updated by each run. */
+  | 'review'
+  /** Something Shodh says by itself; its card is `features/notices/NoticeDetails.tsx`. */
+  | 'notice';
 
 export interface InboxLink {
   /** A view id (`ask`, `library`, `tasks`, `settings`, ...). */
@@ -42,10 +46,20 @@ export interface InboxItem {
 }
 
 const STATUSES: readonly InboxStatus[] = ['working', 'needs_you', 'done', 'failed'];
-const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new'];
+const KINDS: readonly InboxKind[] = ['approval', 'memory', 'reminder', 'indexing', 'tables', 'citation_graph', 'export', 'install', 'connector', 'model', 'automation', 'whats_new', 'review', 'notice'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A link as the backend sends it; its view and target are checked where it is opened. */
+export function parseLink(value: unknown): InboxLink | null {
+  return isRecord(value) && typeof value.view === 'string' ? { view: value.view, target: value.target ?? null } : null;
+}
+
+/** A kind this build knows. */
+export function parseKind(value: unknown): InboxKind | null {
+  return KINDS.includes(value as InboxKind) ? (value as InboxKind) : null;
 }
 
 function parseItem(value: unknown): InboxItem | null {
@@ -53,16 +67,13 @@ function parseItem(value: unknown): InboxItem | null {
   const { id, kind, status, title } = value;
   if (typeof id !== 'string' || typeof title !== 'string') return null;
   if (!KINDS.includes(kind as InboxKind) || !STATUSES.includes(status as InboxStatus)) return null;
-  const link = isRecord(value.link) && typeof value.link.view === 'string'
-    ? { view: value.link.view, target: value.link.target ?? null }
-    : null;
   return {
     id,
     kind: kind as InboxKind,
     status: status as InboxStatus,
     title,
     detail: typeof value.detail === 'string' ? value.detail : null,
-    link,
+    link: parseLink(value.link),
     data: isRecord(value.data) ? value.data : {},
     createdAt: typeof value.createdAt === 'string' ? value.createdAt : '',
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',
@@ -86,19 +97,21 @@ export function settingsSectionOf(item: Pick<InboxItem, 'kind' | 'link'>): 'memo
   return null;
 }
 
-export type PrimaryAction = 'approve' | 'accept' | 'install';
+export type PrimaryAction = 'approve' | 'accept' | 'install' | 'yes';
 
 /** `data.action` of the Install item that offers the scan reader (OCR model). */
 export const INSTALL_SCAN_READER = 'install_scan_reader';
-export type SecondaryAction = 'deny' | 'dismiss';
+export type SecondaryAction = 'deny' | 'dismiss' | 'no';
 
 export interface ItemActions {
-  /** A: Approve (an approval), Accept (a memory suggestion) or Install (an offered download). */
+  /** A: Approve (an approval), Accept (a memory suggestion), Install (an offered download) or Yes (a notice's question). */
   primary: PrimaryAction | null;
-  /** D: Deny (an approval) or Dismiss (anything else that is not running). */
+  /** D: Deny (an approval), No (a notice's question) or Dismiss (anything else that is not running). */
   secondary: SecondaryAction | null;
   /** One-click answers: a repeating task's question, or Resume for one on hold. */
   choices?: InboxChoice[];
+  /** What a Yes would make can be changed first, in its own editor. */
+  change?: true;
 }
 
 /** The answers of a repeating task's question (`task_repeat_decide`), and Resume. */
@@ -111,8 +124,21 @@ export const CHOICE_LABEL: Record<InboxChoice, string> = {
   resume: 'Resume',
 };
 
+/** The daily review with suggestions left: its one action is Review, which opens them in Tasks. */
+export function isReviewWaiting(item: Pick<InboxItem, 'kind' | 'status'>): boolean {
+  return item.kind === 'review' && item.status === 'needs_you';
+}
+
+/** The kind of notice an item carries (`notices/candidate.rs::Facts`). */
+function noticeKind(data: Record<string, unknown> | undefined): unknown {
+  const notice = data?.notice;
+  return isRecord(notice) && isRecord(notice.facts) ? notice.facts.kind : null;
+}
+
 /** What an item offers. Work still running has nothing to decide or dismiss. */
 export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: Record<string, unknown> }): ItemActions {
+  // Sending mail is answered only in the prompt that shows all of it (Open).
+  if (item.kind === 'approval' && item.data?.ownPrompt === true) return { primary: null, secondary: 'deny' };
   if (item.kind === 'approval') return { primary: 'approve', secondary: 'deny' };
   // A repeating task's question is answered, never dismissed: the series waits on it.
   if (item.kind === 'reminder' && item.status === 'needs_you' && Array.isArray(item.data?.choices)) {
@@ -127,8 +153,15 @@ export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: R
     return { primary: null, secondary: null };
   }
   if (item.kind === 'memory') return { primary: 'accept', secondary: 'dismiss' };
+  // The review's suggestions are decided in Tasks (Review): its item goes when they are.
+  if (isReviewWaiting(item)) return { primary: null, secondary: null };
   if (item.kind === 'install' && item.status === 'needs_you' && item.data?.action === INSTALL_SCAN_READER) {
     return { primary: 'install', secondary: 'dismiss' };
+  }
+  if (item.kind === 'notice') {
+    const kind = noticeKind(item.data);
+    if (kind === 'suggested_automation') return { primary: 'yes', secondary: 'no', change: true };
+    if (kind === 'unread_automation') return { primary: 'yes', secondary: 'no' };
   }
   if (item.status === 'working') return { primary: null, secondary: null };
   return { primary: null, secondary: 'dismiss' };
@@ -136,7 +169,7 @@ export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: R
 
 /** Whether the secondary action can be undone (U): Deny cannot, the assistant moves on. */
 export function isUndoable(action: SecondaryAction): boolean {
-  return action === 'dismiss';
+  return action !== 'deny';
 }
 
 export const STATUS_LABEL: Record<InboxStatus, string> = {
@@ -194,6 +227,10 @@ const FAILED_STOPS: Record<InboxKind, (data: Record<string, unknown>) => boolean
   automation: () => false,
   // An update: it never stops anything.
   whats_new: () => false,
+  // A review that couldn't run: tomorrow's runs again, and nothing the user owns stops.
+  review: () => false,
+  // A notice is never failed.
+  notice: () => false,
 };
 
 /** The tab of an item. */
@@ -316,12 +353,12 @@ export function keyAction(command: InboxCommand, zone: FocusZone): InboxCommand 
   return zone === 'row' || zone === 'item' ? command : null;
 }
 
-/** Whether a press at `target` closes the panel: outside it, and not in a pop-up (a portal) over it. */
+/** Whether a press at `target` closes the panel: outside it, and not in a pop-up (a portal) over it or a notice (its Undo brings an item back here). */
 export function pointerDownCloses<T extends ClosestTarget>(target: T | null, root: Container<T> | null): boolean {
   if (!root) return false;
   if (!target) return true;
   if (root.contains(target)) return false;
-  return target.closest('[role="dialog"]') === null;
+  return target.closest('[role="dialog"], [data-sonner-toaster]') === null;
 }
 
 /** Only the latest of overlapping `inbox_list` reads is applied: an older answer never overwrites a newer one. */
@@ -382,10 +419,11 @@ export type InboxCommand = 'next' | 'previous' | 'open' | 'primary' | 'secondary
 /**
  * The panel's keys: J/K (or the arrows) move, Enter opens, A approves or
  * accepts, D denies or dismisses, U undoes the last dismissal. Keys with
- * Ctrl, Alt or Meta, and keys typed into a text field, are not the panel's.
+ * Ctrl, Alt or Meta, and keys typed into a text field, are not the panel's. A key held
+ * down only moves: it answers one item, not every one that follows.
  */
 export function inboxCommand(
-  event: { key: string; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean },
+  event: { key: string; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean; repeat?: boolean },
   inTextField = false,
 ): InboxCommand | null {
   if (event.ctrlKey || event.altKey || event.metaKey || inTextField) return null;
@@ -398,6 +436,13 @@ export function inboxCommand(
     case 'K':
     case 'ArrowUp':
       return 'previous';
+    default:
+      return event.repeat ? null : inboxAnswer(event.key);
+  }
+}
+
+function inboxAnswer(key: string): InboxCommand | null {
+  switch (key) {
     case 'Enter':
       return 'open';
     case 'a':

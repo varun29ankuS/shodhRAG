@@ -4,17 +4,19 @@ import { notify } from '../lib/notify';
 import { onAppSettingsChanged } from '../lib/appSettings';
 import { SwitchRow } from './PrivacySettings';
 import { cn } from '../lib/utils';
-import { desktopPlatform, startupText } from '../lib/startupText';
+import { THIS_PLATFORM, startupText } from '../lib/startupText';
 import { tr } from '../i18n/tr';
 
 /** The start-at-login switch's wording on this system. */
-const STARTUP_TEXT = startupText(desktopPlatform(typeof navigator !== 'undefined' ? navigator.platform : ''));
+const STARTUP_TEXT = startupText(THIS_PLATFORM);
 
 /** `background.rs::BackgroundStatus`. */
 interface BackgroundStatus {
   closeToTray: boolean;
   startWithWindows: boolean;
   paused: boolean;
+  /** Whether this desktop shows tray icons now; without one, closing quits. */
+  trayAvailable: boolean;
   /** Minutes an idle agent runtime is kept; 0 keeps it running. */
   agentIdleMinutes: number;
 }
@@ -35,7 +37,7 @@ function isStatus(value: unknown): value is BackgroundStatus {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
   return typeof v.closeToTray === 'boolean' && typeof v.startWithWindows === 'boolean' && typeof v.paused === 'boolean'
-    && typeof v.agentIdleMinutes === 'number';
+    && typeof v.trayAvailable === 'boolean' && typeof v.agentIdleMinutes === 'number';
 }
 
 /**
@@ -86,9 +88,11 @@ export default function BackgroundSettings() {
     <div className="flex flex-col gap-5" data-testid={BACKGROUND_SETTINGS}>
       <SwitchRow
         label="Keep running in the tray when the window is closed"
-        description={'Closing hides to the tray, so reminders still ring.'}
-        checked={status.closeToTray}
-        disabled={saving}
+        description={status.trayAvailable
+          ? 'Closing hides to the tray, so reminders still ring.'
+          : 'This desktop shows no tray icons, so closing quits Shodh.'}
+        checked={status.closeToTray && status.trayAvailable}
+        disabled={saving || !status.trayAvailable}
         onChange={enabled => void save(() => invoke('set_close_to_tray', { enabled }), 'The setting was not saved')}
       />
       <SwitchRow

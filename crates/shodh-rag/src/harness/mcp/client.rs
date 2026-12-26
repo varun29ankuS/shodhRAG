@@ -333,7 +333,7 @@ impl McpClient {
                 let path = env
                     .get("PATH")
                     .cloned()
-                    .or_else(|| std::env::var("PATH").ok());
+                    .or_else(|| crate::appimage::system_var("PATH"));
                 let program = resolve_command(
                     command,
                     path.as_deref(),
@@ -342,7 +342,7 @@ impl McpClient {
                 let mut cmd = tokio::process::Command::new(&program);
                 cmd.args(args)
                     .env_clear()
-                    .envs(server_env(env, |name| std::env::var(name).ok()))
+                    .envs(server_env(env, crate::appimage::system_var))
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())

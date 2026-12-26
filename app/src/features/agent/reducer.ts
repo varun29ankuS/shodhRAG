@@ -135,6 +135,8 @@ export type FailureCode =
   | 'session_closed'
   /** A download could not connect (offline, DNS, a firewall). */
   | 'offline'
+  /** The person stopped it: not a failure. */
+  | 'stopped'
   | 'runtime_error';
 
 export interface TranscriptState {
@@ -319,6 +321,8 @@ export type LocalAction =
       providerError?: ProviderError | null;
     }
   | { type: 'local_interrupt_requested' }
+  /** The answer waits for this model, before its run starts. */
+  | { type: 'local_model'; model: string }
   | { type: 'local_interrupted'; atMs: number };
 
 export type TranscriptAction = AgentEvent | LocalAction;
@@ -782,6 +786,9 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
             approval: { ...s.approval, decision: action.approved ? 'approved' : 'denied' },
           }
         : s));
+
+    case 'local_model':
+      return { ...state, model: state.model ?? action.model };
 
     case 'local_failed':
       return {

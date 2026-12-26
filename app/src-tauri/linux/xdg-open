@@ -1,0 +1,33 @@
+#!/bin/sh
+# In Shodh's AppImage this comes before the system's xdg-open on PATH. The
+# AppImage's LD_LIBRARY_PATH, GTK settings and the like would make the browser
+# or file manager it starts load the AppImage's libraries, so the entries that
+# point into the AppImage are removed first (crates/shodh-rag/src/appimage.rs
+# does the same for the programs Shodh starts itself). They name the mount
+# where it really is or, when /tmp is a link, as the AppImage's runtime gave it.
+mount=$(dirname "$(dirname "$(dirname "$(readlink -f "$0")")")")
+given=${APPDIR%/}
+case "$given" in /?*) ;; *) given=$mount ;; esac
+
+for name in LD_LIBRARY_PATH PATH PERLLIB PYTHONHOME PYTHONPATH QT_PLUGIN_PATH \
+  XDG_DATA_DIRS GDK_PIXBUF_MODULE_FILE GIO_MODULE_DIR GI_TYPELIB_PATH \
+  GSETTINGS_SCHEMA_DIR GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH \
+  GST_PLUGIN_SYSTEM_PATH_1_0 GTK_DATA_PREFIX GTK_EXE_PREFIX \
+  GTK_IM_MODULE_FILE GTK_PATH; do
+  eval "rest=\${$name-}:"
+  kept=
+  while [ -n "$rest" ]; do
+    entry=${rest%%:*}
+    rest=${rest#*:}
+    case "$entry" in
+      '' | "$mount" | "$mount"/* | "$given" | "$given"/*) ;;
+      *) kept=${kept:+$kept:}$entry ;;
+    esac
+  done
+  if [ -n "$kept" ]; then export "$name=$kept"; else unset "$name"; fi
+done
+# The theme it forces on GTK programs, its folder, and the path of the last
+# program its launcher started.
+unset GTK_THEME APPDIR _
+
+exec xdg-open "$@"

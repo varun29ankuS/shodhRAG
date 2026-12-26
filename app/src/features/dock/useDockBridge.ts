@@ -29,6 +29,7 @@ import { useConversationModes } from '../ask/useConversationModes';
 import { useDockModel } from '../modelPicker/useModelLabel';
 import { requestModelPicker } from '../modelPicker/navigation';
 import { useSendKey } from '../../hooks/useSendKey';
+import { speech, useSpeech } from '../voice/voice';
 
 /** dock → main (`dock_layer::DOCK_ACTION_EVENT`). */
 export const DOCK_ACTION_EVENT = 'dock-action';
@@ -67,6 +68,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
   const modes = useConversationModes();
   const { model: modelLabel, choose: chooseModel } = useDockModel(active);
   const { sendKey } = useSendKey();
+  const speaking = useSpeech().phase === 'speaking';
   // The layer shows while the assistant builds the page the user is watching: open at first.
   const [open, setOpen] = useState(true);
   const [unreadBase, setUnreadBase] = useState<number | null>(null);
@@ -97,6 +99,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     draft,
     dictating: voice.listening,
     voiceSupported: voice.supported,
+    speaking,
     open,
     unread,
     theme,
@@ -106,7 +109,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.listening, voice.supported, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.listening, voice.supported, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   // At most one publish a frame, the latest snapshot.
   useEffect(() => {
@@ -123,6 +126,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     send: () => submit(draftRef.current),
     steer,
     cancel,
+    quiet: () => speech.quiet(),
     approve,
     setDraft,
     dictation: { listening: voice.listening, toggle: voice.toggle },

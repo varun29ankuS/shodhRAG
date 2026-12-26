@@ -32,11 +32,15 @@ export const PAGE_BOTTOM_PX = 28 + DOCK_GUTTER_PX;
 /** The class that ends a page or a pane with `PAGE_BOTTOM_PX`. */
 export const PAGE_END_CLASS = 'pb-page-end';
 
-/** The frame's scroller: the whole view scrolls as one page. */
-export const PAGE_SCROLLER_CLASS = 'h-full overflow-y-auto scrollbar-thin bg-shodh-ground text-shodh-text';
+/**
+ * The frame's scroller: the whole view scrolls as one page. `relative` here and below keeps
+ * what is placed absolutely (a label only a screen reader sees) inside it: without, one far
+ * down makes the window's own page scroll, with a second scrollbar.
+ */
+export const PAGE_SCROLLER_CLASS = 'relative h-full overflow-y-auto scrollbar-thin bg-shodh-ground text-shodh-text';
 
 /** A frame whose content fills the view and scrolls in its own panes (a calendar, a split view). */
-export const PAGE_FILL_CLASS = 'h-full flex flex-col overflow-hidden bg-shodh-ground text-shodh-text';
+export const PAGE_FILL_CLASS = 'relative h-full flex flex-col overflow-hidden bg-shodh-ground text-shodh-text';
 
 /** The column every frame shares: the left edge, the top and the gutter. */
 export const PAGE_COLUMN_CLASS = 'w-full px-8 pt-7 pb-page-end flex flex-col gap-6';

@@ -171,6 +171,12 @@
     @apply border-border;
   }
 
+  /* Every list scrolls with the same thin bar, not only those that ask for it. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-border-strong) transparent;
+  }
+
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }

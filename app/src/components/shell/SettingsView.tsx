@@ -191,7 +191,7 @@ export default function SettingsView({
       </nav>
 
       {section === 'models' ? (
-        <section aria-labelledby="settings-section-heading" className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
+        <section aria-labelledby="settings-section-heading" className="relative flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="max-w-[820px] px-8 pt-5 pb-page-end flex flex-col gap-7">
             <header className="flex flex-col gap-1.5">
               <h2 id="settings-section-heading" data-agent-item={agentItemKey('settings-section', active.id)} className="m-0 text-subhead font-semibold">
@@ -203,7 +203,7 @@ export default function SettingsView({
           </div>
         </section>
       ) : (
-        <section aria-labelledby="settings-section-heading" className="flex-1 min-w-0 overflow-y-auto scrollbar-thin">
+        <section aria-labelledby="settings-section-heading" className="relative flex-1 min-w-0 overflow-y-auto scrollbar-thin">
           <div className="max-w-[820px] px-8 pt-5 pb-page-end flex flex-col gap-7">
             <header className="flex flex-col gap-1.5">
               <h2 id="settings-section-heading" data-agent-item={agentItemKey('settings-section', active.id)} className="m-0 text-subhead font-semibold">

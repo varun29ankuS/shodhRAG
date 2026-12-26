@@ -4,7 +4,7 @@
  * Pure, so `node --test` loads it directly.
  */
 
-export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email' | 'calendar' | 'zotero';
+export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email' | 'calendar' | 'zotero' | 'tally';
 
 export interface ConnectorInfo {
   id: ConnectorId;
@@ -48,5 +48,10 @@ export const CONNECTORS: readonly ConnectorInfo[] = [
     id: 'zotero',
     name: 'Zotero',
     summary: 'Your papers, notes and highlights in the Library, read from the Zotero app on this computer.',
+  },
+  {
+    id: 'tally',
+    name: 'Tally',
+    summary: 'Ask about dues, sales, cash and stock in TallyPrime. Read-only.',
   },
 ];

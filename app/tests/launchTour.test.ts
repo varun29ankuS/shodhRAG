@@ -43,7 +43,7 @@ test('the main window opens a toured view as the sidebar does, in the theme aske
 });
 
 test('after the views, a scene: Ask with the sample conversation, the sidebar folded', () => {
-  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-review', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'inbox-review', 'issue-history-review', 'today-block', 'today-empty', 'email-setup', 'email-refused', 'email-connected', 'email-tiles', 'email-send', 'connector-calendar-setup', 'connector-calendar', 'connector-calendar-error', 'connector-zotero-setup', 'connector-zotero', 'connector-zotero-error']);
+  assert.deepEqual(list('TOUR_SCENES'), ['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'settings-background', 'settings-review', 'settings-screen', 'settings-control', 'own-api-connected', 'own-api-sarvam', 'own-api-refused', 'sign-in-antigravity', 'sign-in-antigravity-warning', 'built-in-model', 'built-in-model-downloading', 'built-in-model-starting', 'built-in-model-preparing', 'built-in-model-ready', 'built-in-model-failed', 'inbox-sign-in-removed', 'library-sharing', 'library-sharing-connect', 'code-map', 'task-sheet', 'issues-my', 'issues-board', 'issue-page', 'projects-list', 'project-page', 'issue-status-popover', 'issues-palette', 'workspace-issue-key', 'issues-shodh-empty', 'chat-suggestions', 'chat-suggestion-edit', 'issue-provenance', 'review-strip', 'review-strip-model', 'review-empty', 'inbox-review', 'issue-history-review', 'today-block', 'today-empty', 'email-setup', 'email-refused', 'email-connected', 'email-tiles', 'email-send', 'connector-calendar-setup', 'connector-calendar', 'connector-calendar-error', 'connector-zotero-setup', 'connector-zotero', 'connector-zotero-error', 'tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
   // The sample conversations are written before the first view, as a window saves one.
   const tour = probe.slice(probe.indexOf('async fn views_tour'), probe.indexOf('/// The event main'));
   // The sample project (a workspace with a chat) is there for every view, so each view's
@@ -260,4 +260,14 @@ test('the connector scenes open a page on the sample the probe sends, and only t
   assert.deepEqual([...opened[1].matchAll(/\['([^']+)', '([^']+)'\]/g)].map(m => m[1]), scenes);
   // Every scene and view sets the samples, so the next one shows this computer's own again.
   assert.match(host, /if \(payload\.kind === 'show'\) \{\s*showSampleStatuses\(isRecord\(payload\.connectors\) \? payload\.connectors : \{\}\);\s*rememberConnectorPage\(null\);/);
+});
+
+test('the Tally connector has its scenes, from a sample no other scene shows', () => {
+  const scenes = list('TALLY_SCENES');
+  assert.deepEqual(scenes, ['tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
+  assert.ok(host.includes(`const TALLY_SCENES = new Set([${scenes.map(s => `'${s}'`).join(', ')}]);`));
+  // Every view sets the sample, so the next one shows this computer's own connection again.
+  assert.match(host, /if \(payload\.kind === 'show'\) showSampleTally\(isRecord\(payload\.tally\) \? [^:]+ : null\);/);
+  // The tiles come last, so Connectors is back at them for the next theme's view.
+  assert.equal(scenes.at(-1), 'tally-tiles');
 });

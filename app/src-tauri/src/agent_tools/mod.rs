@@ -22,7 +22,7 @@ pub(crate) mod export;
 mod figures;
 pub(crate) mod files;
 mod graph;
-mod history;
+pub(crate) mod history;
 mod indexing;
 mod issues;
 mod memory;

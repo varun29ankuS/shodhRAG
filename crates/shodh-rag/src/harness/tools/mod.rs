@@ -3652,6 +3652,9 @@ mod tests {
         assert!(carried.outside_content());
         assert!(OWN_RESULT_TOOLS.contains(&plan::UPDATE_PLAN));
         assert!(!OWN_RESULT_TOOLS.contains(&app_tools::RECALL));
+        for tool in crate::connectors::tally::tools::ALL_TOOLS {
+            assert!(!PUBLIC_RESULT_TOOLS.contains(&tool) && !OWN_RESULT_TOOLS.contains(&tool));
+        }
     }
 
     #[test]

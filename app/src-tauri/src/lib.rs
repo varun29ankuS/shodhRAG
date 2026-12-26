@@ -94,7 +94,7 @@ use tauri::Manager;
 
 // The Slack card's commands are registered as `slack::…` (one module level, as the
 // agent coverage check reads them).
-use connectors::{calendar, email, github, slack, slack_index, telegram, zotero};
+use connectors::{calendar, email, github, slack, slack_index, tally, telegram, zotero};
 // Settings → General → Screen's commands, registered one module level deep too.
 use desktop_control::commands as control_commands;
 use review::commands as review_commands;
@@ -634,6 +634,7 @@ pub fn run() {
             app.manage(connectors::calendar::LinkedCalendars::new(&app_data_dir));
             // Zotero: asked a few minutes after the start, and only once it is connected.
             app.manage(connectors::zotero::ZoteroState::new(&app_data_dir)?);
+            app.manage(connectors::tally::TallyState::new(&app_data_dir));
             // Learning from conversations (needs the memory, LLM and audit states).
             memory_learn::manage(app, &app_data_dir);
 
@@ -1078,6 +1079,11 @@ pub fn run() {
             zotero::zotero_start_over,
             zotero::zotero_disconnect,
             zotero::zotero_open,
+            tally::tally_status,
+            tally::tally_look,
+            tally::tally_connect,
+            tally::tally_check,
+            tally::tally_disconnect,
             creation_commands::creations_prepare,
             creation_commands::creations_list,
             creation_commands::creation_get,

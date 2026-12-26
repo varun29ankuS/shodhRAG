@@ -88,7 +88,7 @@ Shodh checks for updates once a day and installs one only when you choose to. Up
 
 - **Your documents** (their text, OCR results and embeddings) stay on your computer. Indexing makes no network calls.
 - **Your questions, and the passages retrieved to answer them,** go to the model provider you choose, with workspace instructions and any memories recalled for that answer. With a local model and web access off, they stay on your computer.
-- **Other connections** happen only for features you use: web search, paper lookups, model downloads, the update check, and the Slack, Telegram, GitHub, email and phone connections once you set them up. With a cloud provider, the agent runtime has also been observed fetching public model metadata from its catalog.
+- **Other connections** happen only for features you use: web search, paper lookups, model downloads, the update check, and the Slack, Telegram, GitHub, email and phone connections once you set them up. Tally is read on this computer only. With a cloud provider, the agent runtime has also been observed fetching public model metadata from its catalog.
 - **Local-only mode** (**Settings → Privacy**) turns off web tools, cloud models and the update check.
 
 Every outbound connection, and the known gaps (such as unencrypted storage), are listed in [Data and privacy](docs/FEATURES.md#data-and-privacy-what-leaves-your-computer) and [Known limitations](docs/FEATURES.md#known-limitations).

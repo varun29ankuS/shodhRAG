@@ -38,6 +38,10 @@ import { ZoteroPage } from './ZoteroPage';
 import { useZoteroStatus } from './zoteroApi';
 import { zoteroPill, zoteroTileAction } from './zoteroModel';
 import { PlainMark } from './PlainMark';
+import { tallyPill, tallyTileAction } from './tallyModel';
+import { TallyMark } from './TallyMark';
+import { TallyPage } from './TallyPage';
+import { useTallyStatus } from './useTallyStatus';
 import { PageFrame } from '../../components/shell/PageFrame';
 
 /** A connector in the gallery: its mark, name, one line, its state and one action. */
@@ -133,6 +137,7 @@ export default function ConnectorsView() {
   const [emailWizards, setEmailWizards] = useState<Record<'gmail' | 'email', EmailWizardState>>({ gmail: EMPTY_EMAIL_WIZARD, email: EMPTY_EMAIL_WIZARD });
   const calendar = useCalendarStatus();
   const zotero = useZoteroStatus();
+  const tally = useTallyStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
@@ -203,6 +208,8 @@ export default function ConnectorsView() {
             onTab={next => show({ connector: page.connector, tab: next })}
             onBack={back}
           />
+        ) : page?.connector === 'tally' ? (
+          <TallyPage tally={tally} onBack={back} />
         ) : page?.connector === 'slack' ? (
           <SlackPage
             slack={slack}
@@ -250,6 +257,20 @@ export default function ConnectorsView() {
                       pill={status ? emailPill(status, info.id) : null}
                       action={status ? emailTileAction(status, info.id) : 'Open'}
                       loadError={email.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'tally') {
+                  const status = tally.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<TallyMark size="md" />}
+                      pill={status ? tallyPill(status) : null}
+                      action={status ? tallyTileAction(status) : 'Open'}
+                      loadError={tally.loadError}
                       onOpen={open}
                     />
                   );

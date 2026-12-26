@@ -24,6 +24,7 @@ export const VIEW_CACHE_KEYS = {
   emailStatus: 'connectors.email.status',
   calendarStatus: 'connectors.calendar.status',
   zoteroStatus: 'connectors.zotero.status',
+  tallyStatus: 'connectors.tally.status',
   tasksSnapshot: 'tasks.snapshot',
   tasksReview: 'tasks.review',
   auditStats: 'activity.audit.stats',

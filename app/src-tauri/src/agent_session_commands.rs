@@ -264,6 +264,8 @@ struct SessionEntry {
     /// The fixed text of a chat with a built-in model, which the model reads ahead of
     /// a question ([`LocalModels::prepare`]).
     prefix: Option<Arc<Prefix>>,
+    /// It was given the Tally tools ([`tally_offered`]).
+    accounts: bool,
 }
 
 impl SessionEntry {
@@ -544,6 +546,8 @@ pub struct RemoteFacts {
     pub code: bool,
     /// The mode the session answers in.
     pub agent_mode: AgentMode,
+    /// It has the Tally tools: a chat of this computer's window ([`tally_offered`]).
+    pub accounts: bool,
 }
 
 impl AgentSessions {
@@ -591,7 +595,15 @@ impl AgentSessions {
         self.sessions.get(session_id).map(|entry| RemoteFacts {
             code: entry.code_folder.is_some(),
             agent_mode: entry.agent_mode,
+            accounts: entry.accounts,
         })
+    }
+
+    /// The conversation of a live session.
+    pub fn conversation_of(&self, session_id: &str) -> Option<String> {
+        self.sessions
+            .get(session_id)
+            .map(|entry| entry.conversation_id.clone())
     }
 
     fn entry(&self, session_id: &str) -> Result<Arc<SessionEntry>, AgentCommandError> {
@@ -1995,6 +2007,7 @@ fn ask_prompt(
     controls: bool,
     no_control_built_in: bool,
     mail: EmailTools,
+    books: bool,
 ) -> String {
     // Web tools stay registered (policy can change mid-session and each
     // call re-checks it), but the model is told up front when they are off.
@@ -2026,6 +2039,12 @@ fn ask_prompt(
                 "send email without the user's yes, delete or move mail, or mark it as read"
             }
         }))
+        .chain(std::iter::once(if books {
+            "create, change or delete anything in Tally, or read a company the user did not allow"
+        } else {
+            "read the user's accounts in Tally here: that needs TallyPrime connected under \
+             Connectors → Tally, and a chat in the app on this computer"
+        }))
         .collect();
     profile.system_prompt(&registry.capability_manifest(profile, &cannot_do))
 }
@@ -2039,6 +2058,7 @@ pub(crate) fn fixed_text(
     controls: bool,
     no_control_built_in: bool,
     mail: EmailTools,
+    books: bool,
 ) -> (String, Prefix) {
     let prompt = ask_prompt(
         app_data_dir,
@@ -2047,6 +2067,7 @@ pub(crate) fn fixed_text(
         controls,
         no_control_built_in,
         mail,
+        books,
     );
     let prefix = Prefix::new(&prompt, &registry.definitions(profile));
     (prompt, prefix)
@@ -2092,6 +2113,7 @@ pub(crate) async fn own_fixed_text(app: &AppHandle) -> CommandResult<Prefix> {
         false,
         settings.desktop_control.enabled && crate::desktop_control::SUPPORTED,
         EmailTools::None,
+        false,
     );
     Ok(prefix)
 }
@@ -2737,15 +2759,25 @@ async fn start_attempt(
         crate::connectors::email::usable(&settings),
         debugged,
     );
-    // Turning control on or off, or connecting a mailbox, starts the next answer's
-    // session anew.
+    let books = tally_offered(
+        Chat {
+            origin,
+            side_thread: parent_conversation_id.is_some(),
+            automation: automation.is_some(),
+            code: code_folder.is_some(),
+        },
+        crate::connectors::tally::usable(&settings),
+    );
+    // Turning control on or off, or connecting a mailbox or Tally, starts the next
+    // answer's session anew.
     let tools_fingerprint = extra.as_ref().map_or(0, |e| e.fingerprint)
         ^ u64::from(controls)
         ^ (match mail {
             EmailTools::None => 0,
             EmailTools::Reading => 1,
             EmailTools::All => 2,
-        } << 1);
+        } << 1)
+        ^ (u64::from(books) << 3);
 
     let lock = sessions.start_lock(&conversation_id);
     let _guard = lock.lock().await;
@@ -2838,6 +2870,11 @@ async fn start_attempt(
         let own = shodh_rag::connectors::email::tools::email_tools(host, mail == EmailTools::All);
         extra_tools.splice(0..0, own);
     }
+    if books {
+        let host = crate::connectors::tally::AppTally::new(app.clone());
+        let own = shodh_rag::connectors::tally::tools::tally_tools(host);
+        extra_tools.splice(0..0, own);
+    }
     if controls {
         // First, so the cap on connected tools never leaves them out.
         let own = crate::desktop_control::tools::desktop_tools(
@@ -2879,6 +2916,7 @@ async fn start_attempt(
                 controls,
                 no_control_built_in,
                 mail,
+                books,
             );
             // Side threads and automations have prompts of their own, each used once.
             if built_in.is_some() && parent_conversation_id.is_none() && automation.is_none() {
@@ -3178,6 +3216,7 @@ async fn start_attempt(
             last_used_ms,
             automation: automation.is_some(),
             prefix,
+            accounts: books,
         }),
     );
     sessions
@@ -4896,6 +4935,7 @@ async fn chat_tools_with(
                 .into_iter()
                 .chain(shodh_rag::connectors::github::tools::all_names())
                 .chain(shodh_rag::connectors::email::tools::ALL_TOOLS)
+                .chain(shodh_rag::connectors::tally::tools::ALL_TOOLS)
                 .chain(std::iter::once(SUGGEST_MODE))
                 .chain(std::iter::once(UPDATE_PLAN))
                 .chain(crate::agent_tools::CREATOR_TOOL_NAMES)
@@ -4927,6 +4967,7 @@ async fn chat_tools_with(
             // Added to a chat after these, when a mailbox is connected: no server or skill
             // may take their names meanwhile.
             names.extend(shodh_rag::connectors::email::tools::ALL_TOOLS);
+            names.extend(shodh_rag::connectors::tally::tools::ALL_TOOLS);
             (
                 Mode::Research,
                 workspace_folder(app, workspace).await,
@@ -5009,6 +5050,12 @@ fn email_offered(chat: Chat, usable: bool, debugged: bool) -> EmailTools {
     } else {
         EmailTools::Reading
     }
+}
+
+/// Whether a chat gets the Tally tools: one of this app's own window while Tally is
+/// connected. Never a paired phone, a side thread, an automation, or Code or Creator mode.
+fn tally_offered(chat: Chat, usable: bool) -> bool {
+    usable && may_control(chat)
 }
 
 /// The registry and profile of one session: the built-in tools (Research)
@@ -5304,6 +5351,66 @@ mod tests {
         assert_eq!(production.matches("email_tools(").count(), 1);
         // Outside a chat's own list, the shared registry has none of them.
         assert_eq!(production.matches("scope.person_here =").count(), 1);
+    }
+
+    /// Every kind of chat, and that only the app's own window reads the accounts.
+    #[test]
+    fn only_a_chat_of_this_window_reads_tally() {
+        let window = Chat {
+            origin: Origin::Desktop,
+            side_thread: false,
+            automation: false,
+            code: false,
+        };
+        assert!(tally_offered(window, true));
+        assert!(!tally_offered(window, false), "not connected");
+        for (who, chat) in [
+            (
+                "a phone",
+                Chat {
+                    origin: Origin::Elsewhere,
+                    ..window
+                },
+            ),
+            (
+                "a side thread",
+                Chat {
+                    side_thread: true,
+                    ..window
+                },
+            ),
+            (
+                "an automation",
+                Chat {
+                    automation: true,
+                    ..window
+                },
+            ),
+            (
+                "Code or Creator",
+                Chat {
+                    code: true,
+                    ..window
+                },
+            ),
+        ] {
+            assert!(!tally_offered(chat, true), "{who}");
+        }
+        // Nobody else is given the tools: one place builds them, and what answers in
+        // Slack, on Telegram, on a schedule, to a phone or to another AI app does not.
+        for source in [
+            include_str!("automations.rs"),
+            include_str!("connectors/slack.rs"),
+            include_str!("connectors/telegram.rs"),
+            include_str!("phone_link.rs"),
+            include_str!("library_share.rs"),
+            include_str!("agent_tools/mod.rs"),
+        ] {
+            assert!(!source.contains("tally_tools("));
+        }
+        let own = include_str!("agent_session_commands.rs");
+        let production = own.split("\nmod tests").next().unwrap_or_default();
+        assert_eq!(production.matches("tally_tools(").count(), 1);
     }
 
     /// Every Shodh tool the prompt of a Code session (Ask and Plan modes) or a

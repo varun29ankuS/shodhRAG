@@ -141,8 +141,15 @@ impl Chat {
         let mut profile = AgentProfile::assistant().for_small_context();
         profile.max_tool_calls = most_calls.unwrap_or(profile.max_tool_calls);
         let started = Instant::now();
-        let (system_prompt, prefix) =
-            fixed_text(data, registry, &profile, false, false, EmailTools::None);
+        let (system_prompt, prefix) = fixed_text(
+            data,
+            registry,
+            &profile,
+            false,
+            false,
+            EmailTools::None,
+            false,
+        );
         let start = OmpSession::start(SessionConfig {
             launch: LaunchSpec {
                 binary: shodh_rag::harness::sidecar::default_binary_path(data),
@@ -275,6 +282,7 @@ async fn the_smallest_offered_model_works_with_the_assistants_prompt() {
             false,
             false,
             EmailTools::None,
+            false,
         );
         let folder = data.path().to_path_buf();
         models.on_first_read(move || warm_runtime(&folder));

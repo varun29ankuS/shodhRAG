@@ -29,6 +29,7 @@ const SETTINGS_FILES = [
   'features/phone/PhoneSettings.tsx', 'features/libraryShare/LibrarySharing.tsx', 'components/ScreenSettings.tsx',
   'components/DesktopControlSettings.tsx',
   'features/connectors/EmailPage.tsx', 'features/connectors/EmailSetup.tsx', 'features/agent/EmailPrompt.tsx',
+  'features/connectors/TallyPage.tsx',
 ];
 function migrated(file: string): boolean {
   if (!file.endsWith('.tsx')) return false;

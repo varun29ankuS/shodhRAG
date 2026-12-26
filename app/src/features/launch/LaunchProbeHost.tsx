@@ -81,6 +81,8 @@ import { showTodayAsNew } from '../ask/todayApi';
 import { showSampleEmail, type EmailSample } from '../connectors/useEmailStatus';
 import { showSampleApproval } from '../agent/sampleApproval';
 import type { StepApproval } from '../agent/reducer';
+import type { TallySample } from '../connectors/tallyModel';
+import { showSampleTally } from '../connectors/useTallyStatus';
 
 /** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
 export const LAUNCH_PROBE_EVENT = 'launch-probe';
@@ -96,6 +98,9 @@ const TODAY_SCENES = new Set(['today-block', 'today-empty']);
 
 /** The start screen's Today block (`features/ask/TodayBlock.tsx`). */
 const TODAY_BLOCK = '[data-testid="today-block"]';
+
+/** The Tally scenes in Connectors (`launch_probe::TALLY_SCENES`), from the sample the probe sends. */
+const TALLY_SCENES = new Set(['tally-setup', 'tally-refused', 'tally-connected', 'tally-tiles']);
 
 /** The `task-sheet` scene's task (`launch_probe::SAMPLE_TASK_ID`). */
 const SAMPLE_TASK = 'launch-probe-task';
@@ -436,6 +441,8 @@ export function LaunchProbeHost(): null {
         showSampleStatuses(isRecord(payload.connectors) ? payload.connectors : {});
         rememberConnectorPage(null);
       }
+      // The sample Tally, in its own scenes only.
+      if (payload.kind === 'show') showSampleTally(isRecord(payload.tally) ? (payload.tally as unknown as TallySample) : null);
       if (payload.kind === 'follow' && Array.isArray(payload.navigations)) {
         for (const raw of payload.navigations) {
           const navigated = navigatedOf(raw);
@@ -645,8 +652,8 @@ export function LaunchProbeHost(): null {
         } else {
           void showSignInSceneRef.current(payload.view);
         }
-      } else if (payload.kind === 'show' && typeof payload.view === 'string' && EMAIL_SCENES.has(payload.view)) {
-        // Connectors at the Gmail page, or back at the tiles, as a click on Connectors goes back.
+      } else if (payload.kind === 'show' && typeof payload.view === 'string' && (EMAIL_SCENES.has(payload.view) || TALLY_SCENES.has(payload.view))) {
+        // Connectors at Gmail's or Tally's page, or back at the tiles, as a click on Connectors goes back.
         reviewRef.current?.close();
         if ((payload.theme === 'light' || payload.theme === 'dark') && payload.theme !== themeRef.current.theme) {
           themeRef.current.toggleTheme();
@@ -657,10 +664,10 @@ export function LaunchProbeHost(): null {
           sidebarRef.current.setSidebarCollapsed(before.collapsed);
           if (before.conversationId) sessionRef.current.switchConversation(before.conversationId);
         }
-        if (payload.view === 'email-tiles') {
+        if (payload.view === 'email-tiles' || payload.view === 'tally-tiles') {
           document.querySelector<HTMLButtonElement>('[data-connectors-back]')?.click();
         } else {
-          requestConnectorPage({ connector: 'gmail', tab: null });
+          requestConnectorPage({ connector: TALLY_SCENES.has(payload.view) ? 'tally' : 'gmail', tab: null });
         }
         window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
       } else if (payload.kind === 'show' && typeof payload.view === 'string') {

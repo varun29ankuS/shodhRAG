@@ -182,6 +182,7 @@ pub fn tool_group(name: &str) -> &'static str {
         "update_plan" | "suggest_mode" | "open_view" | "show_audit" | "audit_query"
         | "get_settings" | "update_setting" | "show_setting" | "propose_items" => "App",
         name if name.starts_with("github_") => "GitHub",
+        name if name.starts_with("tally_") => "Tally",
         _ => "Other",
     }
 }

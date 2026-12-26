@@ -98,6 +98,7 @@ base64 = "0.21"
 # Typed statements (memory, records, graph) are validated against the ontology.
 shodh-mail = { path = "../shodh-mail" }
 shodh-ontology = { path = "../shodh-ontology" }
+shodh-tally = { path = "../shodh-tally" }
 semver = "1"
 
 # Audit log: SQLite store. Plain bundled SQLite by default; the `sqlcipher`

@@ -7,5 +7,6 @@ pub mod email;
 pub mod github;
 pub mod outside;
 pub mod slack;
+pub mod tally;
 pub mod telegram;
 pub mod zotero;

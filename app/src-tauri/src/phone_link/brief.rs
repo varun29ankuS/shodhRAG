@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
+use crate::agent_tools::history::read_accounts;
 use crate::rag_commands::RagState;
 
 /// Conversations listed in a brief.
@@ -169,6 +170,7 @@ pub async fn meeting_brief(app: &AppHandle, raw: Value) -> Result<Value, Value> 
     .await
     .map_err(unavailable)?
     .into_iter()
+    .filter(|c| !read_accounts(c))
     .map(|c| BriefConversation {
         id: c.id,
         title: c.title,

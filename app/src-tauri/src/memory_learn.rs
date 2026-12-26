@@ -615,7 +615,30 @@ struct PendingRun {
     /// Text blocks that are the model's working notes before its tool calls, not answer.
     interim: HashSet<String>,
     answer_len: usize,
+    /// The answer read the user's accounts: it is not shown to the learner's model, which
+    /// may be another one than the user let read them. Their own words still are.
+    read_accounts: bool,
     at: DateTime<Utc>,
+}
+
+impl PendingRun {
+    fn step_started(&mut self, tool: &str) {
+        self.read_accounts |= tool.starts_with(shodh_rag::connectors::tally::tools::PREFIX);
+    }
+
+    /// The finished answer, as context for what the user said.
+    fn context(&self) -> Option<String> {
+        if self.read_accounts {
+            return None;
+        }
+        let blocks: Vec<&str> = self
+            .answer
+            .iter()
+            .filter(|(id, _)| !self.interim.contains(id))
+            .map(|(_, text)| text.as_str())
+            .collect();
+        Some(blocks.join("\n\n")).filter(|a| !a.trim().is_empty())
+    }
 }
 
 /// Completed turns of one conversation waiting for the debounce.
@@ -757,6 +780,7 @@ impl LearnState {
                 answer: Vec::new(),
                 interim: HashSet::new(),
                 answer_len: 0,
+                read_accounts: false,
                 at: Utc::now(),
             },
         );
@@ -793,6 +817,11 @@ impl LearnState {
                     }
                 }
             }
+            AgentEvent::StepStarted { run_id, tool, .. } => {
+                if let Some(mut run) = self.inner.runs.get_mut(run_id) {
+                    run.step_started(tool);
+                }
+            }
             AgentEvent::Grounding { run_id, report } => {
                 if let Some(mut run) = self.inner.runs.get_mut(run_id) {
                     run.answer
@@ -807,23 +836,12 @@ impl LearnState {
                 if *status != RunStatus::Completed {
                     return;
                 }
+                let assistant_context = run.context();
                 self.enqueue(TurnInput {
                     conversation_id: run.conversation_id,
                     turn_id: run_id.clone(),
+                    assistant_context,
                     user_text: run.user_text,
-                    assistant_context: Some(
-                        run.answer
-                            .into_iter()
-                            .filter(|(id, _)| !run.interim.contains(id))
-                            .map(|(_, text)| text)
-                            .collect::<Vec<_>>()
-                            .join(
-                                "
-
-",
-                            ),
-                    )
-                    .filter(|a| !a.trim().is_empty()),
                     at: run.at,
                     scope: learned_scope(run.workspace.as_deref()),
                 });
@@ -1473,6 +1491,28 @@ mod tests {
         assert!(turns.iter().all(|t| t.assistant_context.is_none()));
         assert!(turns.iter().all(|t| t.scope == learned_scope(None)));
         assert!(legacy_turns("{}").is_err());
+    }
+
+    #[test]
+    fn an_answer_from_the_accounts_is_no_context_for_learning() {
+        let mut run = PendingRun {
+            conversation_id: "c".into(),
+            workspace: None,
+            user_text: "Who owes me money?".into(),
+            answer: vec![
+                ("a".into(), "I'll look.".into()),
+                ("b".into(), "Anand owes 73,600.".into()),
+            ],
+            interim: HashSet::from(["a".to_string()]),
+            answer_len: 0,
+            read_accounts: false,
+            at: Utc::now(),
+        };
+        run.step_started("search_documents");
+        assert_eq!(run.context().as_deref(), Some("Anand owes 73,600."));
+        run.step_started("tally_outstanding");
+        run.step_started("search_documents");
+        assert_eq!(run.context(), None);
     }
 
     #[test]

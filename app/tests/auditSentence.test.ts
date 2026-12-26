@@ -132,6 +132,8 @@ const ENTRIES: readonly DescribedEvent[] = [
   { eventType: 'settings_change', payload: { action: 'github_add_repo', repo: 'octo/repo', write: false, merge: false, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_set_repo', repo: 'octo/repo', write: true, merge: true, before: { write: true, merge: false }, via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_remove_repo', repo: 'octo/repo', via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'tally_connect', companies: 2, port: 9000, via: 'ui' } },
+  { eventType: 'settings_change', payload: { action: 'tally_disconnect', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'github_grant', repo: 'octo/repo', write: true, merge: false, via: 'approval' } },
   { eventType: 'settings_change', payload: { action: 'slack_connect', slackWorkspace: 'Acme', bot: 'shodh', via: 'ui' } },
   { eventType: 'settings_change', payload: { action: 'slack_check_permissions', slackWorkspace: 'Acme', scopes: ['chat:write', 'channels:history'], via: 'ui' } },

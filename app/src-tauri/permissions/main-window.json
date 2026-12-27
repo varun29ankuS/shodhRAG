@@ -80,6 +80,7 @@
           "column_delete",
           "column_move",
           "column_update",
+          "computer_saves_battery",
           "connect_endpoint",
           "connect_endpoint_add_model",
           "connect_endpoint_refresh",

@@ -20,6 +20,7 @@
  */
 import { VIEW_CUE_MS } from './viewCue.ts';
 import { announce } from './announcer.ts';
+export { agentItemKey } from './agentItem.ts';
 import { scrollBehavior } from '../features/ask/viewer/sourceAccess';
 
 /** The attribute that draws the highlight (never rendered by React). */
@@ -30,11 +31,6 @@ export const ASSISTANT_HERE_MS = VIEW_CUE_MS;
 
 /** How long a reveal waits for its item to render. */
 export const REVEAL_WAIT_MS = 4000;
-
-/** The `data-agent-item` value of item `id` of `kind` ("task", "memory", "setting", …). */
-export function agentItemKey(kind: string, id: string): string {
-  return `${kind}:${id}`;
-}
 
 /** The element marked `key`, if it is rendered. */
 function findItem(key: string): HTMLElement | null {

@@ -6,6 +6,7 @@ import { notify } from '../../lib/notify';
 import { tr } from '../../i18n/tr';
 import { COLOUR_VALUE, needsAddress, oldestUpdate, updatedText } from '../connectors/calendarModel';
 import { requestConnectorPage } from '../connectors/navigation';
+import { eventMark } from '../beside/marks';
 import { linkedTime, type LinkedEvent } from './linkedEvents';
 import type { LinkedEventsState } from './useLinkedEvents';
 
@@ -63,7 +64,7 @@ function LinkedEventRow({ event, day }: { event: LinkedEvent; day: string }) {
   const facts = [event.place, event.people.join(', '), event.description].filter(Boolean);
   const marks = [event.tentative && tr('tasks.linked.tentative'), !event.busy && tr('tasks.linked.free'), event.zoneUnknown && tr('tasks.linked.zoneUnknown')].filter(Boolean);
   return (
-    <li className="rounded-lg border border-shodh-border border-s-[3px] bg-shodh-surface" style={{ borderInlineStartColor: COLOUR_VALUE[event.colour] }}>
+    <li data-agent-item={eventMark(event.id, event.calendarId)} className="rounded-lg border border-shodh-border border-s-[3px] bg-shodh-surface" style={{ borderInlineStartColor: COLOUR_VALUE[event.colour] }}>
       <button
         type="button"
         aria-expanded={open}

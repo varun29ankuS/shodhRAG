@@ -27,6 +27,7 @@ import { browserStorage } from '../ask/viewer/viewerStores';
 import { readNumberPreference, writeNumberPreference } from '../ask/viewer/viewState';
 import { buildFileTree, countTree, displayPath, findDir, folderEntries, pathKey, searchFiles, typeBadge, typeFamily } from './fileTree';
 import type { DirNode, FileNode, IndexedFileRow, SortKey, TreeEntry, TypeFamily } from './fileTree';
+import { fileMark, folderMark } from '../beside/marks';
 import { copyPath, joinPath, openInDefaultApp, showInFolder } from './fileActions';
 import { FileViewer } from './FileViewer';
 import { explainFailure } from './indexingAdvice';
@@ -807,7 +808,7 @@ function EntryRow({ index, top, measure, entry, rowKey, tabbable, selected, show
   const secondary = !isDir ? [title ? entry.name : null, showFolder && entry.dir.length > 0 ? entry.dir.join(' › ') : null].filter(Boolean).join(' · ') : '';
 
   return (
-    <li ref={measure} data-index={index} className="absolute start-0 end-0 group px-2" style={{ top }}>
+    <li ref={measure} data-index={index} data-agent-item={entry.kind === 'dir' ? folderMark(folderPath!) : fileMark(entry.path)} className="absolute start-0 end-0 group px-2" style={{ top }}>
       <button
         type="button"
         data-row={rowKey}

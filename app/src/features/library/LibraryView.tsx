@@ -23,6 +23,7 @@ import { ConceptPage } from '../research/ConceptPage';
 import type { GraphPage } from '../research/graphTypes';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
 import { agentItemKey, revealAgentItem } from '../../lib/agentHighlight';
+import { folderMark } from '../beside/marks';
 import { baseName } from './fileTree';
 import type { FileNode } from './fileTree';
 import { FileBrowser } from './FileBrowser';
@@ -642,7 +643,7 @@ function FolderCard({ source, focused, browseDisabled, onBrowse, onReindex, onTo
         focused ? 'border-shodh-accent ring-1 ring-shodh-accent' : 'border-shodh-border hover:border-shodh-border-strong',
       )}
     >
-      <div className="flex items-start gap-3 min-w-0">
+      <div data-agent-item={folderMark(source.path)} className="flex items-start gap-3 min-w-0">
         <span className="w-9 h-9 shrink-0 rounded-lg bg-shodh-raised inline-flex items-center justify-center" aria-hidden="true">
           {source.status === 'indexing' ? <FolderOpen className="w-[18px] h-[18px] text-shodh-warning" /> : <Folder className="w-[18px] h-[18px] text-shodh-text-muted" />}
         </span>

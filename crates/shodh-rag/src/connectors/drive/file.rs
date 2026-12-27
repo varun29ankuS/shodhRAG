@@ -119,6 +119,19 @@ pub fn title(name: &str) -> &str {
     }
 }
 
+/// Whether `name` is a device on Windows, whatever follows its dot.
+fn is_device(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let port = || {
+        let number = name
+            .strip_prefix("com")
+            .or_else(|| name.strip_prefix("lpt"))?;
+        let mut number = number.chars();
+        Some(number.next()?.is_numeric() && number.next().is_none())
+    };
+    matches!(name.as_str(), "con" | "prn" | "aux" | "nul") || port() == Some(true)
+}
+
 /// A name the copy can have on any system, from what someone called the file in Drive.
 pub fn safe_name(name: &str, extension: &str) -> String {
     let kept: String = title(name)
@@ -131,11 +144,9 @@ pub fn safe_name(name: &str, extension: &str) -> String {
         .take(NAME)
         .collect();
     let kept = kept.trim();
-    // CON, NUL, COM1 and the like are devices on Windows, whatever follows the dot.
-    let device = kept.len() <= 4 && kept.bytes().all(|b| b.is_ascii_alphanumeric());
     match kept {
         "" => format!("document.{extension}"),
-        kept if device => format!("{kept}_.{extension}"),
+        kept if is_device(kept) => format!("{kept}_.{extension}"),
         kept => format!("{kept}.{extension}"),
     }
 }

@@ -61,7 +61,7 @@ for (const theme of ['light', 'dark']) {
       await page.screenshot({ path: `${process.env.SHOTS}/drive-${name}-${theme}.png` });
     };
     const button = name => page.getByRole('button', { name, exact: true });
-    const box = name => page.getByRole('checkbox', { name });
+    const box = name => page.getByRole('checkbox', { name, exact: true });
     if (theme === 'light') await button('Switch to light theme').click();
     await page.locator('[data-nav-view="connectors"]').click();
     const tile = page.locator('button[data-connector="drive"]');

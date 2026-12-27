@@ -232,6 +232,13 @@ pub fn excel(sheets: &[(&str, &[&[&str]])]) -> Vec<u8> {
         "xl/_rels/workbook.xml.rels".to_string(),
         format!("<Relationships xmlns=\"{PACKAGE}\">{links}</Relationships>"),
     ));
+    parts.push((
+        "_rels/.rels".to_string(),
+        format!(
+            "<Relationships xmlns=\"{PACKAGE}\"><Relationship Id=\"rId1\" \
+             Type=\"{RELATIONS}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+        ),
+    ));
     let parts: Vec<(&str, String)> = parts
         .iter()
         .map(|(name, text)| (name.as_str(), text.clone()))
@@ -557,7 +564,7 @@ fn fits(file: &Value, query: &str) -> bool {
                     [id, "in", "parents"] => file["parents"]
                         .as_array()
                         .is_some_and(|all| all.iter().any(|p| *p == id.trim_matches('\''))),
-                    ["trashed", "=", yes] => file["trashed"].to_string() == *yes,
+                    ["trashed", "=", yes] => file["trashed"] == (*yes == "true"),
                     ["sharedWithMe", "=", "true"] => file["sharedWithMe"] == true,
                     ["mimeType", "=", mime] => file["mimeType"] == mime.trim_matches('\''),
                     _ => panic!("a query the fake does not know: {query}"),

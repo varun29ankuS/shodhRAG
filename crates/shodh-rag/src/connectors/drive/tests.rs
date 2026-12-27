@@ -53,8 +53,10 @@ struct Desk {
 impl Desk {
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("a folder");
-        let mut config = crate::config::RAGConfig::default();
-        config.data_dir = dir.path().join("data");
+        let mut config = crate::config::RAGConfig {
+            data_dir: dir.path().join("data"),
+            ..Default::default()
+        };
         config.embedding.model_dir = dir.path().join("models");
         config.embedding.use_e5 = false;
         config.embedding.dimension = crate::statements::testing::DIM;
@@ -874,6 +876,8 @@ fn a_copy_has_a_name_any_system_takes() {
     assert_eq!(safe_name("a:b\\c?.docx", "docx"), "a_b_c_.docx");
     assert_eq!(safe_name("NUL", "docx"), "NUL_.docx");
     assert_eq!(safe_name("com1.txt", "txt"), "com1_.txt");
+    assert_eq!(safe_name("LPT\u{b9}", "txt"), "LPT\u{b9}_.txt");
+    assert_eq!(safe_name("comb", "txt"), "comb.txt");
     assert_eq!(safe_name(" . ", "txt"), "_.txt");
     assert_eq!(safe_name("", "txt"), "document.txt");
     assert!(safe_name(&"é".repeat(500), "txt").chars().count() <= 84);

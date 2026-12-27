@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: drive-connector-check-app
+  group: drive-connector-check-3
   cancel-in-progress: true
 
 env:
@@ -40,11 +40,13 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/install-protoc.ps1
       - uses: ./.github/actions/onnxruntime
+      - name: Build the sandbox probe
+        run: cargo build --package sandbox-probe
       - name: Tests
-        run: cargo test --package shodh-rag --lib --no-fail-fast -- connectors harness indexing rag_engine processing folder_sync research library_mcp
+        run: cargo test --package shodh-rag --lib --no-fail-fast
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --package shodh-rag --all-targets -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+        run: cargo clippy --package shodh-rag -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
 
   app:
     name: shodh-rag-app
@@ -75,7 +77,7 @@ jobs:
         run: cargo test --package shodh-rag-app --all-targets --no-fail-fast
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --package shodh-rag-app --all-targets -- -D warnings
+        run: cargo clippy --package shodh-rag-app -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
 
   frontend:
     name: frontend

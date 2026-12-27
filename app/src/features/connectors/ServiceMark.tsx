@@ -1,49 +1,59 @@
 import React from 'react';
-import type { LucideIcon } from 'lucide-react';
-import { AtSign, BookMarked, BookOpenText, CalendarDays, Mail } from 'lucide-react';
+import { AtSign } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import calendar from '../../assets/google-calendar.png';
+import gmail from '../../assets/gmail.png';
+import tally from '../../assets/tallyprime.svg';
+import zotero from '../../assets/zotero.png';
 
 /*
- * Signs of Shodh's own for services whose logos it may not show, each in a colour of its
- * own that is not the service's: Google wants its approval for the Gmail and Calendar
- * icons, Zotero's trademark terms bar use with products that are not affiliated, and
- * Tally's terms give no right to use its marks. The name beside the sign says which
- * service it is.
+ * The services' own logos, used only to say "this connects to …". Each is its owner's file,
+ * copied unaltered to `src/assets` on 2026-12-27 and only ever resized: never recoloured,
+ * cropped or turned, in light and dark themes alike, on a white plate, and always next to
+ * the service's name.
+ *
+ * gmail.png            www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web-64dp/logo_gmail_2026_color_2x_web_64dp.png
+ * google-calendar.png  www.gstatic.com/images/branding/productlogos/calendar_2026/v2/web-64dp/logo_calendar_2026_color_2x_web_64dp.png
+ * zotero.png           www.zotero.org/support/_media/logo/zotero_128x128x32.png (from zotero.org/support/brand)
+ * tallyprime.svg       resources.tallysolutions.com/wp-content/themes/tally/assets/images/prime-logo/tally-prime-vertical-logo-no-bg.svg
+ *
+ * Gmail and Google Calendar are trademarks of Google LLC, Zotero of the Corporation for
+ * Digital Scholarship, and Tally and TallyPrime of Tally Solutions Private Limited. Shodh is
+ * not affiliated with or endorsed by any of them.
+ *
+ * "Other email" is no one company's, so it has a sign of Shodh's own.
  */
 export type SignedService = 'gmail' | 'email' | 'calendar' | 'zotero' | 'tally';
 
-const SIGN: Record<SignedService, { icon: LucideIcon; color: string }> = {
-  gmail: { icon: Mail, color: '#d6336c' },
-  email: { icon: AtSign, color: '#4c6ef5' },
-  calendar: { icon: CalendarDays, color: '#0c8577' },
-  zotero: { icon: BookMarked, color: '#7a4fd0' },
-  tally: { icon: BookOpenText, color: '#b45309' },
-};
+const LOGO: Record<SignedService, string | null> = { gmail, email: null, calendar, zotero, tally };
 
 export function isSignedService(connector: string): connector is SignedService {
-  return Object.prototype.hasOwnProperty.call(SIGN, connector);
+  return Object.prototype.hasOwnProperty.call(LOGO, connector);
 }
 
-/** The bare sign in its colour, sized by `className`. Decorative: the name is always next to it. */
+/** The bare logo, sized by `className`. Decorative: the name is always next to it. */
 export function ServiceSign({ service, className }: { service: SignedService; className?: string }) {
-  const { icon: Icon, color } = SIGN[service];
-  return <Icon aria-hidden="true" className={className} style={{ color }} />;
+  const logo = LOGO[service];
+  if (!logo) return <AtSign aria-hidden="true" className={cn('text-[#4c6ef5]', className)} />;
+  return <img src={logo} alt="" aria-hidden="true" draggable={false} className={className} />;
 }
 
-/** The sign in white on a plate of its colour, at the other connectors' sizes, so the tiles line up. */
+/** The logo on a white plate, at the other connectors' sizes, so the tiles line up. */
 export function ServiceMark({ service, size = 'md' }: { service: SignedService; size?: 'md' | 'lg' }) {
-  const { icon: Icon, color } = SIGN[service];
+  // TallyPrime's logo is two lines of lettering: it fills the plate to stay readable.
+  const mark = service === 'tally'
+    ? { md: 'w-9 h-9', lg: 'w-11 h-11' }[size]
+    : { md: 'w-6 h-6', lg: 'w-7 h-7' }[size];
   return (
     <span
       aria-hidden="true"
       data-service-mark={service}
       className={cn(
-        'shrink-0 inline-flex items-center justify-center text-white shadow-sm',
+        'shrink-0 inline-flex items-center justify-center bg-white border border-black/10 dark:border-white/10 shadow-sm',
         size === 'lg' ? 'w-12 h-12 rounded-xl' : 'w-10 h-10 rounded-[10px]',
       )}
-      style={{ backgroundColor: color }}
     >
-      <Icon className={size === 'lg' ? 'w-7 h-7' : 'w-6 h-6'} />
+      <ServiceSign service={service} className={mark} />
     </span>
   );
 }

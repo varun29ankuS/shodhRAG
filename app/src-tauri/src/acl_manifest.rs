@@ -87,7 +87,24 @@ mod tests {
     const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
     /// Registered commands no webview is granted, with the reason. The ACL
     /// refuses them to every window.
-    const UNGRANTED: &[(&str, &str)] = &[];
+    const UNGRANTED: &[(&str, &str)] = &[
+        ("listening_status", LISTENING_WAITS),
+        ("install_listening", LISTENING_WAITS),
+        ("stop_listening_install", LISTENING_WAITS),
+        ("remove_listening", LISTENING_WAITS),
+        ("start_listening", LISTENING_WAITS),
+        ("feed_listening", LISTENING_WAITS),
+        ("finish_listening", LISTENING_WAITS),
+        ("cancel_listening", LISTENING_WAITS),
+    ];
+    /// Granted to the main window by the change that adds the page's microphone.
+    const LISTENING_WAITS: &str =
+        "The page does not record yet; the main window alone gets it when it does.";
+
+    /// How the `locked!` macro denies a preview every permission request.
+    const DENIES_OFF_WINDOWS: &str = "#[cfg(not(windows))]
+        let builder = builder
+            .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny);";
 
     fn manifest_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1075,6 +1092,8 @@ mod tests {
             ".data_directory(opening.data_dir.clone())",
             ".additional_browser_args(&browser_args(",
             "crate::profile::process_browser_args()",
+            // Everywhere but on Windows, whose own handler is checked below.
+            DENIES_OFF_WINDOWS,
         ] {
             if !locked_macro.contains(lock) {
                 problems.push(format!(
@@ -1658,14 +1677,41 @@ mod tests {
         );
     }
 
-    /// On macOS the webview grants every camera and microphone request
-    /// without asking (wry's UI delegate), and the preview window cannot turn
-    /// that off; only the absence of the usage keys keeps macOS from giving
-    /// a page the device. Adding a key (meeting capture) needs a per-webview
-    /// denial for previews first.
+    /// On macOS a webview without a permission handler grants every camera and
+    /// microphone request without asking (wry's UI delegate), and macOS gives
+    /// the device to an app that has the usage key. The microphone's key ships,
+    /// as Shodh listens in the main window; so every other page the app opens
+    /// must be denied it: the previews (agent-built), the print windows and the
+    /// dock. The camera, which nothing uses, has no key at all.
     #[test]
-    fn no_media_usage_key_ships_while_previews_could_get_devices() {
-        let keys = ["NSMicrophoneUsageDescription", "NSCameraUsageDescription"];
+    fn the_microphone_is_the_main_windows_alone_and_there_is_no_camera() {
+        let source = |name: &str| read(&manifest_dir().join("src").join(name));
+        let preview = source("creations/preview_window.rs");
+        assert!(
+            item_body(without_tests(&preview), "macro_rules! locked").contains(DENIES_OFF_WINDOWS),
+            "a preview could use the microphone without a prompt on macOS"
+        );
+        let print = source("pdf_export.rs");
+        let print = without_tests(&print);
+        assert_eq!(
+            (
+                print.matches("WebviewWindowBuilder::new(").count(),
+                print
+                    .matches(
+                        ".on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)"
+                    )
+                    .count()
+            ),
+            (1, 1),
+            "every print window is denied every device"
+        );
+        let dock = source("dock_layer.rs");
+        assert!(without_tests(&dock).contains(".on_permission_request(deny_permissions)"));
+
+        let keys = [
+            "NSCameraUsageDescription",
+            "com.apple.security.device.camera",
+        ];
         let mut found = Vec::new();
         let mut stack = vec![manifest_dir()];
         while let Some(dir) = stack.pop() {
@@ -1695,7 +1741,7 @@ mod tests {
         }
         assert!(
             found.is_empty(),
-            "a media usage key would let every Artifacts preview page use the device without a prompt on macOS: deny media capture in the preview webview first.\n- {}",
+            "nothing in Shodh uses the camera, and on macOS a page of the main window would get it without a prompt.\n- {}",
             found.join("\n- ")
         );
     }

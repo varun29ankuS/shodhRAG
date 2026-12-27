@@ -369,6 +369,8 @@ impl WebViewPdfPrinter {
             WebviewUrl::App(PRINT_VIEW_PATH.into()),
         ))
         .title(format!("Print — {}", document.title))
+        // A document to print needs no microphone, camera or anything else.
+        .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny)
         .inner_size(PRINT_WIDTH, PRINT_HEIGHT);
         // Off every screen (not -32000, which Windows uses for minimized
         // windows), visible so WebView2 keeps rendering.

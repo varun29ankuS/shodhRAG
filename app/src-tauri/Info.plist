@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Shodh listens while you hold Space or use the microphone. What you say is turned into words on this Mac and is not kept.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Shodh uses it to find your city, for its greetings. Your position is not kept.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

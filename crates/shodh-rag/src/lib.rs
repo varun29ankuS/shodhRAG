@@ -23,6 +23,7 @@ pub mod inbox;
 pub mod indexing;
 pub mod lazy_model;
 pub mod library_mcp;
+pub mod listen;
 pub mod local_models;
 pub mod log_safe;
 pub mod path_case;

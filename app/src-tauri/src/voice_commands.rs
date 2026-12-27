@@ -325,7 +325,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 
 /// Whether the user can see the main window. A window that cannot be asked counts as seen:
 /// the page follows its own visibility too.
-fn in_background(app: &AppHandle) -> bool {
+pub fn in_background(app: &AppHandle) -> bool {
     crate::background::main_window(app)
         .is_none_or(|w| w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true))
 }

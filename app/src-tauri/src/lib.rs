@@ -24,6 +24,7 @@ mod indexing_control;
 mod launch_probe;
 mod library_profile;
 mod library_share;
+mod listen_commands;
 mod llm_bootstrap;
 mod llm_commands;
 mod log_file;
@@ -238,6 +239,7 @@ pub fn run() {
             creations::preview_window::on_window_event(window, event);
             background::on_window_event(window, event);
             voice_commands::on_window_event(window, event);
+            listen_commands::on_window_event(window, event);
         })
         // Each page load (the first, and any reload) is drawn at the saved text size.
         .on_page_load(|webview, payload| {
@@ -252,6 +254,8 @@ pub fn run() {
                 creations::preview_embed::main_reloaded(webview.app_handle());
                 // Nobody listens to what the page before it had begun to say.
                 voice_commands::hush(webview.app_handle());
+                // Nor does it record any more.
+                listen_commands::stop(webview.app_handle());
                 if let Some(maps) = webview.app_handle().try_state::<code_map_commands::CodeMapState>() {
                     let released = maps.release_all();
                     if released > 0 {
@@ -383,6 +387,24 @@ pub fn run() {
                     Ok(Ok(false)) => tracing::info!("Voice not installed"),
                     Ok(Err(e)) => tracing::warn!("Voice not loaded: {e}"),
                     Err(e) => tracing::warn!("Voice load task failed: {e}"),
+                }
+            });
+
+            // The optional listening model, made available the same way.
+            app.manage(listen_commands::ListenState::new(model_dir.clone()));
+            let listen_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let loaded = tokio::task::spawn_blocking(move || {
+                    listen_handle
+                        .state::<listen_commands::ListenState>()
+                        .load_if_installed()
+                })
+                .await;
+                match loaded {
+                    Ok(Ok(true)) => tracing::info!("Listening available"),
+                    Ok(Ok(false)) => tracing::info!("Listening model not installed"),
+                    Ok(Err(e)) => tracing::warn!("Listening model not loaded: {e}"),
+                    Err(e) => tracing::warn!("Listening model load task failed: {e}"),
                 }
             });
 
@@ -575,8 +597,8 @@ pub fn run() {
             app.manage(screen_context::store::ReadStore::default());
             // Desktop control: no task yet; the system is asked for nothing until one starts.
             app.manage(desktop_control::session::DesktopControl::default());
-            // The embedding, reranker, OCR, answer checking and table models, and the voice,
-            // load on first use; unload them when idle.
+            // The embedding, reranker, OCR, answer checking, table and listening models, and
+            // the voice, load on first use; unload them when idle.
             if let Some(idle) = shodh_rag::lazy_model::idle_period() {
                 let models: Vec<Arc<dyn shodh_rag::lazy_model::IdleUnload>> = vec![
                     default_rag.embedder_handle(),
@@ -589,6 +611,7 @@ pub fn run() {
                         .model
                         .clone(),
                     app.state::<voice_commands::VoiceState>().engine.clone(),
+                    app.state::<listen_commands::ListenState>().engine.clone(),
                 ];
                 tauri::async_runtime::spawn(shodh_rag::lazy_model::unload_idle_models(
                     models, idle,
@@ -850,6 +873,14 @@ pub fn run() {
             voice_commands::start_speech,
             voice_commands::next_speech,
             voice_commands::stop_speech,
+            listen_commands::listening_status,
+            listen_commands::install_listening,
+            listen_commands::stop_listening_install,
+            listen_commands::remove_listening,
+            listen_commands::start_listening,
+            listen_commands::feed_listening,
+            listen_commands::finish_listening,
+            listen_commands::cancel_listening,
             // Enhanced RAG commands
             enhanced_rag_commands::link_folder_enhanced,
             enhanced_rag_commands::index_single_file,

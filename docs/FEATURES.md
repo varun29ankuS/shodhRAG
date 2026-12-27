@@ -128,6 +128,9 @@ This is the full list of what Shodh does today, grouped by area. It describes th
 ## Inbox, Activity and notifications
 
 - **Inbox** collects what waits on you, such as approvals, memory suggestions and reminders, and background work that finished or failed.
+- **Shodh beside you:** when something waits on you, a small elephant walks to it on the page and says so in a bubble with buttons and its own reply box.
+  - At most one visit in 15 minutes, except for approvals and a meeting about to start, and never while you type. **Not now** sends it home for the day.
+  - **Ctrl+J** (Cmd+J on macOS) calls it to the mouse. **Settings → Notices** has **Walk over**, **Just appear** and **Wait for me**. With reduced motion it appears without walking.
 - **Activity** shows usage and the audit log of questions, tool calls, approvals, retrievals, answers and setting changes. The log can be filtered and exported (JSONL, CSV), and it has a retention setting. Retention deletes only events older than the window, even after the system clock jumps.
   - Each event is hash-chained to the one before it.
   - **Verify integrity** reports the first event that was edited, deleted or reordered.

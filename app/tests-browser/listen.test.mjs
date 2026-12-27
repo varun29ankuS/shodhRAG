@@ -42,6 +42,13 @@ async function open(t, { view = 'tasks', context = {}, allowed = true, beside = 
       await page.keyboard.press('Control+j');
       await bubble.waitFor();
     },
+    async settings() {
+      await page.evaluate(async () => {
+        (await import('/src/features/memory/navigation.ts')).requestSettingsSection('general');
+        window.dispatchEvent(new CustomEvent('switchTab', { detail: 'settings' }));
+      });
+      await page.locator('#voice-settings-title').waitFor();
+    },
     go: name => page.evaluate(detail => window.dispatchEvent(new CustomEvent('switchTab', { detail })), name),
     async shot(name) {
       if (!process.env.SHOTS) return;
@@ -302,9 +309,8 @@ test('Esc, typing or a press in the box keeps the words from going', async t => 
 });
 
 test('a spoken yes approves nothing: not what the bubble is about, not what an answer asks', async t => {
-  const at = await open(t, { words: 'Yes, approve it.' });
-  await at.set({ words: 'Yes, approve it.' });
-  const talk = async () => {
+  const talk = async at => {
+    await at.set({ words: 'Yes, approve it.' });
     await at.mic('Talk').click();
     await at.listening();
     await at.mic('Done talking').click();
@@ -312,25 +318,28 @@ test('a spoken yes approves nothing: not what the bubble is about, not what an a
     await at.page.waitForTimeout(SENT);
     assert.equal(await at.box.inputValue(), 'Yes, approve it.', 'it waits for a press');
   };
+  const refused = async at => {
+    for (const command of ['agent_approve', 'notice_accept', 'agent_steer']) assert.deepEqual(await at.calls(command), [], command);
+    assert.deepEqual(at.problems, []);
+  };
   for (const what of ['approval', 'suggestion']) {
+    const at = await open(t);
     await at.page.evaluate(name => window.beside.show([window.beside[name]()]), what);
     await at.bubble.waitFor();
     await at.page.waitForTimeout(600);
-    await talk();
-    await at.box.fill('');
-    await at.page.keyboard.press('Escape');
-    await at.bubble.waitFor({ state: 'detached' });
-    await at.page.evaluate(() => window.beside.show([]));
+    await talk(at);
+    assert.deepEqual(await at.calls('agent_send'), []);
+    await refused(at);
   }
+  const at = await open(t);
   await at.called();
   await at.page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'Book the hall' } }]; });
   await at.box.fill('Clean up');
   await at.box.press('Enter');
   await at.bubble.getByRole('button', { name: /^Approve/ }).waitFor();
-  await talk();
-  for (const command of ['agent_approve', 'notice_accept', 'agent_steer']) assert.deepEqual(await at.calls(command), [], command);
+  await talk(at);
   assert.equal((await at.calls('agent_send')).length, 1);
-  assert.deepEqual(at.problems, []);
+  await refused(at);
 });
 
 test('in Ask: talked into the box and sent; Esc while an answer runs stops the microphone, not the answer', async t => {
@@ -402,7 +411,7 @@ test('a spoken question is answered aloud, a typed one is not, and talking makes
   assert.equal(await at.ear('ear.said.length'), until, 'it spoke into the microphone');
   await at.mic('Done talking').click();
   await at.page.waitForFunction(() => window.beside.calls.some(c => c[0] === 'agent_steer'));
-  await at.page.evaluate(() => window.shodh.write('The hall is due on Friday. '));
+  await at.page.evaluate(() => window.shodh.write('The hall is due on Friday. The rest can wait. '));
   await at.page.waitForFunction(n => window.ear.said.length > n, until);
   assert.equal(await at.ear(`ear.said[${until}]`), 'The hall is due on Friday.');
   assert.deepEqual(at.problems, []);
@@ -416,7 +425,7 @@ test('an answer that arrives while the user talks waits until they are done', as
   await at.page.waitForFunction(() => window.beside.calls.some(c => c[0] === 'agent_send'));
   await at.mic('Talk').click();
   await at.listening();
-  await at.page.evaluate(() => window.shodh.write('Two things are due. '));
+  await at.page.evaluate(() => window.shodh.write('Two things are due. The hall is one. '));
   await at.page.waitForTimeout(1_000);
   assert.deepEqual(await at.ear('ear.said'), []);
   await at.page.keyboard.press('Escape');
@@ -444,7 +453,7 @@ test('the mark follows how loud it is, and stands still with reduced motion', as
 
 test('in Settings, under the voice, listening is downloaded and removed', async t => {
   const at = await open(t, { view: 'ask' });
-  await at.go('settings');
+  await at.settings();
   const part = at.page.locator('section[aria-labelledby="listen-settings-title"]');
   await part.scrollIntoViewIfNeeded();
   await part.getByText('English · 646 MB · works offline').waitFor();
@@ -465,7 +474,6 @@ test('on Linux there is no microphone to press, and nothing to download', async 
   await at.go('ask');
   await at.page.locator(FIELD).waitFor();
   assert.equal(await at.page.getByTestId('composer-dictate').count(), 0);
-  await at.go('settings');
-  await at.page.locator('#voice-settings-title').waitFor();
+  await at.settings();
   assert.equal(await at.page.locator('#listen-settings-title').count(), 0);
 });

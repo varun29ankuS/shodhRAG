@@ -84,9 +84,11 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
                 : wanted.includes('voice') ? tr('ask.listen.both', words) : tr('ask.listen.one', words)}
           </p>
         </div>
-        <button type="button" onClick={onClose} aria-label={tr('shell.beside.close')} title={tr('shell.beside.close')} className={cn('shrink-0 -me-1 -mt-1 w-7 h-7 inline-flex items-center justify-center rounded-lg text-shodh-text-muted hover:bg-shodh-raised hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}>
-          <X className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
+        {(running || ready) && (
+          <button type="button" onClick={onClose} aria-label={tr('shell.beside.close')} title={tr('shell.beside.close')} className={cn('shrink-0 -me-1 -mt-1 w-7 h-7 inline-flex items-center justify-center rounded-lg text-shodh-text-muted hover:bg-shodh-raised hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}>
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
       {running && (
         <div role="progressbar" aria-label={tr('ask.listen.talk')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1.5 rounded-full bg-shodh-raised-2 overflow-hidden">

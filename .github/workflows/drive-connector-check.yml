@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: drive-connector-check
+  group: drive-connector-check-app
   cancel-in-progress: true
 
 env:

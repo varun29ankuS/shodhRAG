@@ -87,19 +87,7 @@ mod tests {
     const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
     /// Registered commands no webview is granted, with the reason. The ACL
     /// refuses them to every window.
-    const UNGRANTED: &[(&str, &str)] = &[
-        ("listening_status", LISTENING_WAITS),
-        ("install_listening", LISTENING_WAITS),
-        ("stop_listening_install", LISTENING_WAITS),
-        ("remove_listening", LISTENING_WAITS),
-        ("start_listening", LISTENING_WAITS),
-        ("feed_listening", LISTENING_WAITS),
-        ("finish_listening", LISTENING_WAITS),
-        ("cancel_listening", LISTENING_WAITS),
-    ];
-    /// Granted to the main window by the change that adds the page's microphone.
-    const LISTENING_WAITS: &str =
-        "The page does not record yet; the main window alone gets it when it does.";
+    const UNGRANTED: &[(&str, &str)] = &[];
 
     /// How the `locked!` macro denies a preview every permission request.
     const DENIES_OFF_WINDOWS: &str = "#[cfg(not(windows))]

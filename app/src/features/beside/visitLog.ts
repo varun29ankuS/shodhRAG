@@ -33,6 +33,11 @@ export function folderAsked(log: VisitLog, now: number): VisitLog {
   return { ...log, lastVisitAt: now, folderAsked: true };
 }
 
+/** The item `id` was before the user where they were, and is not gone to: no visit, so no rest after it. */
+export function saidHere(log: VisitLog, id: string): VisitLog {
+  return log.visited.has(id) ? log : { ...log, visited: new Set(log.visited).add(id) };
+}
+
 /** "Not now" on `item`: nothing about it for the rest of the day; after that it may be said once more. */
 export function notNow(log: VisitLog, item: Pick<InboxItem, 'id'>, now: number): VisitLog {
   const visited = new Set(log.visited);

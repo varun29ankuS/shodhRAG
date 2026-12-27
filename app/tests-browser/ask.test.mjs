@@ -71,7 +71,7 @@ async function asked(t, { view = 'automations', prompts = [], context } = {}) {
     page,
     problems,
     frame,
-    button: page.getByRole('button', { name: /^Open the conversation/ }),
+    button: page.getByRole('button', { name: /^Talk to Shodh/ }),
     panel: page.getByRole('dialog', { name: 'Conversation', exact: true }),
     words: () => page.locator('[data-ask-words]').innerText(),
     box: () => frame.evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; }),
@@ -82,9 +82,17 @@ async function asked(t, { view = 'automations', prompts = [], context } = {}) {
       await page.evaluate(() => Promise.allSettled(document.getAnimations()
         .filter(a => Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a => a.finished)));
     },
+    /** Calls Shodh and opens the chat from its bubble. */
+    async openChat() {
+      await page.keyboard.press('Control+j');
+      await page.getByTestId('beside-bubble').getByRole('button', { name: 'Open chat', exact: true }).click();
+      await at.panel.waitFor();
+    },
     async go(name) {
       await page.evaluate(detail => window.dispatchEvent(new CustomEvent('switchTab', { detail })), name);
       await frame.waitFor();
+      // The walk is loaded, and draws Shodh in the corner.
+      await page.waitForFunction(() => document.querySelector('.beside-walker')?.style.visibility === '');
       await at.still();
     },
     say: event => page.evaluate(e => window.shodh.agent(e), event),
@@ -120,11 +128,14 @@ for (const theme of ['dark', 'light']) {
     await at.frame.evaluate(e => { window.sameBox = e; window.sameLogo = e.querySelector('img'); });
 
     await at.button.click();
+    await at.page.getByTestId('beside-bubble').getByRole('button', { name: 'Open chat', exact: true }).click();
+    assert.equal(await at.page.locator('.beside-walker').evaluate(e => getComputedStyle(e).visibility), 'hidden', 'two elephants');
     assert.equal(await at.page.locator('.ask-face').evaluate(e => getComputedStyle(e).visibility), 'hidden', 'the button shows behind the chat');
     await at.still();
     const open = await at.box();
     assert.ok(open.w > 300 && open.h > 300, JSON.stringify(open));
     assert.equal(await at.button.count(), 0, 'the button can still be reached');
+    assert.equal(await at.page.locator('.ask-logo').evaluate(e => getComputedStyle(e).visibility), 'visible', 'no elephant in the chat');
     assert.equal(await at.frame.evaluate(e => e === window.sameBox && e.querySelector('img') === window.sameLogo), true, 'another box or another elephant');
     assert.equal(await at.page.evaluate(() => document.activeElement?.id), 'dock-composer-input');
     // The elephant is whole, and nothing inside was scrolled away by the focus.
@@ -136,6 +147,7 @@ for (const theme of ['dark', 'light']) {
     await at.still();
     assert.equal(await at.panel.count(), 0);
     assert.deepEqual(await at.box(), closed);
+    assert.deepEqual(await at.page.evaluate(() => ['.beside-walker', '.ask-logo'].map(s => getComputedStyle(document.querySelector(s)).visibility)), ['visible', 'hidden'], 'one elephant, on its feet');
     assert.equal(await at.button.evaluate(e => e === document.activeElement), true, 'the focus is lost');
     assert.deepEqual(at.problems, []);
   });
@@ -144,16 +156,19 @@ for (const theme of ['dark', 'light']) {
 test('a change of mind half way goes on from there', async t => {
   const at = await asked(t);
   const { h: full } = await (async () => {
-    await at.page.keyboard.press('Control+j');
+    await at.openChat();
     await at.still();
     const open = await at.box();
     await at.page.keyboard.press('Control+j');
     await at.still();
     return open;
   })();
-  // Pressed again in the very frame it is a third open, then once more on its way back.
+  // Opened from the bubble, sent back in the very frame it is a third open, then opened once more on its way back.
+  await at.page.keyboard.press('Control+j');
+  await at.page.getByTestId('beside-bubble').waitFor();
   const sizes = await at.frame.evaluate(e => new Promise(resolve => {
     const press = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', code: 'KeyJ', ctrlKey: true, bubbles: true, cancelable: true }));
+    const chat = () => [...document.querySelectorAll('[data-testid="beside-bubble"] button')].find(b => b.textContent === 'Open chat')?.click();
     const height = () => e.getBoundingClientRect().height;
     const seen = [];
     let presses = 1;
@@ -161,12 +176,12 @@ test('a change of mind half way goes on from there', async t => {
     const look = () => {
       const now = height();
       seen.push(now);
-      if (presses === 1 && now > 150) { press(); presses = 2; } else if (presses === 2 && now < before && now < 150) { press(); presses = 3; }
+      if (presses === 1 && now > 150) { press(); presses = 2; } else if (presses === 2 && now < before && now < 260) { press(); requestAnimationFrame(() => requestAnimationFrame(chat)); presses = 3; }
       before = now;
       if (presses === 3 && !e.hasAttribute('data-moving') && now > 300) resolve(seen);
       else requestAnimationFrame(look);
     };
-    press();
+    chat();
     requestAnimationFrame(look);
   }));
   const peak = sizes.findIndex((size, i) => size > 150 && sizes[i + 1] < size);
@@ -217,7 +232,7 @@ test('it sits where it covers least, inside the view and below its toolbar', asy
   const seen = await around(at.page);
   assert.ok(seen.controls.some(c => c.text === 'Sub-issues'), 'the view’s own toolbar is not there');
   assert.deepEqual(touched(seen), []);
-  await at.page.keyboard.press('Control+j');
+  await at.openChat();
   await at.still();
   const open = await at.box();
   assert.ok(open.x >= area.x + EDGE - 1 && open.x + open.w <= area.x + area.w - EDGE + 1, JSON.stringify({ open, area }));
@@ -269,16 +284,12 @@ test('it never moves from under the pointer or the focus', async t => {
 test('it says what the assistant does, from its events', async t => {
   const at = await asked(t);
   assert.equal(await at.words(), 'Thinking');
-  assert.equal(await at.page.locator('[data-ask-thoughts]').count(), 1);
   await at.shot('thinking');
   await at.say({ type: 'step_started', stepId: 's', parentStepId: null, tool: 'search_documents', label: 'Search', args: {}, tier: 'read', atMs: Date.now() });
   await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Searching files');
   assert.equal((await at.box()).h, 40);
-  // The elephant is still.
-  assert.equal(await at.page.locator('.ask-logo').evaluate(e => e.getAnimations().length), 0);
   await at.page.evaluate(() => { window.shodh.prompts = [{ stepId: 'del', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'x' } }]; window.shodh.askNext(); });
   await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Needs you');
-  assert.equal(await at.page.locator('[data-ask-thoughts]').count(), 0, 'two signals at once');
   await at.still();
   assert.ok(await at.frame.evaluate(e => e.querySelector('.ask-face').getBoundingClientRect().right <= e.getBoundingClientRect().right + 1), 'the wider words are cut off');
   await at.shot('needs-you');
@@ -352,7 +363,7 @@ test('not sent: the words come at once, the plane comes home, and Review opens t
 
 test('sent on the second try in the same answer: nothing says "Not sent" any more', async t => {
   const at = await asked(t, { prompts: [email('one', 'draft-1')] });
-  await at.page.keyboard.press('Control+j');
+  await at.openChat();
   await at.still();
   await at.send();
   await at.finish('one', false, 'The mail server could not be reached.');
@@ -412,7 +423,7 @@ test('no plane for "Don’t send" or a saved draft', async t => {
 
 test('sent from the floating chat: its button says how it went', async t => {
   const at = await asked(t, { prompts: [email('one')] });
-  await at.page.keyboard.press('Control+j');
+  await at.openChat();
   await at.still();
   await at.send();
   await at.page.locator('[data-mail="sending"]').waitFor();
@@ -436,7 +447,7 @@ test('reduced motion: every state is readable, and nothing travels', async t => 
     window.moved = false;
     new MutationObserver(() => { if (e.hasAttribute('data-moving')) window.moved = true; }).observe(e, { attributes: true, attributeFilter: ['data-moving'] });
   });
-  await at.page.keyboard.press('Control+j');
+  await at.openChat();
   assert.ok((await at.box()).h > 300, 'it did not open at once');
   await at.send();
   await at.page.locator('[data-mail="sending"]').waitFor();
@@ -444,8 +455,8 @@ test('reduced motion: every state is readable, and nothing travels', async t => 
   assert.equal((await at.box()).h, 40);
   await at.finish('one', true, 'Sent');
   await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Sent');
-  // Then it goes on thinking: the outline is lit, and still.
-  await at.page.locator('[data-ask-thoughts]').waitFor();
+  // Then it goes on thinking, in words.
+  await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Thinking');
   await at.shot('reduced-thinking');
   const loops = await at.page.evaluate(() => document.querySelector('[data-ask-body]').getAnimations({ subtree: true }).length);
   assert.equal(loops, 0);

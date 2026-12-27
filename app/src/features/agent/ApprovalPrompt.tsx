@@ -116,6 +116,8 @@ interface ApprovalPromptProps {
    */
   onDecide: (approved: boolean, forConversation?: boolean, reviewToken?: string) => void;
   compact?: boolean;
+  /** In Shodh's bubble: it takes no focus, and Enter and Esc are not its answers, so it names no keys. */
+  plain?: boolean;
 }
 
 /**
@@ -124,7 +126,7 @@ interface ApprovalPromptProps {
  * the Approve button takes focus (Enter approves) unless the user is typing;
  * a destructive step focuses Deny, so approving it is always deliberate.
  */
-export function ApprovalPrompt({ approval, onDecide, compact = false }: ApprovalPromptProps) {
+export function ApprovalPrompt({ approval, onDecide, compact = false, plain = false }: ApprovalPromptProps) {
   const promptRef = useRef<HTMLDivElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
@@ -154,10 +156,10 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
 
   useEffect(() => {
     // The mail prompt has a focus of its own: its No.
-    if (!pending || isEmailPreview(approval.preview)) return;
+    if (plain || !pending || isEmailPreview(approval.preview)) return;
     if (isTextEntry(document.activeElement)) return;
     (destructive ? denyRef : approveRef).current?.focus({ preventScroll: true });
-  }, [pending, destructive, approval.preview]);
+  }, [plain, pending, destructive, approval.preview]);
 
   if (!pending) {
     return (
@@ -178,6 +180,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
         onYes={mail && token ? () => onDecide(true, false, token) : null}
         onNo={() => onDecide(false)}
         compact={compact}
+        plain={plain}
       />
     );
   }
@@ -292,7 +295,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
           )}
         >
           Approve
-          {!destructive && <kbd className="font-mono text-caption opacity-80">Enter</kbd>}
+          {!destructive && !plain && <kbd className="font-mono text-caption opacity-80">Enter</kbd>}
         </button>
         {allowance && !destructive && (
           <button
@@ -318,7 +321,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false }: Approval
           )}
         >
           Deny
-          <kbd className="font-mono text-caption opacity-70">Esc</kbd>
+          {!plain && <kbd className="font-mono text-caption opacity-70">Esc</kbd>}
         </button>
       </div>
       {allowance && allowanceNote && !destructive && (

@@ -455,6 +455,7 @@
  * button or the open chat. `askMotion` writes its place, size and corner radius; what is in
  * it has a size of its own, so as the box changes nothing inside is laid out again. `clip`,
  * not `hidden`: a hidden box can still be scrolled by focus, which would shift the chat.
+ * Closed, there is only Shodh standing at its outer end, and its words.
  */
 .ask-frame {
   position: fixed;
@@ -469,22 +470,49 @@
   overflow: clip;
   border-radius: var(--ask-radius);
   contain: layout style;
-  transition: box-shadow var(--dur-screen) var(--ease-standard);
 }
 
-.ask-box-closed {
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
-}
-
-.ask-box-open {
+.ask-ground {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--ask-radius);
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.38);
+  pointer-events: none;
 }
 
 .ask-face {
   position: absolute;
   top: 0;
-  inset-inline-start: 0;
+  inset-inline-end: 0;
   width: max-content;
+}
+
+.ask-frame[data-side="start"] .ask-face {
+  inset-inline: 0 auto;
+}
+
+/* Shodh is on its way, or beside something: nothing of the button is in the corner. */
+.ask-frame[data-away] .ask-face {
+  visibility: hidden;
+}
+
+.ask-stand {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+
+.ask-frame[data-side="start"] .ask-stand {
+  flex-direction: row-reverse;
+}
+
+/* As wide as Shodh standing (lib/dockPlacement BODY), which is drawn over it. */
+.ask-standing {
+  flex: none;
+  width: 60px;
+  height: 40px;
 }
 
 .ask-panel {
@@ -495,13 +523,15 @@
   height: var(--ask-height);
 }
 
+/* `askMotion` places it: standing on the ground, or in the open chat's header. */
 .ask-logo {
   position: absolute;
-  top: 6px;
-  inset-inline-start: 6px;
-  width: 28px;
-  height: 28px;
+  top: 0;
+  left: 0;
+  width: 78.77px;
+  height: 78.77px;
   max-width: none;
+  transform-origin: 0 0;
   pointer-events: none;
 }
 
@@ -513,94 +543,86 @@
   pointer-events: none;
 }
 
-.ask-edge-asks {
-  border: 2px solid var(--c-warning);
-}
-
-/* Thinking: thoughts rise past the button's edge, so they are drawn over the box. */
-.ask-thoughts {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
+/*
+ * Shodh beside you (features/beside): the elephant on its feet, and its bubble. `stage.ts`
+ * writes where they are. The bubble grows out of Shodh (`--from-x`, `--from-y`) and stays
+ * where its near edge is as it becomes longer.
+ */
+.beside-walker {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: 42px;
   pointer-events: none;
-  fill: none;
-  stroke: var(--c-accent-text);
 }
 
-[dir="rtl"] .ask-thoughts {
-  transform: scaleX(-1);
+.beside-bubble {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(344px, calc(100vw - 16px));
 }
 
-.ask-lit {
-  stroke-width: 1.2;
-  opacity: 0.45;
+/* Drawn before it opens, to know how large it is. */
+.beside-bubble:not([data-shown]) {
+  visibility: hidden;
 }
 
-.ask-light {
-  stroke-width: 1.8;
-  stroke-dasharray: 20 200;
-  stroke-dashoffset: 20;
-  opacity: 0;
-  animation: ask-light 2.3s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+.beside-bubble[data-moves] {
+  transition: transform var(--dur-screen) var(--ease-standard);
 }
 
-.ask-light-head {
-  stroke-width: 2.8;
-  stroke-dasharray: 0 14 6 200;
+.beside-card {
+  max-height: calc(100vh - 16px);
+  transform-origin: var(--from-x, 50%) var(--from-y, 100%);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.34);
 }
 
-.ask-thought {
-  fill: var(--c-accent-text);
-  stroke: none;
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: ask-thought 2.3s linear infinite;
+.beside-bubble[data-shown="open"] .beside-card {
+  animation: beside-in 480ms linear(0, 0.24 9%, 0.66 21%, 0.94 32%, 1.04 41%, 1.06 48%, 1.03 60%, 1 74%, 0.996 84%, 1) both;
 }
 
-/* Speaking: arcs of sound over its head. */
-.ask-wave {
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  opacity: 0.25;
-  animation: ask-wave 1.6s ease-in-out infinite;
+.beside-bubble[data-shown="closing"] .beside-card {
+  animation: beside-out 160ms var(--ease-exit) both;
 }
 
-@keyframes ask-wave {
-  0%, 70%, 100% { opacity: 0.25; }
+.beside-word {
+  display: inline-block;
+  white-space: pre;
+  animation: beside-word 220ms var(--ease-enter) both;
+}
+
+/* What it speaks of. The attribute is one React never renders (`stage.ts` sets it). */
+[data-beside-item] {
+  outline: 1.5px solid var(--c-accent-text);
+  outline-offset: -1.5px;
+}
+
+@keyframes beside-in {
+  from { opacity: 0; transform: scale(0.3); }
   30% { opacity: 1; }
+  to { opacity: 1; transform: none; }
 }
 
-@keyframes ask-light {
-  0% { opacity: 0.9; stroke-dashoffset: 20; }
-  41% { opacity: 0.9; stroke-dashoffset: -30; }
-  56%, 100% { opacity: 0; stroke-dashoffset: -30; }
+@keyframes beside-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(0.6); }
 }
 
-@keyframes ask-thought {
-  0% { opacity: 0; transform: translate(0, 0) scale(0.6); }
-  8% { opacity: 1; }
-  15% { transform: translate(7px, -13px) scale(0.85); }
-  30% { opacity: 1; transform: translate(9px, -26px) scale(1.1); }
-  45.6%, 100% { opacity: 0; transform: translate(16px, -39px) scale(1.4); }
+@keyframes beside-word {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ask-light,
-  .ask-thought,
-  .ask-wave {
+  .beside-bubble[data-moves] {
+    transition: none;
+  }
+
+  .beside-bubble[data-shown] .beside-card,
+  .beside-word {
     animation: none;
-  }
-
-  .ask-wave {
-    opacity: 1;
-  }
-
-  .ask-lit {
-    stroke-width: 2;
-    opacity: 1;
   }
 }
 

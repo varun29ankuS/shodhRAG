@@ -69,25 +69,50 @@ test('the item leaves the page: home, unless the user has the bubble', () => {
 });
 
 test('called: open at once, also with nothing to say; called on its way it says what it was coming to say', () => {
-  const plain = run(AT_HOME, { type: 'called', subject: null });
+  const plain = run(AT_HOME, { type: 'called', subject: null, talking: false });
   assert.deepEqual([plain.phase, plain.subject, plain.held], ['open', null, true]);
-  const caught = run(going, { type: 'called', subject: visit('b') });
+  const caught = run(going, { type: 'called', subject: visit('b'), talking: false });
   assert.deepEqual([caught.phase, titleOf(caught), caught.held], ['open', 'a', true]);
   // Its earlier arrival is no longer waited for.
   assert.equal(run(caught, { type: 'arrived', turn: going.turn, clear: false }), caught);
   // What waited to be called is said then.
-  assert.equal(titleOf(run(AT_HOME, { type: 'called', subject: visit('w') })), 'w');
+  assert.equal(titleOf(run(AT_HOME, { type: 'called', subject: visit('w'), talking: false })), 'w');
   // Called while its bubble is open: that bubble, now the user's.
-  assert.deepEqual([run(open, { type: 'called', subject: visit('b') })].map(at => [titleOf(at), at.held]), [['a', true]]);
+  assert.deepEqual([run(open, { type: 'called', subject: visit('b'), talking: false })].map(at => [titleOf(at), at.held]), [['a', true]]);
 });
 
-test('another page: it goes to where the thing is there; what the user called stays open', () => {
+test('called while an answer is written, it shows that answer', () => {
+  assert.equal(run(AT_HOME, { type: 'called', subject: null, talking: true }).talking, true);
+});
+
+test('another page: it goes home; what the user called stays; on Ask there is nothing beside', () => {
   const at = { view: 'library' as const, now: NOW };
-  const moved = run(open, { type: 'pageChanged', at });
-  assert.equal(moved.phase, 'going');
-  assert.notEqual(moved.turn, open.turn);
-  assert.equal(run(open, { type: 'taken' }, { type: 'pageChanged', at }).phase, 'open');
+  assert.equal(run(open, { type: 'pageChanged', at }).phase, 'home');
+  assert.equal(run(going, { type: 'pageChanged', at }).phase, 'home');
+  const held = run(open, { type: 'taken' });
+  assert.equal(run(held, { type: 'pageChanged', at }), held);
+  assert.equal(run(held, { type: 'pageChanged', at: { view: 'ask', now: NOW } }).phase, 'home');
   assert.equal(run(AT_HOME, { type: 'pageChanged', at }), AT_HOME);
+});
+
+test('"Show me": its bubble closes, and it goes to the thing on the page that shows it', () => {
+  const at = { view: 'library' as const, now: NOW };
+  const seeks = run(open, { type: 'taken' }, { type: 'showMe' });
+  assert.deepEqual([seeks.phase, seeks.seeks, seeks.held], ['going', true, false]);
+  const there = run(seeks, { type: 'pageChanged', at });
+  assert.deepEqual([there.phase, there.seeks, titleOf(there)], ['going', true, 'a']);
+  assert.notEqual(there.turn, seeks.turn);
+  // Arrived it is as any visit: the next page is the user's own.
+  const again = run(there, { type: 'arrived', turn: there.turn, clear: true });
+  assert.deepEqual([again.phase, again.seeks], ['open', false]);
+  assert.equal(run(again, { type: 'pageChanged', at }).phase, 'home');
+});
+
+test('"Keep still" is offered on the first visit, until it is chosen', () => {
+  const first = run(AT_HOME, { type: 'setOut', subject: visit('a'), first: true });
+  const shown = run(first, { type: 'arrived', turn: first.turn, clear: true });
+  assert.equal(shown.first, true);
+  assert.equal(run(shown, { type: 'stilled' }).first, false);
 });
 
 test('what was said goes with the answer: the line, and all that it showed under it', () => {

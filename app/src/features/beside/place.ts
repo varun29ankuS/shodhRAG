@@ -5,11 +5,10 @@
  *
  * Boxes are in window px. Pure: `app/tests/besidePlace.test.ts`.
  */
-import { grown, overlaps } from '../../lib/dockPlacement.ts';
+import { BODY, grown, overlaps } from '../../lib/dockPlacement.ts';
 import type { Box, Point } from '../../lib/dockPlacement.ts';
 
-/** Shodh standing, its feet in the middle of the lower edge. */
-export const BODY = { w: 60, h: 42 };
+export { BODY };
 /** Kept clear to the edges of the area. */
 export const MARGIN = 8;
 /** Between Shodh, its bubble and the item. */

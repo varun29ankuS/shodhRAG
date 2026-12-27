@@ -28,6 +28,8 @@ export const HOME: Anchor = 'bottom-end';
 export const EDGE = 16;
 /** The closed button's height. */
 export const BUTTON_HEIGHT = 40;
+/** Shodh standing, its feet in the middle of the lower edge (the walk draws it this large). */
+export const BODY = { w: 60, h: 42 };
 /**
  * Height kept clear at the top of the view. Every view but Ask has its primary actions
  * there (Library's "Add folder" header, the Tasks layout switch and list toolbar, the

@@ -80,6 +80,7 @@ export function EmailPrompt({
   onNo,
   promptRef,
   compact = false,
+  plain = false,
 }: {
   /** `null`: the message could not be shown whole, so there is no yes. */
   mail: EmailPreview | null;
@@ -88,13 +89,16 @@ export function EmailPrompt({
   /** The prompt's element: `ApprovalPrompt` brings its start into view. */
   promptRef: React.Ref<HTMLDivElement>;
   compact?: boolean;
+  /** `ApprovalPrompt`'s: no focus, and no keys named. */
+  plain?: boolean;
 }) {
   const noRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
+    if (plain) return;
     const active = document.activeElement;
     const typing = active !== null && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT' || (active as HTMLElement).isContentEditable);
     if (!typing) noRef.current?.focus({ preventScroll: true });
-  }, []);
+  }, [plain]);
   const endRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
@@ -240,7 +244,7 @@ export function EmailPrompt({
           className={cn('inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text-secondary bg-shodh-raised-2 hover:bg-shodh-pressed hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}
         >
           {sends ? tr('ask.emailPrompt.noSend') : tr('ask.emailPrompt.noDraft')}
-          <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>
+          {!plain && <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>}
         </button>
       </div>
       <div ref={endRef} aria-hidden="true" className="h-px -mt-2 shrink-0" />

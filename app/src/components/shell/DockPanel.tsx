@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { History, Maximize2, Minus, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { AskBody, ASK_LOGO } from './AskBody';
+import type { AskHome } from './askHome';
 import { assistantState } from '../../features/agent/assistantState';
 import { connectorName } from '../../features/connectors/conversations';
 import { AgentComposer } from '../../features/agent/AgentComposer';
@@ -50,6 +51,8 @@ export interface DockModel {
   modelControl: React.ReactNode;
   /** The in-page chat's: how the email just sent went, for the button (`trouble`: not well). */
   mail?: { words: string; trouble: boolean } | null;
+  /** The in-page chat's: what Shodh has to say and waits with, counted on the button with the unread. */
+  waiting?: number;
   /** The same in the open chat, where the prompt was. */
   mailNotice?: React.ReactNode;
 }
@@ -76,6 +79,8 @@ interface DockPanelProps {
   fixed: boolean;
   /** The view the in-page chat is over. */
   view?: string;
+  /** The in-page chat's: where Shodh stands, and what a press on it does (it comes to the pointer). */
+  shodh?: { home: AskHome; onCall: () => void };
   pillRef?: React.Ref<HTMLButtonElement>;
   panelRef?: React.Ref<HTMLDivElement>;
   composerRef?: React.Ref<AgentComposerHandle>;
@@ -86,7 +91,7 @@ interface DockPanelProps {
  * markup for the in-page chat and the floating chat over the embedded preview, so the two
  * never show it differently.
  */
-export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panelRef, composerRef }: DockPanelProps) {
+export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef, panelRef, composerRef }: DockPanelProps) {
   const { snapshot, onAction } = model;
   const transcript = snapshot.transcript;
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -102,35 +107,66 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panel
 
   const state = assistantState(transcript, snapshot.speaking);
   const mail = state.kind === 'asks' ? null : model.mail ?? null;
-  const unread = snapshot.unread;
+  const unread = snapshot.unread + (model.waiting ?? 0);
+  const count = unread > 0 && (
+    <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-shodh-accent text-shodh-on-accent text-caption font-bold leading-[18px] text-center tabular-nums" aria-hidden="true">
+      {unread > 99 ? '99+' : unread}
+    </span>
+  );
+  const about = `${mail ? `, ${mail.words}` : ''}${waiting ? ', needs your approval' : working ? `, working: ${working.label}` : live ? ', working' : ''}${unread > 0 ? `, ${unread} new` : ''}`;
   // The elephant's place: in the page `AskBody` draws the one both share.
   const logo = fixed
     ? <span className="w-7 h-7 shrink-0" aria-hidden="true" />
     : <img src={ASK_LOGO} alt="" aria-hidden="true" draggable={false} className="w-7 h-7 shrink-0" />;
+
+  // In the page Shodh itself is the button. Its words are beside it only when there are any.
+  const says = mail !== null || state.kind !== 'idle';
+  const standing = shodh && (
+    <button
+      ref={pillRef}
+      type="button"
+      onClick={shodh.onCall}
+      aria-label={`${tr('shell.beside.call')}${about}`}
+      aria-keyshortcuts={ariaKeyShortcuts('toggleDock', IS_MAC)}
+      title={withShortcut(tr('shell.beside.call'), 'toggleDock', IS_MAC)}
+      className="ask-stand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      {(says || unread > 0) && (
+        <span
+          data-ask-chip=""
+          className={cn(
+            'ask-fade-in inline-flex items-center gap-1.5 h-7 max-w-[260px] rounded-full border bg-shodh-surface text-small text-shodh-text shadow-md',
+            says ? 'ps-3 pe-2' : 'px-1',
+            says && unread === 0 && 'pe-3',
+            state.kind === 'asks' || mail?.trouble ? 'border-shodh-warning' : 'border-shodh-border-strong',
+          )}
+        >
+          {says && <span data-ask-words="" className="min-w-0 truncate font-semibold" title={mail?.words}>{mail?.words ?? state.words}</span>}
+          {count}
+        </span>
+      )}
+      <span className="ask-standing" aria-hidden="true" />
+    </button>
+  );
 
   const pill = (
     <button
       ref={pillRef}
       type="button"
       onClick={() => onAction({ kind: 'open', open: true })}
-      aria-label={`Open the conversation${mail ? `, ${mail.words}` : ''}${waiting ? ', needs your approval' : working ? `, working: ${working.label}` : live ? ', working' : ''}${unread > 0 ? `, ${unread} new` : ''}`}
+      aria-label={`Open the conversation${about}`}
       aria-keyshortcuts={ariaKeyShortcuts('toggleDock', IS_MAC)}
       title={withShortcut('Open the conversation', 'toggleDock', IS_MAC)}
       data-dock-box=""
       className={cn(
         'inline-flex items-center gap-1.5 h-10 max-w-[320px] ps-1.5 pe-3.5 rounded-full whitespace-nowrap text-small text-shodh-text hover:bg-shodh-raised transition-colors duration-micro',
-        fixed
-          ? 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
-          : cn('dock-pop border border-shodh-border-strong bg-shodh-surface', FOCUS_RING),
+        'dock-pop border border-shodh-border-strong bg-shodh-surface',
+        FOCUS_RING,
       )}
     >
       {logo}
       <span data-ask-words="" className="min-w-0 truncate font-semibold" title={mail?.words}>{mail?.words ?? state.words}</span>
-      {unread > 0 && (
-        <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-shodh-accent text-shodh-on-accent text-caption font-bold leading-[18px] text-center tabular-nums" aria-hidden="true">
-          {unread > 99 ? '99+' : unread}
-        </span>
-      )}
+      {count}
       <Kbd shortcut="toggleDock" className="ms-0.5" />
     </button>
   );
@@ -291,15 +327,15 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', pillRef, panel
     </div>
   );
 
-  if (!fixed) return snapshot.open ? panel : pill;
+  if (!shodh) return snapshot.open ? panel : pill;
   return (
     <AskBody
       open={snapshot.open}
       view={view}
-      signal={state.kind === 'asks' || mail?.trouble ? 'asks' : state.kind !== 'idle' && mail === null ? state.kind : 'none'}
+      home={shodh.home}
       width={PANEL_WIDTH}
       height={PANEL_HEIGHT}
-      face={pill}
+      face={standing}
       panel={panel}
     />
   );

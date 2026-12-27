@@ -14,6 +14,7 @@ import type { LucideIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { watchLocalDay } from '../../lib/localDay';
 import { tr } from '../../i18n/tr';
+import { whenIdle } from '../../lib/whenIdle';
 import { NO_ROWS_YET, arrived, blockState, released, rowAction, rowKey, rowText } from './today';
 import type { TodayRow } from './today';
 import { TODAY_EVENTS, subscribeTodayAsNew, todayAsNew, todayBrief } from './todayApi';
@@ -42,16 +43,6 @@ interface TodayBlockProps {
   canGoOn: boolean;
   onAct: (row: TodayRow) => void;
   onAddFolder: () => void;
-}
-
-/** Runs `callback` once the window is idle (a short wait where it cannot say so); returns its cancel. */
-function whenIdle(callback: () => void): () => void {
-  if (typeof window.requestIdleCallback === 'function') {
-    const handle = window.requestIdleCallback(callback, { timeout: 2000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const handle = window.setTimeout(callback, 250);
-  return () => window.clearTimeout(handle);
 }
 
 /** The brief's rows, read again when something they count changes, the window is shown again or the local day is another one. */

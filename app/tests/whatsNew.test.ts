@@ -213,7 +213,7 @@ test('the section carries the keys the navigation reveals', () => {
 });
 
 test('resuming a folder from the Inbox turns its watch on again', () => {
-  const inbox = read('features/inbox/InboxButton.tsx');
+  const inbox = read('features/inbox/inboxStore.ts');
   assert.match(inbox, /item\.data\.resume === 'folder_watch'/);
   assert.match(inbox, /whatsNewApi\.setFolderWatch\(sourceId, true\)/);
 });
@@ -328,7 +328,7 @@ test('the form shows the consent line before Turn on, and only the section creat
 });
 
 test('resuming a paper alert from the Inbox turns it on again', () => {
-  const inbox = read('features/inbox/InboxButton.tsx');
+  const inbox = read('features/inbox/inboxStore.ts');
   assert.match(inbox, /item\.data\.resume === 'paper_alert'/);
   assert.match(inbox, /whatsNewApi\.updateAlert\(jobId, \{ enabled: true \}\)/);
 });

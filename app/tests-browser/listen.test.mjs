@@ -408,6 +408,21 @@ test('a spoken question is answered aloud, a typed one is not, and talking makes
   assert.deepEqual(at.problems, []);
 });
 
+test('an answer that arrives while the user talks waits until they are done', async t => {
+  const at = await open(t, { speakAnswers: true });
+  await at.called();
+  await at.box.fill('Typed');
+  await at.box.press('Enter');
+  await at.page.waitForFunction(() => window.beside.calls.some(c => c[0] === 'agent_send'));
+  await at.mic('Talk').click();
+  await at.listening();
+  await at.page.evaluate(() => window.shodh.write('Two things are due. '));
+  await at.page.waitForTimeout(1_000);
+  assert.deepEqual(await at.ear('ear.said'), []);
+  await at.page.keyboard.press('Escape');
+  await at.page.waitForFunction(() => window.ear.said.length > 0);
+});
+
 test('the mark follows how loud it is, and stands still with reduced motion', async t => {
   for (const reducedMotion of ['no-preference', 'reduce']) {
     const at = await open(t, { context: { reducedMotion } });

@@ -47,6 +47,8 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
   const [offers, setOffers] = useState(false);
   /** What the box holds while its words are about to go. */
   const written = useRef<string | null>(null);
+  /** Something waited for a yes at some moment of this take, also if it is over by now. */
+  const asked = useRef(false);
 
   const listener = useMemo<Listener>(() => ({
     words: words => {
@@ -57,11 +59,11 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
       // Also when the user sends them: they asked aloud.
       answerAloud(text);
       announce(words);
-      return goByThemselves({ before, blocked, asks });
+      return goByThemselves({ before, blocked, asks: asks || asked.current });
     },
     send: () => {
       const { text, blocked, asks, send } = live.current;
-      if (text !== written.current || !goByThemselves({ before: '', blocked, asks })) return;
+      if (text !== written.current || !goByThemselves({ before: '', blocked, asks: asks || asked.current })) return;
       send();
     },
     trouble: (trouble: Trouble) => {
@@ -86,6 +88,7 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
     if (!CAN_LISTEN) return;
     setOffers(false);
     written.current = null;
+    asked.current = false;
     takes.begin(listener);
   }, [listener]);
   const finish = useCallback(() => {
@@ -97,6 +100,10 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
     else if (now.phase === 'listening') takes.finish();
     else takes.cancel();
   }, [listener, begin]);
+
+  useEffect(() => {
+    if (active && box.asks) asked.current = true;
+  }, [active, box.asks]);
 
   // Another chat, or no box any more.
   useEffect(() => cancel, [cancel, box.chat]);

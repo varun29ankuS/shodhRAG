@@ -5,6 +5,7 @@ import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/es
 import { answerText, isLive, pendingApproval } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
 import { useChatSession } from '../ask/ChatSessionContext';
+import { useTake } from '../listen/listen';
 import { FOLLOW_START, aloudFor, followAnswer, saidSince, unfollow } from './followAnswer';
 import type { Aloud, FollowInput } from './followAnswer';
 import {
@@ -81,8 +82,10 @@ export function VoiceHost(): null {
     }
   }, [activeConversationId, transcript, answerKey, live, question, visible, status, sayingKey]);
 
-  // While it waits for the user's decision, nothing new is said over the question.
-  useEffect(() => speech.hold(asks), [asks]);
+  // While it waits for the user's decision, nothing new is said over the question; nor into the
+  // microphone while the user talks.
+  const talks = useTake().phase !== 'idle';
+  useEffect(() => speech.hold(asks || talks), [asks, talks]);
 
   // Never in the background.
   useEffect(() => {

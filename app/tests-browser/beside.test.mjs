@@ -150,20 +150,23 @@ for (const [width, height] of SIZES) {
   }
 }
 
-test('right-to-left it is all mirrored, and has its place', async t => {
-  const at = await open(t);
+for (const [width, height] of SIZES) for (const theme of ['dark', 'light']) test(`right-to-left it is all mirrored, and has its place, ${width} wide, ${theme}`, async t => {
+  const at = await open(t, { context: { viewport: { width, height } } });
+  if (theme === 'light') await at.page.getByRole('button', { name: 'Switch to light theme' }).click();
+  await at.page.mouse.move(width / 2, 8);
   await at.page.evaluate(() => { document.documentElement.dir = 'rtl'; });
   await at.go('library');
   await at.go('tasks');
   await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
-  await at.shot('rtl');
+  await at.shot(`rtl-${width}-${theme}`);
   assert.deepEqual(at.problems, []);
 });
 
-test('called, it is at the pointer at once with the box ready; called again it goes', async t => {
-  const at = await open(t);
+for (const [width, height] of SIZES) for (const theme of ['dark', 'light']) test(`called, it is at the pointer at once with the box ready; called again it goes, ${width} wide, ${theme}`, async t => {
+  const at = await open(t, { context: { viewport: { width, height } } });
+  if (theme === 'light') await at.page.getByRole('button', { name: 'Switch to light theme' }).click();
   await at.page.mouse.move(500, 400);
   await at.page.keyboard.press('Control+j');
   await at.bubble.waitFor();
@@ -171,7 +174,7 @@ test('called, it is at the pointer at once with the box ready; called again it g
   const { bubble } = await sound(at);
   assert.ok(Math.abs(bubble.x - 500) < 400 && Math.abs(bubble.y - 400) < 300, JSON.stringify(bubble));
   assert.ok(apart(bubble, { x: 494, y: 394, w: 12, h: 12 }), 'it covers the pointer');
-  await at.shot('called');
+  await at.shot(`called-${width}-${theme}`);
   await at.page.keyboard.press('Control+j');
   await at.home();
   // The keyboard was used last: it opens where Shodh stands.
@@ -186,8 +189,9 @@ test('called, it is at the pointer at once with the box ready; called again it g
   assert.deepEqual(at.problems, []);
 });
 
-test('typed in the bubble: the answer is written there, and what it said goes along', async t => {
-  const at = await open(t);
+for (const [width, height] of SIZES) for (const theme of ['dark', 'light']) test(`typed in the bubble: the answer is written there, and what it said goes along, ${width} wide, ${theme}`, async t => {
+  const at = await open(t, { context: { viewport: { width, height } } });
+  if (theme === 'light') await at.page.getByRole('button', { name: 'Switch to light theme' }).click();
   await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await at.box.click();
@@ -201,7 +205,7 @@ test('typed in the bubble: the answer is written there, and what it said goes al
   await at.bubble.getByText('Sentence 29', { exact: false }).waitFor();
   const { bubble } = await sound(at);
   assert.ok(bubble.h < 520, `it is ${bubble.h} high`);
-  await at.shot('answer');
+  await at.shot(`answer-${width}-${theme}`);
   // Scrolled up, it is not pulled down again.
   const log = at.bubble.getByRole('log');
   await log.evaluate(e => { e.scrollTop = 0; });
@@ -257,6 +261,43 @@ test('the item goes while it walks: no bubble; answered elsewhere: the bubble cl
   assert.deepEqual(at.problems, []);
 });
 
+test('the item leaves the page while it walks: it goes home, and no bubble opens', async t => {
+  const leaves = {
+    'its group is folded': page => page.getByRole('button', { name: /^Todo/ }).click(),
+    'it is scrolled away': page => page.getByRole('grid').evaluate(e => e.scrollBy(0, 1500)),
+  };
+  for (const [how, leave] of Object.entries(leaves)) {
+    const at = await open(t, { tasks: how === 'it is scrolled away' ? 80 : 14 });
+    await at.page.evaluate(() => {
+      window.opened = 0;
+      new MutationObserver(() => { if (document.querySelector('.beside-bubble[data-shown="open"]')) window.opened += 1; }).observe(document.body, { attributes: true, attributeFilter: ['data-shown'], subtree: true });
+    });
+    await at.show('clash', 'c1', how === 'it is scrolled away' ? 't60' : 't3');
+    await at.page.locator('[data-away]').waitFor();
+    await leave(at.page);
+    await at.home();
+    await at.page.waitForTimeout(400);
+    assert.equal(await at.page.evaluate(() => window.opened), 0, how);
+    assert.equal(await at.page.locator('[data-beside-item]').count(), 0, how);
+    assert.deepEqual(at.problems, []);
+  }
+});
+
+test('Approve in the bubble waits until it was there to be read, and is sent once', async t => {
+  const at = await open(t);
+  await at.show('approval');
+  await at.bubble.waitFor();
+  const approve = () => at.page.evaluate(() => [...document.querySelectorAll('.beside-card button')].find(b => b.textContent === 'Approve')?.click());
+  await approve();
+  assert.deepEqual(await at.calls('agent_approve'), [], 'a press already on its way approved it');
+  await at.page.waitForTimeout(LATER);
+  await approve();
+  await approve();
+  await at.home();
+  assert.deepEqual((await at.calls('agent_approve')).map(c => [c.sessionId, c.stepId, c.approved]), [['session-9', 'step-1', true]]);
+  assert.deepEqual(at.problems, []);
+});
+
 test('it stays at its item while the page scrolls, and goes home when that is out of sight', async t => {
   const at = await open(t, { tasks: 80 });
   // The rows of "In progress" and "Todo" are far down: it goes to one that is in sight.
@@ -308,6 +349,16 @@ test('resized twice while it walks, it ends beside the item', async t => {
 
 test('on another page it stands at the sidebar; "Show me" goes there and it comes along', async t => {
   const at = await open(t, { view: 'library' });
+  await at.page.evaluate(() => {
+    window.said = 0;
+    let was = false;
+    // The shell's live region is emptied before it says anything, the same words too.
+    new MutationObserver(() => {
+      const says = [...document.querySelectorAll('[role="status"].sr-only')].some(e => e.textContent.includes('Thesis committee'));
+      if (says && !was) window.said += 1;
+      was = says;
+    }).observe(document.body, { childList: true, characterData: true, subtree: true });
+  });
   await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
@@ -319,6 +370,7 @@ test('on another page it stands at the sidebar; "Show me" goes there and it come
   await sound(at);
   assert.equal(await at.button('Show me').count(), 0);
   await at.shot('shown');
+  assert.equal(await at.page.evaluate(() => window.said), 1, 'it is announced once');
   assert.deepEqual(at.problems, []);
 });
 
@@ -355,6 +407,16 @@ test('waiting to be called it counts, stays, and says it when called', async t =
   await at.shot('waits');
   await at.page.getByRole('button', { name: /^Talk to Shodh/ }).click();
   await at.bubble.getByText('Thesis committee', { exact: false }).first().waitFor();
+  assert.deepEqual(at.problems, []);
+});
+
+test('turned back on its way to ask for the folder, it has not asked', async t => {
+  const at = await open(t, { folders: false });
+  await at.page.locator('[data-away]').waitFor();
+  await at.go('automations');
+  await at.home();
+  assert.equal(await at.page.evaluate(() => JSON.parse(localStorage.getItem('shodh.beside')).folderAsked), false);
+  assert.equal(await at.page.locator('.beside-bubble[data-shown]').count(), 0);
   assert.deepEqual(at.problems, []);
 });
 

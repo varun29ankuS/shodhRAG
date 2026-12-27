@@ -28,7 +28,12 @@ export function visitBegan(log: VisitLog, item: Pick<InboxItem, 'id'>, now: numb
   return { ...log, lastVisitAt: now, visited: new Set(log.visited).add(item.id) };
 }
 
-/** Shodh sets out to ask for the folder. */
+/** Shodh sets out to ask for the folder: turned back on its way it has not asked, and rests as after a visit. */
+export function folderSought(log: VisitLog, now: number): VisitLog {
+  return { ...log, lastVisitAt: now };
+}
+
+/** The question for the folder is before the user. */
 export function folderAsked(log: VisitLog, now: number): VisitLog {
   return { ...log, lastVisitAt: now, folderAsked: true };
 }

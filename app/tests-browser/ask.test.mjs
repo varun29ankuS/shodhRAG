@@ -288,8 +288,12 @@ test('it says what the assistant does, from its events', async t => {
   await at.say({ type: 'step_started', stepId: 's', parentStepId: null, tool: 'search_documents', label: 'Search', args: {}, tier: 'read', atMs: Date.now() });
   await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Searching files');
   assert.equal((await at.box()).h, 40);
+  // One Shodh shows it, on its feet; the still one is away, and still.
+  assert.deepEqual(await at.page.locator('.ask-logo').evaluate(e => [getComputedStyle(e).visibility, e.getAnimations().length]), ['hidden', 0]);
+  assert.equal(await at.page.locator('.beside-walker').evaluate(e => getComputedStyle(e).visibility), 'visible');
   await at.page.evaluate(() => { window.shodh.prompts = [{ stepId: 'del', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'x' } }]; window.shodh.askNext(); });
   await at.page.waitForFunction(() => document.querySelector('[data-ask-words]')?.textContent === 'Needs you');
+  assert.equal(await at.page.locator('[data-ask-words]').count(), 1, 'two signals at once');
   await at.still();
   assert.ok(await at.frame.evaluate(e => e.querySelector('.ask-face').getBoundingClientRect().right <= e.getBoundingClientRect().right + 1), 'the wider words are cut off');
   await at.shot('needs-you');

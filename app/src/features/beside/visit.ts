@@ -202,7 +202,7 @@ export function toSay(items: readonly InboxItem[], at: Moment): Visit[] {
 }
 
 /** The end of the rest after a visit; null when it does not rest. A clock set back does not silence it until the old time comes again. */
-function restsUntil(at: Pick<Moment, 'now' | 'lastVisitAt'>): number | null {
+export function restsUntil(at: Pick<Moment, 'now' | 'lastVisitAt'>): number | null {
   if (at.lastVisitAt === null || at.now < at.lastVisitAt || at.now - at.lastVisitAt >= VISIT_GAP_MS) return null;
   return at.lastVisitAt + VISIT_GAP_MS;
 }

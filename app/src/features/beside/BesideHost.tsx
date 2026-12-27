@@ -25,9 +25,9 @@ import type { Course, Subject } from './course';
 import { TYPING_MS, busyNow, onceFree, typedAt, watchTyping } from './occupied';
 import { Stage } from './stage';
 import type { Standing } from './stage';
-import { nextChange, nextVisit, stillStands, toSay } from './visit';
+import { nextChange, nextVisit, restsUntil, stillStands, toSay } from './visit';
 import type { Moment } from './visit';
-import { folderAsked, notNow, readVisitLog, remembered, saidHere, visitBegan, writeVisitLog } from './visitLog';
+import { folderAsked, folderSought, notNow, readVisitLog, remembered, saidHere, visitBegan, writeVisitLog } from './visitLog';
 import type { VisitLog } from './visitLog';
 
 const LOG_KEY = 'shodh.beside';
@@ -134,7 +134,7 @@ export function BesideHost(props: BesideHostProps) {
   const setOut = useCallback((subject: Subject) => {
     const log = logRef.current!;
     const first = log.lastVisitAt === null && live.current.prefs?.arrival === 'walk';
-    remember(subject.kind === 'visit' ? visitBegan(log, subject.visit.item, Date.now()) : folderAsked(log, Date.now()));
+    remember(subject.kind === 'visit' ? visitBegan(log, subject.visit.item, Date.now()) : folderSought(log, Date.now()));
     dispatch({ type: 'setOut', subject, first });
   }, [remember]);
 
@@ -151,9 +151,11 @@ export function BesideHost(props: BesideHostProps) {
     if (about.phase !== 'home' || moment.arrival === 'wait' || moment.view === 'ask') return;
     const free = { ...moment, typing: false, busy: false, hidden: false };
     const visit = nextVisit(all, free);
-    const subject: Subject | null = visit ? { kind: 'visit', visit } : asksFolder() ? { kind: 'folder' } : null;
+    const rest = asksFolder() ? restsUntil(moment) : null;
+    const subject: Subject | null = visit ? { kind: 'visit', visit } : asksFolder() && rest === null ? { kind: 'folder' } : null;
     const occupied = moment.typing || moment.busy || moment.hidden;
     let next = nextChange(all, moment);
+    if (rest !== null) next = Math.min(next ?? Infinity, rest);
     if (subject && occupied) {
       stopWaitingRef.current = onceFree(look);
       if (moment.typing) next = Math.min(next ?? Infinity, moment.now + TYPING_MS);
@@ -244,15 +246,19 @@ export function BesideHost(props: BesideHostProps) {
     boxRef.current?.focus({ preventScroll: true });
   }, [focused, calls]);
 
-  // Said once when it comes by itself; called, the focus moves to it and reads it.
+  // Said once when it comes by itself, also if it then goes along to the item; called, the focus
+  // moves to it and reads it.
+  const announced = useRef(false);
   useEffect(() => {
+    if (now.phase === 'home') announced.current = false;
     if (now.phase !== 'open') return;
     const { subject } = now;
-    if (subject?.kind === 'visit') {
-      approvalGuard.asked(subject.visit.item.id);
-      if (!now.held) announce(subject.visit.line);
-    } else if (subject && !now.held) announce(tr('shell.beside.whichFolder'));
-  }, [now.phase, now.turn]);
+    if (subject?.kind === 'visit') approvalGuard.asked(subject.visit.item.id);
+    if (subject?.kind === 'folder') remember(folderAsked(logRef.current!, Date.now()));
+    if (!subject || now.held || announced.current) return;
+    announced.current = true;
+    announce(subject.kind === 'visit' ? subject.visit.line : tr('shell.beside.whichFolder'));
+  }, [now.phase, now.turn, remember]);
 
   // Called.
   const answered = useRef(0);
@@ -267,7 +273,7 @@ export function BesideHost(props: BesideHostProps) {
     const moment = momentOf();
     const [waits] = moment.arrival === 'wait' ? toSay(all, moment) : [];
     const subject: Subject | null = about.phase !== 'home' ? null : waits ? { kind: 'visit', visit: waits } : moment.arrival === 'wait' && asksFolder() ? { kind: 'folder' } : null;
-    if (subject) remember(subject.kind === 'visit' ? visitBegan(logRef.current!, subject.visit.item, moment.now) : folderAsked(logRef.current!, moment.now));
+    if (subject?.kind === 'visit') remember(visitBegan(logRef.current!, subject.visit.item, moment.now));
     setBefore(null);
     if (about.phase === 'home') setStanding('home');
     const { transcript, isStreaming } = live.current.props.dock.snapshot;

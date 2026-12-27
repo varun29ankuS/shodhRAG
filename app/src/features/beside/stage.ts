@@ -381,15 +381,19 @@ export class Stage {
     if (!found) return null;
     const page = document.getElementById('main-content');
     const area = found.entry || !page ? windowBox() : meet(boxOf(page), windowBox());
-    const { box } = found;
+    return placeBubble(found.box, size, area, this.rtl, this.kept(), this.controlsAt(found.box, found.entry || !page ? document : page));
+  }
+
+  /** The buttons, fields and links around `box`. */
+  private controlsAt(box: Box, page: ParentNode): Box[] {
     const near = { x: box.x - 90, y: box.y - 70, w: box.w + 180, h: box.h + 140 };
     const controls: Box[] = [];
-    for (const control of (found.entry ? document : page ?? document).querySelectorAll<HTMLElement>(CONTROLS)) {
+    for (const control of page.querySelectorAll<HTMLElement>(CONTROLS)) {
       const at = boxOf(control);
       if (at.w === 0 || at.w > WIDEST_CONTROL || !overlaps(at, near) || this.parts.bubble.contains(control)) continue;
       if (control.checkVisibility({ opacityProperty: true, visibilityProperty: true })) controls.push(at);
     }
-    return placeBubble(box, size, area, this.rtl, this.kept(), controls);
+    return controls;
   }
 
   /** A bubble of `size` with Shodh at `feet`; where there is no room for that, as near as the window allows. */
@@ -410,9 +414,10 @@ export class Stage {
     const feet = this.parts.home.spot ?? this.at;
     if (!at) return this.beside(feet, this.size());
     const item = { x: at.x - 8, y: at.y - 12, w: 16, h: 24 };
+    const controls = this.controlsAt(item, document);
     // With room for an answer if there is, so that it stays where it was called.
     for (const more of [TALK_ROOM, 0]) {
-      const place = placeBubble(item, this.size(more), windowBox(), this.rtl);
+      const place = placeBubble(item, this.size(more), windowBox(), this.rtl, [], controls);
       if (place) return this.asLarge(place);
     }
     return this.beside(feet, this.size());

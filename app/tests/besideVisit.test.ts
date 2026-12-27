@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { VISIT_GAP_MS, nextChange, nextVisit, seenFrom, stillStands, toSay } from '../src/features/beside/visit.ts';
 import type { Moment, Visit } from '../src/features/beside/visit.ts';
-import { NO_VISITS, folderAsked, notNow, readVisitLog, remembered, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
+import { NO_VISITS, folderAsked, folderSought, notNow, readVisitLog, remembered, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
 import type { VisitLog } from '../src/features/beside/visitLog.ts';
 import { eventMark, fileMark, folderMark, folderMarksOf } from '../src/features/beside/marks.ts';
 import type { InboxItem } from '../src/features/inbox/model.ts';
@@ -266,6 +266,8 @@ test('on another page the same thing stands where that page has it', () => {
 });
 
 test('the folder is asked for once, and that counts as a visit', () => {
+  const sought = folderSought(NO_VISITS, NOW);
+  assert.deepEqual([sought.folderAsked, sought.lastVisitAt], [false, NOW], 'turned back on its way, it has not asked');
   const asked = folderAsked(NO_VISITS, NOW);
   assert.deepEqual([NO_VISITS.folderAsked, asked.folderAsked, asked.lastVisitAt], [false, true, NOW]);
   assert.equal(readVisitLog(writeVisitLog(asked)).folderAsked, true);

@@ -30,8 +30,9 @@ talks about, say one short thing there, and take the answer there, typed or spok
 - **Not a pest.** One thing at a time. At most one visit in 15 minutes, but for a meeting about to
   start or an approval. "Not now" sends it home for the day on that subject; the item stays in the
   Inbox.
-- **It never takes the focus**, and never covers the item, a control or the pointer. Item gone or
-  scrolled away: it goes home.
+- **It never takes the focus** when it comes by itself, and never covers the item, the pointer or the
+  focused field. The elephant never stands on a control. Its open bubble may lie over other rows, like
+  any menu, where it hides least. Item gone or scrolled away: it goes home.
 - **A voice approves nothing.** Sending, paying, deleting and approvals need a click, whatever was said.
 - **Reduced motion:** no walk, it is just there. Screen readers hear the line (`lib/announcer`).
 - At rest it draws nothing: no frame loop, no timer. The walk loads after first paint; the

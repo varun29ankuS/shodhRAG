@@ -29,13 +29,30 @@ talks about, say one short thing there, and take the answer there, typed or spok
   size, or an answer is being spoken. Window hidden: the desktop notification does it, as now.
 - **Not a pest.** One thing at a time. At most one visit in 15 minutes, but for a meeting about to
   start or an approval. "Not now" sends it home for the day on that subject; the item stays in the
-  Inbox. Settings: "Come to me" on or off.
+  Inbox.
 - **It never takes the focus**, and never covers the item, a control or the pointer. Item gone or
   scrolled away: it goes home.
 - **A voice approves nothing.** Sending, paying, deleting and approvals need a click, whatever was said.
 - **Reduced motion:** no walk, it is just there. Screen readers hear the line (`lib/announcer`).
 - At rest it draws nothing: no frame loop, no timer. The walk loads after first paint; the
   footprint budget stays as it is.
+
+## Settings: "When Shodh has something"
+
+| Choice | What happens |
+|---|---|
+| **Walk over** | It walks to the item and opens its bubble |
+| **Just appear** | The bubble opens at the item with the still logo; nothing moves across the page |
+| **Wait for me** | It stays in the corner with a count; the bubble opens when called |
+
+The first visit has "Keep still" in its bubble, which chooses "Just appear": nobody has to look for the
+setting. The choice changes only how it arrives, never what it can do. Default proposed: Walk over.
+
+## Smooth
+
+Measured in the real app, on a page with a long list, with an answer being written: 99 in 100 frames of
+a walk on time at 60 a second. Where a computer cannot hold that, or saves battery, it just appears
+instead of walking badly.
 
 ## Changed from the prototype
 

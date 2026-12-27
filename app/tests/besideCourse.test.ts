@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AT_HOME, course, keepsTime, saidOf } from '../src/features/beside/course.ts';
+import { AT_HOME, course, keepsTime, paced, saidOf } from '../src/features/beside/course.ts';
 import type { Course, CourseEvent, Subject } from '../src/features/beside/course.ts';
 import type { Visit } from '../src/features/beside/visit.ts';
 import type { InboxItem } from '../src/features/inbox/model.ts';
@@ -123,11 +123,18 @@ test('what was said goes with the answer: the line, and all that it showed under
   assert.equal(saidOf(null, ''), null);
 });
 
-test('a computer that misses one frame in ten does not walk again', () => {
-  const steady = Array.from({ length: 100 }, () => 16.7);
-  assert.equal(keepsTime(steady), true);
-  assert.equal(keepsTime([...steady.slice(10), ...Array(10).fill(40)]), true);
-  assert.equal(keepsTime([...steady.slice(11), ...Array(11).fill(40)]), false);
+test('a computer that misses more than one frame in a hundred does not walk, for half an hour', () => {
+  const walk = (frames: number, late: number) => ({ at: 1000, gaps: [...Array(frames - late).fill(16.7), ...Array(late).fill(40)] });
+  assert.equal(keepsTime(walk(200, 0), 1000), true);
+  assert.equal(keepsTime(walk(200, 2), 1000), true);
+  assert.equal(keepsTime(walk(200, 3), 1000), false);
   // Too few to judge by.
-  assert.equal(keepsTime(Array(59).fill(100)), true);
+  assert.equal(keepsTime(walk(99, 99), 1000), true);
+  const HALF_HOUR = 30 * 60_000;
+  assert.equal(keepsTime(walk(200, 3), 999 + HALF_HOUR), false);
+  assert.equal(keepsTime(walk(200, 3), 1000 + HALF_HOUR), true);
+  // The walk after that is judged by itself, one before it together with the last.
+  assert.deepEqual(paced(walk(200, 3), [16.7], 1000 + HALF_HOUR), { at: 1000 + HALF_HOUR, gaps: [16.7] });
+  assert.equal(paced(walk(200, 3), [16.7], 2000).gaps.length, 201);
+  assert.equal(paced(walk(200, 3), Array(400).fill(8), 2000).gaps.length, 300);
 });

@@ -20,14 +20,14 @@ import { useInbox } from '../inbox/useInbox';
 import { noticesApi } from '../notices/api';
 import type { NoticePrefs } from '../notices/model';
 import { Bubble } from './Bubble';
-import { AT_HOME, course, keepsTime } from './course';
-import type { Course, Subject } from './course';
+import { AT_HOME, course, keepsTime, paced } from './course';
+import type { Course, Pace, Subject } from './course';
 import { TYPING_MS, busyNow, onceFree, typedAt, watchTyping } from './occupied';
 import { Stage } from './stage';
 import type { Standing } from './stage';
 import { nextChange, nextVisit, restsUntil, stillStands, toSay } from './visit';
 import type { Moment } from './visit';
-import { folderAsked, folderSought, notNow, readVisitLog, remembered, saidHere, visitBegan, writeVisitLog } from './visitLog';
+import { folderAsked, folderSought, notNow, nowMet, readVisitLog, remembered, saidHere, visitBegan, writeVisitLog } from './visitLog';
 import type { VisitLog } from './visitLog';
 
 const LOG_KEY = 'shodh.beside';
@@ -35,8 +35,6 @@ const LOG_KEY = 'shodh.beside';
 const LONGEST_MS = 12 * 3_600_000;
 /** What was read of the battery holds this long. */
 const BATTERY_MS = 60_000;
-/** So many of the last frames are judged. */
-const FRAMES = 240;
 
 function storedLog(): VisitLog {
   try {
@@ -94,7 +92,7 @@ export function BesideHost(props: BesideHostProps) {
   const timerRef = useRef<number | null>(null);
   const stopWaitingRef = useRef<(() => void) | null>(null);
   const battery = useRef({ at: -Infinity, saves: false });
-  const frames = useRef<number[]>([]);
+  const pace = useRef<Pace>({ at: -Infinity, gaps: [] });
   /** The answer that was there when words were sent; null: the one there is belongs to the talk. */
   const [before, setBefore] = useState<{ runId: string | null } | null>(null);
   const live = useRef({ props, items, loaded, prefs, now });
@@ -133,7 +131,7 @@ export function BesideHost(props: BesideHostProps) {
 
   const setOut = useCallback((subject: Subject) => {
     const log = logRef.current!;
-    const first = log.lastVisitAt === null && live.current.prefs?.arrival === 'walk';
+    const first = !log.met && live.current.prefs?.arrival === 'walk';
     remember(subject.kind === 'visit' ? visitBegan(log, subject.visit.item, Date.now()) : folderSought(log, Date.now()));
     dispatch({ type: 'setOut', subject, first });
   }, [remember]);
@@ -179,7 +177,7 @@ export function BesideHost(props: BesideHostProps) {
   useLayoutEffect(() => {
     const [frame, canvas, bubble] = [frameRef.current, canvasRef.current, bubbleRef.current];
     if (!frame || !canvas || !bubble) return undefined;
-    const manner = (): Manner => (live.current.prefs?.arrival === 'appear' || battery.current.saves || !keepsTime(frames.current) ? 'appear' : 'walk');
+    const manner = (): Manner => (live.current.prefs?.arrival === 'appear' || battery.current.saves || !keepsTime(pace.current, performance.now()) ? 'appear' : 'walk');
     const stage = new Stage({
       frame,
       canvas,
@@ -199,7 +197,7 @@ export function BesideHost(props: BesideHostProps) {
       gone: () => dispatch({ type: 'closed' }),
       closed: () => setLast(null),
       walked: gaps => {
-        frames.current = [...frames.current, ...gaps].slice(-FRAMES);
+        pace.current = paced(pace.current, gaps, performance.now());
       },
     });
     stageRef.current = stage;
@@ -253,8 +251,12 @@ export function BesideHost(props: BesideHostProps) {
     if (now.phase === 'home') announced.current = false;
     if (now.phase !== 'open') return;
     const { subject } = now;
-    if (subject?.kind === 'visit') approvalGuard.asked(subject.visit.item.id);
+    if (subject?.kind === 'visit') {
+      approvalGuard.asked(subject.visit.item.id);
+      remember(saidHere(logRef.current!, subject.visit.item.id));
+    }
     if (subject?.kind === 'folder') remember(folderAsked(logRef.current!, Date.now()));
+    if (now.first) remember(nowMet(logRef.current!));
     if (!subject || now.held || announced.current) return;
     announced.current = true;
     announce(subject.kind === 'visit' ? subject.visit.line : tr('shell.beside.whichFolder'));

@@ -63,5 +63,5 @@ export function besideBackend({ arrival = 'walk', tasks = 14, folders = true, se
     commands.ui_state_get = ({ key }) => (key === 'library_sources' ? structuredClone(listed) : null);
   }
   // Not the first visit ever, which has one button more.
-  if (seenBefore) localStorage.setItem('shodh.beside', JSON.stringify({ lastVisitAt: Date.now() - 3_600_000, day: '', sentHome: [], folderAsked: false }));
+  if (seenBefore) localStorage.setItem('shodh.beside', JSON.stringify({ lastVisitAt: Date.now() - 3_600_000, day: '', sentHome: [], folderAsked: false, met: true }));
 }

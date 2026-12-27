@@ -285,6 +285,17 @@ test('the item leaves the page while it walks: it goes home, and no bubble opens
   }
 });
 
+test('an approval it was turned back from is come with once more', async t => {
+  const at = await open(t, { seenBefore: false });
+  await at.show('approval');
+  await at.page.locator('[data-away]').waitFor();
+  await at.go('automations');
+  await at.bubble.getByText('Move “Book the hall” to Friday?').first().waitFor();
+  await at.button('Keep still').waitFor();
+  assert.deepEqual(await at.calls('agent_approve'), []);
+  assert.deepEqual(at.problems, []);
+});
+
 test('Approve in the bubble waits until it was there to be read, and is sent once', async t => {
   const at = await open(t);
   await at.show('approval');

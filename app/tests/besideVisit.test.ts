@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { VISIT_GAP_MS, nextChange, nextVisit, seenFrom, stillStands, toSay } from '../src/features/beside/visit.ts';
 import type { Moment, Visit } from '../src/features/beside/visit.ts';
-import { NO_VISITS, folderAsked, folderSought, notNow, readVisitLog, remembered, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
+import { NO_VISITS, folderAsked, folderSought, notNow, nowMet, readVisitLog, remembered, saidHere, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
 import type { VisitLog } from '../src/features/beside/visitLog.ts';
 import { eventMark, fileMark, folderMark, folderMarksOf } from '../src/features/beside/marks.ts';
 import type { InboxItem } from '../src/features/inbox/model.ts';
@@ -85,7 +85,8 @@ test('an approval comes before anything else, then the meeting that starts first
 
 test('"Not now" holds for the local day, on that subject only, over a restart too', () => {
   const [one, two] = [ordinary('one'), ordinary('two')];
-  let log: VisitLog = visitBegan(NO_VISITS, one, NOW);
+  const said = (from: VisitLog, now: number) => saidHere(visitBegan(from, one, now), one.id);
+  let log: VisitLog = said(NO_VISITS, NOW);
   log = notNow(log, one, NOW);
   const later = NOW + 20 * MINUTE;
   const at = (now: number, from = log) => quiet({ now, ...remembered(from, now) });
@@ -102,7 +103,7 @@ test('"Not now" holds for the local day, on that subject only, over a restart to
   assert.equal(nextVisit([one], at(night)), null);
   assert.equal(idOf(nextVisit([one], at(morning))), 'notice:one');
   // Said again the next day and left alone: that was all.
-  assert.equal(nextVisit([one], at(morning + 60 * MINUTE, visitBegan(log, one, morning))), null);
+  assert.equal(nextVisit([one], at(morning + 60 * MINUTE, said(log, morning))), null);
   // Another day's "Not now" does not bring the first back into force, nor keep it.
   assert.deepEqual([...remembered(notNow(log, two, morning), morning).sentHome], ['notice:two']);
 });
@@ -116,9 +117,30 @@ test('a stored log that cannot be read is nothing remembered', () => {
 
 test('what is said once is not said again by itself', () => {
   const o = ordinary('o');
-  const log = visitBegan(NO_VISITS, o, NOW - 60 * MINUTE);
+  const log = saidHere(visitBegan(NO_VISITS, o, NOW - 60 * MINUTE), o.id);
   assert.equal(nextVisit([o], quiet(remembered(log, NOW))), null);
   assert.equal(idOf(nextVisit([o, ordinary('p')], quiet(remembered(log, NOW)))), 'notice:p');
+});
+
+test('turned back on its way it has said nothing: it comes once more, and not a third time', () => {
+  const [o, a] = [ordinary('o'), approval('a')];
+  const at = (log: VisitLog, now: number) => quiet({ now, ...remembered(log, now) });
+  let log = visitBegan(NO_VISITS, o, NOW);
+  assert.equal(nextVisit([o], at(log, NOW + MINUTE)), null, 'it rests first');
+  assert.equal(idOf(nextVisit([o], at(log, NOW + VISIT_GAP_MS))), 'notice:o');
+  log = visitBegan(log, o, NOW + VISIT_GAP_MS);
+  assert.equal(nextVisit([o], at(log, NOW + 5 * VISIT_GAP_MS)), null);
+  // An approval does not wait for the rest.
+  log = visitBegan(NO_VISITS, a, NOW);
+  assert.equal(idOf(nextVisit([a], at(log, NOW + 1))), 'a');
+  assert.equal(nextVisit([a], at(visitBegan(log, a, NOW + 1), NOW + 2)), null);
+});
+
+test('the first bubble is the one that was seen, also after a restart', () => {
+  const begun = visitBegan(NO_VISITS, ordinary('o'), NOW);
+  assert.equal(begun.met, false);
+  assert.equal(readVisitLog(writeVisitLog(begun)).met, false);
+  assert.equal(readVisitLog(writeVisitLog(nowMet(begun))).met, true);
 });
 
 test('what waited before the app started is not gone through one by one', () => {

@@ -102,11 +102,29 @@ export function saidOf(subject: Subject | null, line: string): string | null {
 /** Drawn once every 60th of a second; this much later, a frame was missed. */
 const LATE_MS = 25;
 /** So few frames say nothing. */
-const ENOUGH = 60;
-/** More late frames than this, one in ten, and walking is worse than standing there. */
-const TOO_LATE = 0.1;
+const ENOUGH = 100;
+/** More late frames than this, one in a hundred, and it does not walk. */
+const TOO_LATE = 0.01;
+/** The computer may have been busy with something else: after this long it is tried again. */
+const JUDGED_MS = 30 * 60_000;
+/** So many of the last frames are judged. */
+const FRAMES = 300;
 
-/** Whether this computer draws a walk well enough, from the time between its frames so far. */
-export function keepsTime(gaps: readonly number[]): boolean {
-  return gaps.length < ENOUGH || gaps.filter(gap => gap > LATE_MS).length / gaps.length <= TOO_LATE;
+/** The time between the last frames it walked, in ms, and when that was. */
+export interface Pace {
+  readonly at: number;
+  readonly gaps: readonly number[];
+}
+
+const fresh = (pace: Pace, now: number) => now - pace.at < JUDGED_MS;
+
+/** `pace` with the walk that just ended. */
+export function paced(pace: Pace, gaps: readonly number[], now: number): Pace {
+  return { at: now, gaps: [...(fresh(pace, now) ? pace.gaps : []), ...gaps].slice(-FRAMES) };
+}
+
+/** Whether this computer draws a walk well enough, by its last walks. */
+export function keepsTime(pace: Pace, now: number): boolean {
+  const { gaps } = pace;
+  return !fresh(pace, now) || gaps.length < ENOUGH || gaps.filter(gap => gap > LATE_MS).length / gaps.length <= TOO_LATE;
 }

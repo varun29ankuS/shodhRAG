@@ -74,10 +74,10 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
     stopping.catch(error => console.error('The download could not be stopped:', error));
   };
   return (
-    <section aria-label={tr('ask.listen.talk')} data-testid="listen-offer" className="flex flex-col gap-2 rounded-xl border border-shodh-border bg-shodh-ground p-3">
+    <section aria-label={tr('shell.beside.call')} data-testid="listen-offer" className="flex flex-col gap-2 rounded-xl border border-shodh-border bg-shodh-ground p-3">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <p className="m-0 text-small font-semibold text-shodh-text">{ready ? tr('ask.listen.ready') : tr('ask.listen.talk')}</p>
+          <p className="m-0 text-small font-semibold text-shodh-text">{ready ? tr('ask.listen.ready') : tr('shell.beside.call')}</p>
           <p role="status" className="m-0 mt-0.5 text-caption text-shodh-text-muted tabular-nums">
             {ready ? tr('ask.listen.readyHint')
               : running ? tr('settings.voice.downloading', { percent })
@@ -91,7 +91,7 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
         )}
       </div>
       {running && (
-        <div role="progressbar" aria-label={tr('ask.listen.talk')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1.5 rounded-full bg-shodh-raised-2 overflow-hidden">
+        <div role="progressbar" aria-label={tr('shell.beside.call')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-1.5 rounded-full bg-shodh-raised-2 overflow-hidden">
           <div className="h-full bg-shodh-accent" style={{ width: `${percent}%` }} />
         </div>
       )}

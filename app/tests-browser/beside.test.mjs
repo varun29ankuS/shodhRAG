@@ -420,6 +420,21 @@ test('it stays at its item while the page scrolls, and goes home when that is ou
   assert.deepEqual(at.problems, []);
 });
 
+test('the page moves under it without a scroll: it stays at its item', async t => {
+  const at = await open(t);
+  await at.show('clash', 'c1', 't3');
+  await at.bubble.waitFor();
+  const before = await sound(at);
+  for (const [padding, by] of [[2, 2], [24, 24], [0, 0]]) {
+    await at.page.evaluate(px => { document.getElementById('main-content').style.paddingTop = `${px}px`; }, padding);
+    await at.page.waitForTimeout(200);
+    const after = await sound(at);
+    assert.ok(Math.abs(after.item.y - before.item.y - by) < 0.6, `the page did not move: ${JSON.stringify({ before, after })}`);
+    for (const what of ['shodh', 'bubble']) assert.ok(Math.abs(after[what].y - before[what].y - by) < 1.1, `${what}, ${by}: ${JSON.stringify({ before, after })}`);
+  }
+  assert.deepEqual(at.problems, []);
+});
+
 test('an item further down the list is offered, not scrolled to', async t => {
   const at = await open(t, { tasks: 300 });
   await at.show('clash', 'c1', 't3');

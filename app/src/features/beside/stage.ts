@@ -11,6 +11,7 @@ import { overlaps } from '../../lib/dockPlacement';
 import type { Box, Point } from '../../lib/dockPlacement';
 import { REVEAL_WAIT_MS } from '../../lib/agentHighlight';
 import type { Manner, Mood, Walker } from '../../lib/walk/walker';
+import { onMoved } from './moved';
 import { BODY, MARGIN, bodyAt, placeAtHome, placeBubble } from './place';
 import type { Placement, Size } from './place';
 
@@ -124,6 +125,8 @@ export class Stage {
   private readonly sizes: ResizeObserver;
   private readonly arrivals = new MutationObserver(() => this.look());
   private watching = false;
+  /** Stops watching where the item is. */
+  private unfollow: (() => void) | null = null;
   private lookId: number | null = null;
   private leaving: number | null = null;
   private closing: number | null = null;
@@ -522,9 +525,18 @@ export class Stage {
     window.addEventListener('scroll', this.look, { passive: true, capture: true });
     window.addEventListener('resize', this.look, { passive: true });
     this.arrivals.observe(document.getElementById('main-content') ?? document.body, { childList: true, subtree: true });
+    this.followItem();
+  }
+
+  private followItem(): void {
+    this.unfollow?.();
+    const found = this.errand?.found;
+    this.unfollow = found ? onMoved(found.element, () => this.look()) : null;
   }
 
   private unwatch(): void {
+    this.unfollow?.();
+    this.unfollow = null;
     if (this.lookId !== null) cancelAnimationFrame(this.lookId);
     this.lookId = null;
     if (!this.watching) return;
@@ -570,6 +582,7 @@ export class Stage {
       if (this.open) now.element.setAttribute(ITEM_MARK, '');
     }
     errand.found = now;
+    if (now.element !== before.element) this.followItem();
     const [dx, dy] = [now.box.x - before.box.x, now.box.y - before.box.y];
     const grew = Math.abs(now.box.w - before.box.w) > 1 || Math.abs(now.box.h - before.box.h) > 1;
     if (dx === 0 && dy === 0 && !grew) return;
@@ -596,6 +609,7 @@ export class Stage {
   /** The item went: it goes home, or, if the user has the bubble, stays where it is. */
   private letGo(errand: Errand): void {
     errand.found = null;
+    this.followItem();
     this.unmark();
     this.parts.lost(errand.turn);
   }

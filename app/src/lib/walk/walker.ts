@@ -265,7 +265,12 @@ export function createWalker(frame: HTMLElement, canvas: HTMLCanvasElement, at: 
     if (errand) arrive();
   };
 
-  const onResize = () => {
+  /** Zoomed, or on another screen: drawn again for it, once. */
+  let sharpness: MediaQueryList | null = null;
+  const onRatio = () => {
+    sharpness?.removeEventListener('change', onRatio);
+    sharpness = window.matchMedia(`(resolution: ${ratio()}dppx)`);
+    sharpness.addEventListener('change', onRatio);
     if (frameId === null && ratio() !== drawnAt) paint();
   };
   /** The shadow is the theme's, and it faces the way the page reads. */
@@ -277,10 +282,10 @@ export function createWalker(frame: HTMLElement, canvas: HTMLCanvasElement, at: 
 
   document.addEventListener('visibilitychange', cutShort);
   calm.addEventListener('change', cutShort);
-  window.addEventListener('resize', onResize);
   looks.observe(root, { attributes: true, attributeFilter: ['class', 'dir'] });
   figure.land(mood, facing);
   paint();
+  onRatio();
 
   return {
     go,
@@ -302,7 +307,7 @@ export function createWalker(frame: HTMLElement, canvas: HTMLCanvasElement, at: 
       pause();
       document.removeEventListener('visibilitychange', cutShort);
       calm.removeEventListener('change', cutShort);
-      window.removeEventListener('resize', onResize);
+      sharpness?.removeEventListener('change', onRatio);
       looks.disconnect();
       const over = errand;
       errand = null;

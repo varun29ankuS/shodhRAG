@@ -5,10 +5,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { Figure } from '../src/lib/walk/figure.ts';
+import type { Gait } from '../src/lib/walk/gait.ts';
+import { alongWay, pace, sweep } from '../src/lib/walk/path.ts';
 import { createWalker } from '../src/lib/walk/walker.ts';
 import type { Spot } from '../src/lib/walk/walker.ts';
 import { PARTS } from '../src/lib/walk/parts.ts';
-import { stage, through } from './walkStage.ts';
+import { Canvas2D, stage, through } from './walkStage.ts';
 
 const HERE = { x: 1226, y: 790 };
 const THERE = { x: 420, y: 210 };
@@ -26,6 +29,9 @@ const close = (a: Spot, b: Spot, by = 1e-6) => assert.ok(Math.hypot(a.x - b.x, a
 /** Standing: every part of the logo once, all placed alike, its own size, over the spot. */
 function stands(s: Stage, at: Spot, facing: 1 | -1) {
   assert.deepEqual(s.pieces.map(piece => piece.outline).sort(), PARTS.map(part => part[2]).sort());
+  // The trunk lies as in the logo: the dark fold of its tip over it.
+  const order = (outlines: string[]) => outlines.filter(outline => [9, 17, 22, 31, 39].some(id => PARTS.find(part => part[0] === id)?.[2] === outline));
+  assert.deepEqual(order(s.pieces.map(piece => piece.outline)), order(PARTS.map(part => part[2])));
   for (const piece of s.pieces) {
     assert.equal(piece.colour, PARTS.find(part => part[2] === piece.outline)?.[1]);
     [(60 / 780) * facing, 0, 0, 60 / 780].forEach((v, i) => assert.ok(Math.abs(piece.at[i] - v) < 1e-9));
@@ -61,34 +67,52 @@ test('it walks there, says so once, settles, and stops asking for frames', () =>
   }
 });
 
-test('the feet drawn on the page hold still while they are down', () => {
-  const s = stage();
-  const walker = createWalker(s.frame, s.canvas, HERE);
-  walker.go(THERE, 'walk', () => undefined);
-  // The soles of the four legs as drawn, in the order far hind, far fore, near hind, near fore.
-  const soles = () => {
-    const found: Spot[] = [];
-    let last: unknown = null;
-    for (const piece of s.pieces) {
-      const leg = piece.clips.length === 1 ? /^M(120 604|466 626)/.exec(piece.clips[0]) : null;
-      if (leg && piece.at !== last && piece.outline === PARTS[0][2]) found.push(through(piece.at, leg[1] === '120 604' ? 238 : 540, 771));
-      last = piece.at;
+test('as drawn, no foot that is down moves: from standing in any mood, along a real way, to standing again', () => {
+  for (const mood of ['idle', 'think', 'listen', 'speak', 'asks'] as const) {
+    stage();
+    const figure = new Figure(-1);
+    figure.land(mood, -1);
+    const { gait } = figure as unknown as { gait: Gait };
+    const [from, to] = [{ x: 1200, y: 780 }, { x: 300, y: 160 }];
+    const way = sweep(from, to, { width: 1280, height: 860 }, -1);
+    const canvas = new Canvas2D();
+    /** Far hind, far fore, near hind, near fore, as they are drawn; standing, only where they would be. */
+    const soles = (at: Spot) => {
+      canvas.clearRect();
+      figure.draw(canvas as unknown as CanvasRenderingContext2D, at.x, at.y, false);
+      const found = canvas.pieces.filter(piece => piece.outline === PARTS[0][2] && /^M(120 604|466 626)/.test(piece.clips[0] ?? ''));
+      return found.map(piece => through(piece.at, piece.clips[0].startsWith('M120') ? 238 : 540, 771));
+    };
+    let [s, speed, held, stood] = [0, 0, 0, 0];
+    let at: Spot = from;
+    let before = soles(at);
+    let down = [true, true, true, true];
+    for (let frame = 0; stood < 60; frame += 1) {
+      const there = way.length - s <= 0.3;
+      if (there) stood += 1;
+      speed = there ? 0 : pace(way, s, speed, 1 / 60);
+      s = Math.min(way.length, s + speed / 60);
+      const next = there ? at : alongWay(way, s);
+      const [forward, below] = [at.x - next.x, next.y - at.y];
+      const made = Math.hypot(forward, below) || 1;
+      at = next;
+      const move = { forward, down: below, speed, across: there ? 1 : forward / made, climb: below / made };
+      figure.step({ mood, loud: 0.5, facing: -1, air: 0, crouch: false, move }, 1 / 60);
+      const now = soles(at);
+      const isDown = [2, 3, 0, 1].map(i => gait.feet[i].down);
+      if (now.length === 4 && before.length === 4) {
+        now.forEach((sole, i) => {
+          if (!isDown[i] || !down[i]) return;
+          held += 1;
+          const slip = Math.hypot(sole.x - before[i].x, sole.y - before[i].y);
+          assert.ok(slip < 0.01, `${mood}, frame ${frame}: foot ${i} slips ${slip}`);
+        });
+      }
+      before = now;
+      down = isDown;
     }
-    return found;
-  };
-  let before = soles();
-  let [still, looked] = [0, 0];
-  while (walker.moving && s.tick()) {
-    const now = soles();
-    if (before.length === 4 && now.length === 4) {
-      looked += 1;
-      now.forEach((sole, i) => { if (Math.hypot(sole.x - before[i].x, sole.y - before[i].y) < 0.01) still += 1; });
-    }
-    before = now;
+    assert.ok(held > 150, `${held} looked at`);
   }
-  assert.ok(looked > 100);
-  // At a run a foot is down for a fifth of its step, at a walk for more than half.
-  assert.ok(still / (looked * 4) > 0.12, `${still} of ${looked * 4}`);
 });
 
 test('nothing jumps: in no frame does it go further than its pace', () => {

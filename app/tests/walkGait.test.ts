@@ -110,5 +110,5 @@ test('no foot jumps: not while it sets off, not while it stops', () => {
   }
   assert.ok(frames < 60, `it stands after ${frames} frames`);
   assert.equal(bounce(gait), 0);
-  assert.deepEqual(legs(gait, 0, 0), [0, 1, 2, 3].map(() => ({ lean: 0, length: 1 })));
+  assert.deepEqual(legs(gait, 0, 0), [0, 1, 2, 3].map(() => ({ lean: 0, length: 1, aside: 0 })));
 });

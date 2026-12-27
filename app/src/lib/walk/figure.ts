@@ -27,10 +27,10 @@ const LAST_SHEET = 3;
 const NOT_LEG: ReadonlySet<number> = new Set([3, 21, 23, 77, 97]);
 const SHEETS = 'M0 0H1024V400L812 479L716 512V1024H0Z';
 const ALL = 'M0 0H1024V1024H0Z';
-/** The hind and the fore leg: the hip, the piece of the logo the leg is, and what of it is hidden behind the body. */
+/** The hind and the fore leg: the hip, the piece of the logo the leg is, and what of it goes on behind the body, so that no line shows between them. */
 const LEGS = [
-  { x: 238, y: 604, outline: 'M120 604H300L346 652L306 800H120Z', hidden: 'M150 566H290V606H150Z' },
-  { x: 540, y: 604, outline: 'M466 626L480 604H612L660 800H500Z', hidden: 'M482 566H600V606H482Z' },
+  { x: 238, y: 604, outline: 'M120 604H300L346 652L306 800H120Z', hidden: 'M150 566H290V606H150ZM290 590H308L358 644L346 652L300 604H290Z' },
+  { x: 540, y: 604, outline: 'M466 626L480 604H612L660 800H500Z', hidden: 'M482 566H600V606H482ZM454 620L472 590H626V606H480L466 626Z' },
 ] as const;
 /** The end of the trunk, where the rings of the voice leave it. */
 const MOUTH = { x: 918, y: 632 };
@@ -199,10 +199,12 @@ export class Figure {
     const squash = this.squash.value;
     // Edge on, as it turns round, it is a little darker.
     const dim = (1 - Math.min(1, Math.abs(face))) * 0.35;
-    const afoot = air > 0 || !standing(gait);
-    // Standing it leans from the soles; on its way the legs go by themselves and the body leans over them.
-    const loose = afoot ? Math.max(Math.min(1, gait.stride * 3), Math.min(1, air / 6)) : 0;
     const lean = this.lean.value * DEGREE;
+    // The legs by themselves: on its way, or where the body leans over feet that stay on the ground.
+    const apart = air > 0 || !standing(gait) || lean !== 0;
+    // Standing it leans from the soles, and its hips go with it; on its way it leans from the hips.
+    const loose = Math.max(Math.min(1, gait.stride * 3), Math.min(1, air / 6));
+    const [cos, sin] = [Math.cos(lean), Math.sin(lean)];
 
     g.save();
     g.globalAlpha = (light ? 0.16 : 0.5) / (1 + up * 0.05);
@@ -232,15 +234,19 @@ export class Figure {
     const plain = (part: Drawn) => put(part, darker(part.fill, dim));
     const hangs = (part: Drawn) => TRUNK.has(part.id) || TIP.has(part.id);
 
-    if (afoot) {
+    if (apart) {
       const shapes = legs(gait, up - air, air);
       const leg = (i: number) => {
         const { x: hipX, y: hipY } = LEGS[i % 2];
+        const { lean: swing, length, aside } = shapes[i];
         const far = i >= FAR;
+        const [fromX, tall] = [hipX - MIDDLE, SOLE - hipY];
+        // How far the leaning body takes the hip. The leg gives by as much, so the sole stays.
+        const across = (fromX * cos + tall * sin - fromX) * (1 - loose);
+        const down = (fromX * sin - tall * cos + tall) * (1 - loose);
         g.save();
-        about(MIDDLE, SOLE, lean * (1 - loose));
-        g.translate(hipX + (far ? 12 * loose : 0), hipY);
-        g.transform(1, 0, shapes[i].lean, shapes[i].length, 0, 0);
+        g.translate(hipX + 12 * aside + across, hipY + down);
+        g.transform(1, 0, swing - across / tall, length - down / tall, 0, 0);
         g.translate(-hipX, -hipY);
         g.clip(this.legs[i % 2]);
         for (const part of this.parts) {
@@ -270,7 +276,7 @@ export class Figure {
       g.restore();
     }
     g.restore();
-    if (afoot) g.clip(this.body, 'evenodd');
+    if (apart) g.clip(this.body, 'evenodd');
     g.save();
     g.clip(this.sheets);
     for (const part of this.parts) if (part.id <= LAST_SHEET) plain(part);

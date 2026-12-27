@@ -18,7 +18,7 @@ const times = (m: Matrix, n: Matrix): Matrix => [
 ];
 export const through = (m: Matrix, x: number, y: number) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
 
-class Canvas2D {
+export class Canvas2D {
   pieces: Piece[] = [];
   fillStyle = '';
   strokeStyle = '';
@@ -64,7 +64,7 @@ export function stage({ width = 1280, height = 860, ratio = 1, dark = true, calm
   const root = { classList: { contains: (c: string) => c === 'dark' && dark } };
   const query = { matches: calm, ...target('calm:') };
   const page = { documentElement: root, hidden: false, ...target('document:') };
-  const view = { innerWidth: width, innerHeight: height, devicePixelRatio: ratio, matchMedia: () => query, ...target('window:') };
+  const view = { innerWidth: width, innerHeight: height, devicePixelRatio: ratio, matchMedia: (asked: string) => (asked.includes('reduced-motion') ? query : target('ratio:')), ...target('window:') };
   const globals: Record<string, unknown> = {
     window: view,
     document: page,
@@ -111,8 +111,8 @@ export function stage({ width = 1280, height = 860, ratio = 1, dark = true, calm
     calm(matches: boolean) { query.matches = matches; fire('calm:change'); },
     theme(next: 'dark' | 'light') { dark = next === 'dark'; for (const f of [...watchers]) f(); },
     direction(next: 'rtl' | 'ltr') { rtl = next === 'rtl'; for (const f of [...watchers]) f(); },
-    zoom(next: number) { view.devicePixelRatio = next; fire('window:resize'); },
-    resize(w: number, h: number) { view.innerWidth = w; view.innerHeight = h; fire('window:resize'); },
+    zoom(next: number) { view.devicePixelRatio = next; fire('ratio:change'); },
+    resize(w: number, h: number) { view.innerWidth = w; view.innerHeight = h; },
     get listening() { return [...listeners.values()].reduce((n, set) => n + set.size, 0) + watchers.size; },
   };
 }

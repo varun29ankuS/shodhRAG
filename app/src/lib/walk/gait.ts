@@ -26,8 +26,10 @@ export interface Foot {
   below: number;
   /** Lifted: 0 on the ground, 1 at the top of its swing. */
   lifted: number;
+  /** A far foot, 0 hidden behind the near one, 1 beside it. Like all else of a foot it changes only in the air. */
+  aside: number;
   /** Where it was when it was lifted, or when Shodh stopped, and its place in the step then. */
-  from: { ahead: number; below: number; lifted: number; at: number };
+  from: { ahead: number; below: number; lifted: number; aside: number; at: number };
   /** Its place in the step last time, 0 to 1. */
   at: number;
 }
@@ -62,14 +64,16 @@ export interface Advance {
 }
 
 const ease = (t: number) => t * t * (3 - 2 * t);
-const under = (): Foot => ({ down: true, ahead: 0, below: 0, lifted: 0, from: { ahead: 0, below: 0, lifted: 0, at: 0 }, at: 0 });
+const under = (): Foot => ({ down: true, ahead: 0, below: 0, lifted: 0, aside: 0, from: { ahead: 0, below: 0, lifted: 0, aside: 0, at: 0 }, at: 0 });
+
+const whereNow = ({ ahead, below, lifted, aside }: Foot, at: number): Foot['from'] => ({ ahead, below, lifted, aside, at });
 
 export function stand(): Gait {
   return { phase: 0, stride: 0, duty: DOWN, feet: [under(), under(), under(), under()], stood: 0 };
 }
 
 export function standing(gait: Gait): boolean {
-  return gait.stride === 0 && gait.feet.every(foot => foot.down && foot.ahead === 0 && foot.below === 0);
+  return gait.stride === 0 && gait.feet.every(foot => foot.down && foot.ahead === 0 && foot.below === 0 && foot.aside === 0);
 }
 
 /** 0 at a walk, 1 at a full run, where the legs move in pairs. */
@@ -99,7 +103,7 @@ export function stepGait(gait: Gait, move: Advance, seconds: number): void {
   if (gait.stood > 0) {
     gait.stood = 0;
     // On its way under the body: it swings on into the first step instead.
-    for (const foot of gait.feet) if (!foot.down) foot.from = { ahead: foot.ahead, below: foot.below, lifted: foot.lifted, at: foot.at };
+    for (const foot of gait.feet) if (!foot.down) foot.from = whereNow(foot, foot.at);
   }
   const step = half(gait.stride);
   gait.duty = Math.max(0.2, Math.min(DOWN, (QUICKEST * 2 * step) / move.speed));
@@ -119,17 +123,18 @@ export function stepGait(gait: Gait, move: Advance, seconds: number): void {
       const behind = -(foot.ahead * move.across + foot.below * move.climb);
       if (at < gait.duty && behind <= step + LATE) return;
       foot.down = false;
-      foot.from = { ahead: foot.ahead, below: foot.below, lifted: 0, at: after > 0 ? gait.duty : at };
+      foot.from = whereNow(foot, after > 0 ? gait.duty : at);
     }
     if (landed) {
       const place = step * (1 - (2 * at) / gait.duty);
-      Object.assign(foot, { down: true, lifted: 0, ahead: place * move.across, below: place * move.climb });
+      Object.assign(foot, { down: true, lifted: 0, aside: i >= FAR ? 1 : 0, ahead: place * move.across, below: place * move.climb });
       return;
     }
     const part = Math.max(0, Math.min(1, (at - foot.from.at) / Math.max(0.01, 1 - foot.from.at)));
     const swung = ease(part);
     foot.ahead = foot.from.ahead + (step * move.across - foot.from.ahead) * swung;
     foot.below = foot.from.below + (step * move.climb - foot.from.below) * swung;
+    if (i >= FAR) foot.aside = foot.from.aside + (1 - foot.from.aside) * swung;
     foot.lifted = Math.max(gait.stride * Math.sin(Math.PI * part), foot.from.lifted * (1 - part));
   });
 }
@@ -137,14 +142,14 @@ export function stepGait(gait: Gait, move: Advance, seconds: number): void {
 /** It stopped: one after the other the feet step back under it. */
 function tidy(gait: Gait, seconds: number): void {
   if (gait.stood === 0) {
-    for (const foot of gait.feet) foot.from = { ahead: foot.ahead, below: foot.below, lifted: foot.lifted, at: foot.at };
+    for (const foot of gait.feet) foot.from = whereNow(foot, foot.at);
   }
   gait.stood += seconds;
   if (gait.stride < 0.01) gait.stride = 0;
   let turn = 0;
   for (const foot of gait.feet) {
-    const { ahead, below, lifted } = foot.from;
-    if (ahead === 0 && below === 0 && lifted === 0) continue;
+    const { ahead, below, lifted, aside } = foot.from;
+    if (ahead === 0 && below === 0 && lifted === 0 && aside === 0) continue;
     // One in the air already comes down at once.
     const wait = lifted > 0 ? 0 : turn * TIDY_GAP;
     if (lifted === 0) turn += 1;
@@ -157,6 +162,7 @@ function tidy(gait: Gait, seconds: number): void {
     foot.down = false;
     foot.ahead = ahead * (1 - ease(part));
     foot.below = below * (1 - ease(part));
+    foot.aside = aside * (1 - ease(part));
     foot.lifted = lifted * (1 - part) + 0.4 * (1 - lifted) * Math.sin(Math.PI * part);
   }
 }
@@ -165,6 +171,8 @@ function tidy(gait: Gait, seconds: number): void {
 export interface LegShape {
   lean: number;
   length: number;
+  /** See `Foot`. */
+  aside: number;
 }
 
 /**
@@ -180,6 +188,7 @@ export function legs(gait: Gait, up: number, air: number): LegShape[] {
     return {
       lean: lean + ((i % 2 === FORE ? 0.5 : -0.5) - lean) * spread,
       length: length + (0.9 - length) * spread,
+      aside: i >= FAR ? Math.max(foot.aside, spread) : 0,
     };
   });
 }

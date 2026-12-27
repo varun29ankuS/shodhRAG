@@ -69,7 +69,8 @@ export function sweep(from: Spot, to: Spot, room: Room, open: Side, moving?: { h
     side = moving && Math.abs(moving.heading.x) > 0.2 ? (moving.heading.x > 0 ? -1 : 1) : open;
     const space = (s: Side) => Math.abs(inside(to.x - s * lead) - to.x);
     const other: Side = side === 1 ? -1 : 1;
-    if (space(side) < lead / 2 && space(other) > space(side)) side = other;
+    // Right at the edge it comes from the other one: it must have some way to come in level.
+    if (space(side) < Math.min(8, lead / 2) && space(other) > space(side)) side = other;
   }
 
   let first: Spot;

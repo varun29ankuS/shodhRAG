@@ -318,3 +318,21 @@ test("the Windows launch job's views tour is the probe's own list, in its order"
   // The macOS launch job does not ask for the tour, so the probe there ends as before.
   assert.doesNotMatch(code(job('launch-macos').block), /SHODH_LAUNCH_PROBE_TOUR/);
 });
+
+test('a merged release PR starts release.yml as a run of its own, never as a call', () => {
+  // Called with workflow_call, its signing jobs got the release environment's
+  // secrets (the Android key) empty.
+  const jobs = jobsOf('tag-release.yml');
+  assert.deepEqual(jobs.filter((j) => j.calls).map((j) => j.id), []);
+  const start = jobs.find((j) => j.id === 'release');
+  assert.ok(start, 'tag-release.yml has a release job');
+  const body = code(start.block);
+  assert.match(body, /^ {10}gh workflow run release\.yml --repo "\$GITHUB_REPOSITORY" --ref master -f tag="\$TAG"$/m);
+  assert.match(body, /^ {4}permissions:\n {6}actions: write[ \t]*$/m);
+  assert.deepEqual(needs(body), ['decide', 'ci', 'tag'], 'only once CI passed and the tag is there');
+  // What it starts takes that input, from master only.
+  const release = readFileSync(join(ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replaceAll('\r\n', '\n');
+  assert.match(release, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n/m);
+  // And no signing secret passes through tag-release.yml.
+  for (const job of jobs) assert.doesNotMatch(code(job.block), /\bsecrets\b/, job.id);
+});

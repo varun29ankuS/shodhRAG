@@ -3,11 +3,13 @@ name: Tag release
 # When a release PR ("Release X.Y.Z", opened by prepare-release.yml) merges,
 # master carries a version that has no published release yet. Once CI has
 # passed on that merge commit (scripts/release/ci-gate.mjs), this creates the
-# tag vX.Y.Z on it and runs release.yml, which builds, verifies and publishes
-# the release. A tag created with GITHUB_TOKEN does not start other workflows,
-# so release.yml is called here (workflow_call) instead of through its tag
-# trigger, which stays for tags pushed by hand. The decision
-# (scripts/release/tag-plan.mjs, tested):
+# tag vX.Y.Z on it and starts release.yml, which builds, verifies and publishes
+# the release in a run of its own. A tag created with GITHUB_TOKEN does not
+# start other workflows, so release.yml's tag trigger stays for tags pushed by
+# hand; it is started here with workflow_dispatch, which GITHUB_TOKEN may do.
+# It is not called (workflow_call): the `release` environment's secrets, the
+# Android key among them, reached its signing jobs empty that way (0.0.12). The
+# decision (scripts/release/tag-plan.mjs, tested):
 #
 #   version tagged, release published        nothing to do
 #   version tagged at this commit, no
@@ -20,11 +22,13 @@ name: Tag release
 #
 # On pull requests the same decision runs and is reported, without acting.
 #
-# Master pushes share one concurrency group, held through the CI wait and the
-# whole release. GitHub keeps one waiting run per group and cancels an older
-# waiting one, so a push that lands while a release runs can show up as
-# cancelled on master. That heals itself: the next push that touches a version
-# file decides again (an untagged or unpublished version is still released).
+# Master pushes share one concurrency group, held through the CI wait. GitHub
+# keeps one waiting run per group and cancels an older waiting one, so a push
+# that lands during that wait can show up as cancelled on master. That heals
+# itself: the next push that touches a version file decides again (an untagged
+# version is still released). The release itself runs outside this group: until
+# it is published, another push that touches a version file fails here (the tag
+# is at another commit), which stops nothing.
 
 on:
   push:
@@ -55,8 +59,7 @@ permissions:
   contents: read
 
 # Master pushes are handled one at a time, never cancelled, so two pushes
-# cannot both try to tag. Not release.yml's group (release-<tag>): a called
-# workflow that waits on its caller's group would never start.
+# cannot both try to tag. release.yml has its own group, one per tag.
 concurrency:
   group: ${{ github.event_name == 'push' && 'tag-release' || format('tag-release-pr-{0}', github.event.pull_request.number) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -161,23 +164,23 @@ jobs:
           fi
 
   release:
-    name: Release
+    name: Start the release
     needs: [decide, ci, tag]
     # tag is skipped when the tag already exists at this commit (a retry).
     if: >-
       ${{ !cancelled() && needs.decide.outputs.release == 'true' && needs.ci.result == 'success'
       && (needs.tag.result == 'success' || needs.tag.result == 'skipped') }}
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.decide.outputs.tag }}
-    # Until the key is a secret of the release environment (see release.yml),
-    # the repository secrets are passed here; afterwards these are empty and
-    # the environment's are used.
-    secrets:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      SHODH_GOOGLE_CLIENT_ID: ${{ secrets.SHODH_GOOGLE_CLIENT_ID }}
-      SHODH_GOOGLE_CLIENT_SECRET: ${{ secrets.SHODH_GOOGLE_CLIENT_SECRET }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-      checks: read
+      actions: write  # start release.yml
+    steps:
+      # From master, as release.yml requires; it builds the tag's commit.
+      - name: Start release.yml for the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref master -f tag="$TAG"
+          echo "::notice::Release started for ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release.yml"

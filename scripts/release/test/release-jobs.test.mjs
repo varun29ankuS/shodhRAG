@@ -54,6 +54,8 @@ test('the desktop build job reads no key and is not in the release environment',
     assert.ok(step[1].includes(`          ${name}: \${{ needs.plan.outputs.publish == 'true' && secrets.${name} || '' }}\n`), name);
   }
   assert.equal([...build.matchAll(/\bsecrets\b/g)].length, 2, 'and no other');
+  // Without it the condition above is never true.
+  assert.ok(needs(job('build').block).includes('plan'));
   assert.doesNotMatch(build, /signer sign/);
   // The bundler signs with this run's throwaway key, on every run.
   assert.match(build, /^ {10}export TAURI_SIGNING_PRIVATE_KEY="\$\{RUNNER_TEMP\}\/pr-key\/updater\.key"$/m);

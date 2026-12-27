@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: drive-connector-check-3
+  group: drive-connector-check-4
   cancel-in-progress: true
 
 env:
@@ -43,10 +43,10 @@ jobs:
       - name: Build the sandbox probe
         run: cargo build --package sandbox-probe
       - name: Tests
-        run: cargo test --package shodh-rag --lib --no-fail-fast
+        run: cargo test --workspace --exclude shodh-rag-app --all-targets --no-fail-fast
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --package shodh-rag -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
+        run: cargo clippy --workspace --locked -- -D clippy::correctness -D clippy::suspicious -D clippy::perf
 
   app:
     name: shodh-rag-app

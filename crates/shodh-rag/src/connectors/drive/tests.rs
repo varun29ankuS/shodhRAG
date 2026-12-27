@@ -634,6 +634,19 @@ async fn a_chosen_folder_that_is_gone_is_said_to_be() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_library_that_was_cleared_is_filled_again() {
+    let desk = Desk::new().await;
+    desk.sync().await.expect("a sync");
+    let held = desk.holds().await;
+    let cleared = desk.rag.write().await.delete_by_space_id(SPACE).await;
+    cleared.expect("cleared");
+    assert!(desk.holds().await.is_empty());
+    let report = desk.sync().await.expect("a sync");
+    assert_eq!((report.files, report.listed), (held.len(), false));
+    assert_eq!(desk.holds().await, held);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tokens_google_forgot_mean_a_new_list() {
     let desk = Desk::new().await;
     desk.sync().await.expect("a sync");

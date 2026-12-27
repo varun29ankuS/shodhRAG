@@ -14,6 +14,7 @@
 //!   the last look is [`PATIENCE`] old, and now and then while the app is open.
 //! - **Local-only mode** stops a sign-in and a sync, and nothing asks Google until it is
 //!   off. What was read stays in the Library.
+#![cfg_attr(clippy, deny(warnings))]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

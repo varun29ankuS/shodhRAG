@@ -34,13 +34,16 @@ test('Shodh greets by name, then opens each part of the app and says what it is'
   for (const [i, name] of STOPS.entries()) {
     await tour.getByRole('heading', { name, exact: true }).waitFor();
     await page.locator(`main [data-view="${name.toLowerCase()}"]`).waitFor();
-    // Beside what it points at, all of it in the window.
+    // All of it in the page, under the view's title and clear of the box to write in.
     await page.waitForFunction(view => {
-      const card = document.querySelector('[data-testid="welcome-tour"]').getBoundingClientRect();
-      const item = document.querySelector(`[data-nav-view="${view}"]`).getBoundingClientRect();
-      const middle = item.top + item.height / 2;
-      return card.left >= item.right && card.top <= middle && card.bottom >= middle
-        && card.top >= 0 && card.bottom <= window.innerHeight && card.right <= window.innerWidth;
+      const box = selector => document.querySelector(selector)?.getBoundingClientRect();
+      const card = box('[data-testid="welcome-tour"]');
+      const main = box('#main-content');
+      const title = box('main [data-page-title]');
+      const composer = box('main [data-testid="ask-composer-dock"]');
+      if (view === 'ask' ? !composer : !title) return false;
+      return card.left >= main.left && card.right <= main.right && card.top >= main.top && card.bottom <= window.innerHeight
+        && (!title || card.top >= title.bottom) && (!composer || card.bottom <= composer.top);
     }, name.toLowerCase());
     assert.deepEqual(await page.locator('[data-assistant-here]').evaluateAll(all => all.map(e => e.dataset.navView)), [name.toLowerCase()], 'one item is pointed at');
     await tour.getByRole('button', { name: i === STOPS.length - 1 ? 'Start' : 'Next' }).press('Enter');
@@ -74,28 +77,38 @@ test('"Not now" leaves the usual start screen, also after a restart', async t =>
   await start.getByRole('heading', { name: 'Ask anything about your files' }).waitFor();
 });
 
+test('what is due today shows under the welcome', async t => {
+  const { page, start } = await open(t);
+  await page.evaluate(() => {
+    window.shodh.commands.today_brief = () => [{ kind: 'tasks', count: 3, due: 2, overdue: 1 }];
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await start.locator('[data-today-row="tasks"]').waitFor();
+  assert.equal(await start.getByRole('button', { name: 'Show me around' }).count(), 1);
+});
+
 test('no name is said with the personality off', async t => {
   const { start } = await open(t, { level: 'off' });
   await start.getByRole('heading', { name: 'Good morning', exact: true }).waitFor();
 });
 
-for (const theme of ['light', 'dark']) {
-  test(`the welcome and each stop at 760 px, ${theme}`, async t => {
-    const { page, start, tour } = await open(t, { context: { viewport: { width: 760, height: 700 } } });
+for (const [theme, width] of [['light', 760], ['dark', 760], ['light', 1280], ['dark', 1280]]) {
+  test(`the welcome and each stop at ${width} px, ${theme}`, async t => {
+    const { page, start, tour } = await open(t, { context: { viewport: { width, height: width === 760 ? 700 : 800 } } });
     if (theme === 'light') await page.getByRole('button', { name: 'Switch to light theme' }).click();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
     const shot = async name => {
       if (!process.env.SHOTS) return;
       mkdirSync(process.env.SHOTS, { recursive: true });
       await page.waitForTimeout(500);
-      await page.screenshot({ path: `${process.env.SHOTS}/welcome-${name}-${theme}.png` });
+      await page.screenshot({ path: `${process.env.SHOTS}/welcome-${width}-${name}-${theme}.png` });
     };
     await shot('hello');
     await start.getByRole('button', { name: 'Show me around' }).click();
     for (const [i, name] of STOPS.entries()) {
       await tour.getByRole('heading', { name, exact: true }).waitFor();
       const box = await tour.boundingBox();
-      assert.ok(box.x >= 0 && box.x + box.width <= 760, name);
+      assert.ok(box.x >= 0 && box.x + box.width <= width, name);
       await shot(`${i + 1}-${name.toLowerCase()}`);
       if (i < STOPS.length - 1) await tour.getByRole('button', { name: 'Next' }).click();
     }

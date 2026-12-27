@@ -43,8 +43,25 @@ export function greet(greeting: string, name: string): string {
 /** The room between the card and the window's edges. */
 export const EDGE_PX = 12;
 
-/** The card's top, level with what it points at, and inside the window. */
-export function cardTop(target: { top: number; height: number }, card: number, windowHeight: number): number {
-  const level = target.top + target.height / 2 - card / 2;
-  return Math.max(EDGE_PX, Math.min(level, windowHeight - card - EDGE_PX));
+/** The room under the card, which leaves a view's footer to be seen. */
+export const BELOW_PX = 88;
+/** The room between the card and the box to write in. */
+export const ABOVE_BOX_PX = 16;
+
+/**
+ * Where the card goes: low in the page and in its middle, so that the title and the top of
+ * what it talks about are seen, and Next stays under the pointer from stop to stop. In Ask
+ * (`boxTop` given) it stands just above the box to write in.
+ */
+export function cardPlace(
+  page: { left: number; width: number },
+  card: { width: number; height: number },
+  windowHeight: number,
+  boxTop: number | null,
+): { x: number; y: number } {
+  const bottom = boxTop === null ? windowHeight - BELOW_PX : boxTop - ABOVE_BOX_PX;
+  return {
+    x: Math.max(page.left + EDGE_PX, page.left + (page.width - card.width) / 2),
+    y: Math.max(EDGE_PX, bottom - card.height),
+  };
 }

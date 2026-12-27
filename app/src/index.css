@@ -499,6 +499,7 @@
 .ask-stand {
   display: flex;
   align-items: center;
+  gap: 6px;
   height: 40px;
   border-radius: 20px;
   white-space: nowrap;

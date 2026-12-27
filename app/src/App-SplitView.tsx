@@ -1253,11 +1253,12 @@ function AppSplitView() {
             }
           } catch (e) {
             debugLog("LLM not configured:", e);
-            setLlmStatus({
+            // Asked every 2 s below: the same answer again does not draw the whole page again.
+            setLlmStatus(prev => (!prev.connected && prev.model === 'Not configured' && prev.provider === 'none' ? prev : {
               connected: false,
               model: 'Not configured',
               provider: 'none'
-            });
+            }));
           }
           return false;
         };

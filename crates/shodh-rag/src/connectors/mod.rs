@@ -3,6 +3,7 @@
 
 pub mod calendar;
 pub mod delivery;
+pub mod drive;
 pub mod email;
 pub mod github;
 pub mod outside;

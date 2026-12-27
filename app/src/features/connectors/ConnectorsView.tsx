@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
-import { CONNECTORS, type ConnectorInfo } from './registry';
+import { CONNECTORS, connectorsHere, type ConnectorInfo } from './registry';
 import {
   OPEN_CONNECTOR_PAGE,
   escapeGoesBack,
@@ -36,6 +36,10 @@ import { calendarPill, calendarTileAction } from './calendarModel';
 import { ZoteroPage } from './ZoteroPage';
 import { useZoteroStatus } from './zoteroApi';
 import { zoteroPill, zoteroTileAction } from './zoteroModel';
+import { DriveMark } from './DriveLogo';
+import { DrivePage } from './DrivePage';
+import { useDriveStatus } from './driveApi';
+import { drivePill, driveTileAction } from './driveModel';
 import { ServiceMark } from './ServiceMark';
 import { tallyPill, tallyTileAction } from './tallyModel';
 import { TallyPage } from './TallyPage';
@@ -136,10 +140,13 @@ export default function ConnectorsView() {
   const calendar = useCalendarStatus();
   const zotero = useZoteroStatus();
   const tally = useTallyStatus();
+  const drive = useDriveStatus();
   const [githubWizard, setGithubWizard] = useState<GitHubWizardState>(EMPTY_GITHUB_WIZARD);
   const [telegramWizard, setTelegramWizard] = useState<TelegramWizardState>(EMPTY_TELEGRAM_WIZARD);
   // Read, not taken, during render: the first render may run again before it shows.
-  const [page, setPage] = useState<ConnectorPage | null>(() => peekRequestedConnectorPage() ?? lastConnectorPage());
+  const [asked, setPage] = useState<ConnectorPage | null>(() => peekRequestedConnectorPage() ?? lastConnectorPage());
+  // A copy of Shodh without Google Drive has no page for it.
+  const page = asked?.connector === 'drive' && drive.status?.available === false ? null : asked;
   const [wizard, setWizard] = useState<WizardState>(EMPTY_WIZARD);
   const rootRef = useRef<HTMLDivElement>(null);
   const tilesRef = useRef<HTMLUListElement>(null);
@@ -231,6 +238,8 @@ export default function ConnectorsView() {
           <CalendarPage calendar={calendar} onBack={back} />
         ) : page?.connector === 'zotero' ? (
           <ZoteroPage zotero={zotero} onBack={back} />
+        ) : page?.connector === 'drive' ? (
+          <DrivePage drive={drive} onBack={back} />
         ) : page?.connector === 'telegram' ? (
           <TelegramPage
             telegram={telegram}
@@ -243,7 +252,7 @@ export default function ConnectorsView() {
         ) : (
           <>
             <ul ref={tilesRef} aria-label="Connectors" className="m-0 p-0 list-none grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-              {CONNECTORS.map(info => {
+              {connectorsHere(drive.status?.available === true).map(info => {
                 const open = () => show({ connector: info.id, tab: null });
                 if (info.id === 'gmail' || info.id === 'email') {
                   const status = email.status;
@@ -311,6 +320,20 @@ export default function ConnectorsView() {
                       pill={status ? zoteroPill(status) : null}
                       action={status ? zoteroTileAction(status) : 'Open'}
                       loadError={zotero.loadError}
+                      onOpen={open}
+                    />
+                  );
+                }
+                if (info.id === 'drive') {
+                  const status = drive.status;
+                  return (
+                    <ConnectorTile
+                      key={info.id}
+                      info={info}
+                      mark={<DriveMark />}
+                      pill={status ? drivePill(status) : null}
+                      action={status ? driveTileAction(status) : 'Open'}
+                      loadError={drive.loadError}
                       onOpen={open}
                     />
                   );

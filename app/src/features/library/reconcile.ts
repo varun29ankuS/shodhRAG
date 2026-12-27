@@ -166,7 +166,7 @@ export function nativePath(folder: string, windows: boolean): string {
 
 /** What answers search, as the sources chip and the Ask empty state read it. */
 export interface SearchedSources {
-  /** Sources listed in the Library: its folders, and Zotero when connected. */
+  /** Sources listed in the Library: its folders, and Zotero and Google Drive when connected. */
   folders: number;
   /** Of `folders`, those included in Ask. */
   included: number;
@@ -189,20 +189,22 @@ export interface SearchedSources {
  * What answers search, counted in files from the index list: every indexed
  * file, or when only some folders are included, the files inside those.
  * `indexedFiles` is null until `list_indexed_sources` has been read, and holds none of
- * Zotero's (`splitZotero`), which counts as one more source.
+ * what `connected` counts: Zotero's (`splitZotero`) and Google Drive's (`splitDrive`), each
+ * one more source.
  */
 export function searchedSources(
   folders: readonly { path: string; selected: boolean }[],
   indexedFiles: readonly string[] | null,
-  zotero: { files: number; selected: boolean } | null = null,
+  ...connected: ({ files: number; selected: boolean } | null)[]
 ): SearchedSources {
-  const listed = folders.length + (zotero ? 1 : 0);
-  const included = folders.filter(f => f.selected).length + (zotero?.selected ? 1 : 0);
+  const others = connected.filter(source => source !== null);
+  const listed = folders.length + others.length;
+  const included = folders.filter(f => f.selected).length + others.filter(o => o.selected).length;
   const limited = included > 0 && included < listed;
   const covering = folderKeys(folders);
   const includedFolders = folderKeys(folders.filter(f => f.selected));
   const indexed = indexedFileKeys(indexedFiles ?? []);
-  let files = zotero && (!limited || zotero.selected) ? zotero.files : 0;
+  let files = others.reduce((sum, o) => (!limited || o.selected ? sum + o.files : sum), 0);
   let unlisted = 0;
   for (const key of indexed.keys()) {
     if (limited) {
@@ -219,7 +221,7 @@ export function searchedSources(
     files: indexedFiles === null ? null : files,
     unlisted,
     hasSources: listed > 0 || indexed.size > 0,
-    noun: zotero ? 'source' : 'folder',
+    noun: others.length > 0 ? 'source' : 'folder',
   };
 }
 

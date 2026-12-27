@@ -3,6 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Shodh's registration with Google, for a build that has Google Drive
+    // (src/connectors/drive.rs). Without them the app has none.
+    println!("cargo:rerun-if-env-changed=SHODH_GOOGLE_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=SHODH_GOOGLE_CLIENT_SECRET");
+
     // Copy the ONNX Runtime DLLs (used by the E5 embedder and the reranker)
     // next to the binary when a local copy exists in `<repo>/libs`.
     copy_onnxruntime_dlls();

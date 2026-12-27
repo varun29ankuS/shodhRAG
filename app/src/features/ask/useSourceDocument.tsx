@@ -277,6 +277,8 @@ export function useSourceDocument(hit: SearchHit, { onPageChange }: SourceDocume
             ? 'This source is a note saved in Shodh. Its indexed text is shown below.'
             : record === 'zotero'
             ? tr('ask.sourcePreview.zoteroEntry')
+            : record === 'drive'
+            ? tr('ask.sourcePreview.driveFile')
             : 'A calendar item. Open in Calendar to edit it.'
         }
         passage={passage}

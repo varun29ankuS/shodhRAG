@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { openApp } from './harness.mjs';
 
+// This copy has no Google Drive (its status is refused), so no tile for it.
 for (const theme of ['light', 'dark']) {
   test(`every connector's tile has its sign, ${theme}`, async t => {
     const { page } = await openApp(t, { context: { viewport: { width: 1280, height: 1000 } } });
@@ -20,9 +21,14 @@ for (const theme of ['light', 'dark']) {
     }));
     assert.equal(signs.length, 8);
     assert.deepEqual(signs.filter(sign => !sign.seen), []);
-    const colors = await page.locator('[data-service-mark]').evaluateAll(all => all.map(mark => getComputedStyle(mark).backgroundColor));
-    assert.equal(colors.length, 5);
-    assert.equal(new Set(colors).size, 5, 'each sign has a colour of its own');
+    const logos = await page.locator('[data-service-mark] img').evaluateAll(all => Promise.all(all.map(async logo => {
+      await logo.decode();
+      return { service: logo.closest('[data-service-mark]').dataset.serviceMark, src: logo.src, drawn: logo.naturalWidth > 0 };
+    })));
+    assert.deepEqual(logos.map(logo => logo.service).sort(), ['calendar', 'gmail', 'tally', 'zotero']);
+    assert.deepEqual(logos.filter(logo => !logo.drawn), []);
+    assert.equal(new Set(logos.map(logo => logo.src)).size, 4, 'each service has its own logo');
+    assert.equal(await page.locator('[data-service-mark="email"] svg').count(), 1);
     if (!process.env.SHOTS) return;
     mkdirSync(process.env.SHOTS, { recursive: true });
     await page.waitForTimeout(500);

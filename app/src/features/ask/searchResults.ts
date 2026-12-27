@@ -123,19 +123,20 @@ export function documentHit(path: string, page: number | null, passage: string |
   };
 }
 
-export type AppRecordKind = 'task' | 'event' | 'calendar' | 'note' | 'zotero';
+export type AppRecordKind = 'task' | 'event' | 'calendar' | 'note' | 'zotero' | 'drive';
 
-/** In-app records are indexed under pseudo-sources (`calendar://task/<id>`, `note://<id>`) and Zotero's entries under their link, not files. */
+/** In-app records are indexed under pseudo-sources (`calendar://task/<id>`, `note://<id>`) Zotero's entries under their link and Google Drive's files under their id: none is a file here. */
 export function appRecordKind(path: string): AppRecordKind | null {
-  const match = /^(calendar|note|zotero):\/\/([^/]*)/i.exec(path);
+  const match = /^(calendar|note|zotero|gdrive):\/\/([^/]*)/i.exec(path);
   if (!match) return null;
   const scheme = match[1].toLowerCase();
   if (scheme === 'note' || scheme === 'zotero') return scheme;
+  if (scheme === 'gdrive') return 'drive';
   const sub = match[2].toLowerCase();
   return sub === 'task' || sub === 'event' ? sub : 'calendar';
 }
 
-const RECORD_NOUN: Record<AppRecordKind, string> = { task: 'Task', event: 'Event', calendar: 'Calendar', note: 'Note', zotero: 'Zotero' };
+const RECORD_NOUN: Record<AppRecordKind, string> = { task: 'Task', event: 'Event', calendar: 'Calendar', note: 'Note', zotero: 'Zotero', drive: 'Google Drive' };
 
 /** "Task: File GST return"; never the record's id. */
 export function recordLabel(kind: AppRecordKind, title: string | null | undefined): string {

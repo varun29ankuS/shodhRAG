@@ -191,6 +191,18 @@ impl ChunkedFile {
     }
 }
 
+/// What a passing copy of a document stands for: a file fetched from somewhere else, read
+/// and then deleted ([`FilePreparer::prepare_copy`]).
+#[derive(Debug, Clone)]
+pub struct CopyOf {
+    /// The document's identity in the index, a `scheme://` id kept exactly as given.
+    pub source: String,
+    /// Its file name, as the person knows it.
+    pub name: String,
+    /// Stored on every chunk, with the link to the original.
+    pub citation: Citation,
+}
+
 /// A file parsed, chunked and embedded, ready for [`RAGEngine::commit_file`].
 pub struct PreparedFile {
     path: std::path::PathBuf,
@@ -270,6 +282,40 @@ impl FilePreparer {
         self.chunk_parsed(path, parsed, metadata, parse_ms)
     }
 
+    /// Parses, chunks and embeds the passing copy at `path` as the document it is `of`
+    /// (blocking). Nothing of the copy is kept: neither its path, nor an entry in the OCR
+    /// cache, nor a place in the table model's queue, which would look for it later.
+    pub fn prepare_copy(
+        &self,
+        path: &Path,
+        of: &CopyOf,
+        metadata: HashMap<String, String>,
+        progress: OcrProgress<'_>,
+    ) -> Result<PreparedFile> {
+        if let Some(reason) = crate::indexing::secret_file_reason(path) {
+            return Err(crate::indexing::SecretFileKeptBack { reason }.into());
+        }
+        let parse_started = std::time::Instant::now();
+        let parsed = self.parser.parse_passing_file(path, progress)?;
+        let parse_ms = parse_started.elapsed().as_millis();
+        let mut merged_metadata = parsed.metadata.clone();
+        merged_metadata.extend(metadata);
+        merged_metadata.insert("file_path".to_string(), of.source.clone());
+        merged_metadata.remove(DISPLAY_PATH_KEY);
+        let mut chunked = self.chunk_known(
+            path,
+            of.source.clone(),
+            &of.name,
+            parsed,
+            merged_metadata,
+            of.citation.clone(),
+            parse_ms,
+        )?;
+        chunked.path = std::path::PathBuf::from(&of.source);
+        chunked.refine = false;
+        self.embed(chunked)
+    }
+
     /// Chunks and embeds a parsed file (blocking).
     pub fn prepare_parsed(
         &self,
@@ -292,15 +338,9 @@ impl FilePreparer {
         metadata: HashMap<String, String>,
         parse_ms: u128,
     ) -> Result<ChunkedFile> {
-        let refine = parsed.metadata.contains_key(TABLE_CANDIDATES_KEY)
-            && !parsed.metadata.contains_key(TABLE_MODEL_KEY);
-        let scan_reader_missing = parsed.metadata.contains_key(OCR_READER_MISSING_KEY);
-        let notice = crate::processing::parser::ocr_failed_pages_notice(&parsed.metadata);
         let source = normalize_source_path(path);
-        let mut merged_metadata = parsed.metadata;
-        for (k, v) in metadata {
-            merged_metadata.insert(k, v);
-        }
+        let mut merged_metadata = parsed.metadata.clone();
+        merged_metadata.extend(metadata);
         // Ensure file_path in metadata matches the canonical source used for
         // deletion when the file is stored. This prevents mismatches if the
         // caller passes a differently-formatted path string.
@@ -323,6 +363,34 @@ impl FilePreparer {
             source: source.clone(),
             ..Citation::default()
         };
+        let label = source_label(&source).to_string();
+        self.chunk_known(
+            path,
+            source,
+            &label,
+            parsed,
+            merged_metadata,
+            citation,
+            parse_ms,
+        )
+    }
+
+    /// Chunks a parsed file whose identity, name and metadata are settled (blocking).
+    #[allow(clippy::too_many_arguments)]
+    fn chunk_known(
+        &self,
+        path: &Path,
+        source: String,
+        label: &str,
+        parsed: ParsedDocument,
+        mut merged_metadata: HashMap<String, String>,
+        citation: Citation,
+        parse_ms: u128,
+    ) -> Result<ChunkedFile> {
+        let refine = parsed.metadata.contains_key(TABLE_CANDIDATES_KEY)
+            && !parsed.metadata.contains_key(TABLE_MODEL_KEY);
+        let scan_reader_missing = parsed.metadata.contains_key(OCR_READER_MISSING_KEY);
+        let notice = crate::processing::parser::ocr_failed_pages_notice(&parsed.metadata);
         // A title the caller gave is kept unless it is only the file's own
         // name: the parser titles a file named by an id by the title
         // printed in it ([`crate::processing::parser::is_identifier_stem`]).
@@ -353,7 +421,6 @@ impl FilePreparer {
             .to_lowercase();
         let tabular = crate::processing::tabular::is_spreadsheet_extension(&extension)
             || crate::processing::tabular::is_delimited_extension(&extension);
-        let label = source_label(&source);
         let chunk_all = |context: &DocumentContext| {
             let mut chunks = Vec::new();
             if let Some(doc) = structured {

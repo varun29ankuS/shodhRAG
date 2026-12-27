@@ -34,6 +34,8 @@ pub enum SourceKind {
     Slack,
     /// Papers read from the Zotero app.
     Zotero,
+    /// Files chosen in the user's Google Drive.
+    GoogleDrive,
 }
 
 /// One indexed source, derived from the index.
@@ -57,6 +59,8 @@ fn kind_of(source: &str) -> SourceKind {
         SourceKind::Notes
     } else if source.starts_with(crate::connectors::slack::ids::SOURCE_PREFIX) {
         SourceKind::Slack
+    } else if crate::connectors::drive::holds(source) {
+        SourceKind::GoogleDrive
     } else {
         SourceKind::Folder
     }
@@ -130,13 +134,15 @@ pub fn summarise_sources(rows: &[DocumentSourceRow]) -> Vec<SourceSummary> {
                 SourceKind::Calendar
                 | SourceKind::Notes
                 | SourceKind::Slack
-                | SourceKind::Zotero => None,
+                | SourceKind::Zotero
+                | SourceKind::GoogleDrive => None,
             };
             let name = match (kind, &folder) {
                 (SourceKind::Calendar, _) => "Calendar".to_string(),
                 (SourceKind::Notes, _) => "Notes".to_string(),
                 (SourceKind::Slack, _) => "Slack channel".to_string(),
                 (SourceKind::Zotero, _) => "Zotero".to_string(),
+                (SourceKind::GoogleDrive, _) => "Google Drive".to_string(),
                 (SourceKind::Folder, Some(folder)) => last_component(folder).to_string(),
                 (SourceKind::Folder, None) => space_id.to_string(),
             };
@@ -911,9 +917,18 @@ mod tests {
             row("7", "slack://T1/C1/2.1", "slack:T1:C1", 1),
             row("8", "c:/users/u/zotero/storage/b/b.pdf", "zotero", 5),
             row("9", "zotero://select/library/items/AAAAAAA1", "zotero", 1),
+            row("10", "gdrive://file/abc", "google-drive", 2),
         ];
         let sources = summarise_sources(&rows);
-        assert_eq!(sources.len(), 5);
+        assert_eq!(sources.len(), 6);
+        let drive = sources
+            .iter()
+            .find(|s| s.source_id == "google-drive")
+            .unwrap();
+        assert_eq!(
+            (drive.kind, drive.folder.as_deref(), drive.name.as_str()),
+            (SourceKind::GoogleDrive, None, "Google Drive")
+        );
         // PDFs from anywhere on the disk are no folder, which tools could then change.
         let zotero = sources.iter().find(|s| s.source_id == "zotero").unwrap();
         assert_eq!(

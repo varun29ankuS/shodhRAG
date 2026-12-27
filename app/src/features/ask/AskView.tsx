@@ -60,7 +60,6 @@ import type { FallbackRun } from './ChatSessionContext';
 import type { ProviderErrorActions } from '../modelPicker/ProviderErrorCard';
 import { MessageContentRenderer } from './MessageContentRenderer';
 import { RunChip } from './RunChip';
-import { SourcePreview } from './SourcePreview';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
 import { firstUseStore } from '../../lib/firstUse';
 import { useFirstUse } from '../../lib/useFirstUse';
@@ -122,6 +121,8 @@ const ConversationLog = lazy(() => import('./ConversationLog'));
 const ConversationFind = lazy(() => import('./ConversationFind').then(m => ({ default: m.ConversationFind })));
 // What needs the user, on the start screen: loads once a new chat is on screen.
 const TodayBlock = lazy(() => import('./TodayBlock').then(m => ({ default: m.TodayBlock })));
+// A cited source's document, and its viewers, load when one is first opened.
+const SourcePreview = lazy(() => import('./SourcePreview').then(m => ({ default: m.SourcePreview })));
 const EnhancedArtifactPanel = lazy(() => import('../../components/EnhancedArtifactPanel').then(m => ({ default: m.EnhancedArtifactPanel })));
 
 /** Room kept below the conversation before the composer is measured. */
@@ -210,7 +211,7 @@ function FileBadge({ path }: { path: string }) {
   const record = appRecordKind(path);
   const ext = record ?? fileExtensionOf(path);
   if (!ext) return null;
-  const badge = record === 'calendar' ? 'cal' : record === 'zotero' ? 'zot' : record ?? ext.slice(0, 4);
+  const badge = record === 'calendar' ? 'cal' : record === 'zotero' ? 'zot' : record === 'drive' ? 'drv' : record ?? ext.slice(0, 4);
   return (
     <span
       className={cn(
@@ -1817,15 +1818,17 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
       {preview && (
         // Text selected in the document is asked about in a side discussion on its answer.
         <div className="contents" data-ask-message-id={preview.messageId === AGENT_DOCUMENT_PREVIEW ? undefined : preview.messageId}>
-          <SourcePreview
-            key={preview.messageId}
-            hit={preview.hit}
-            siblings={previewSiblings}
-            onSelectHit={hit => setPreview(p => (p ? { ...p, hit } : p))}
-            onClose={closePreview}
-            onOpenView={onNavigate}
-            onFocus={focus ? focusPreview : undefined}
-          />
+          <Suspense fallback={null}>
+            <SourcePreview
+              key={preview.messageId}
+              hit={preview.hit}
+              siblings={previewSiblings}
+              onSelectHit={hit => setPreview(p => (p ? { ...p, hit } : p))}
+              onClose={closePreview}
+              onOpenView={onNavigate}
+              onFocus={focus ? focusPreview : undefined}
+            />
+          </Suspense>
         </div>
       )}
 

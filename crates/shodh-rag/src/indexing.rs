@@ -1473,7 +1473,7 @@ pub async fn index_file_with_notice(
     metadata: HashMap<String, String>,
     on_page: Option<&ScannedPageFn<'_>>,
 ) -> Result<IndexedFile, String> {
-    index_file_controlled(rag, path, metadata, on_page, None)
+    index_file_controlled(rag, path, None, metadata, on_page, None)
         .await?
         .ok_or_else(|| "reading the file was interrupted".to_string())
 }
@@ -1495,18 +1495,43 @@ pub async fn index_file_in_run(
             return Err(format!("Indexing {} was cancelled", path.display()));
         }
         if let Some(indexed) =
-            index_file_controlled(rag, path, metadata.clone(), on_page, Some(&control)).await?
+            index_file_controlled(rag, path, None, metadata.clone(), on_page, Some(&control))
+                .await?
         {
             return Ok(indexed);
         }
     }
 }
 
+/// [`index_file_in_run`] for a passing copy of a document that lives elsewhere: stored as
+/// the document it is `of`, and nothing keeps the copy's path, which is gone afterwards.
+pub async fn index_copy_in_run(
+    run: &IndexingRun<'_>,
+    rag: &RwLock<RAGEngine>,
+    copy: &Path,
+    of: &crate::rag_engine::CopyOf,
+    metadata: HashMap<String, String>,
+) -> Result<IndexedFile, String> {
+    let control = run.control();
+    loop {
+        if run.wait_while_paused().await {
+            return Err(format!("Indexing {} was cancelled", of.name));
+        }
+        let indexed =
+            index_file_controlled(rag, copy, Some(of), metadata.clone(), None, Some(&control))
+                .await?;
+        if let Some(indexed) = indexed {
+            return Ok(indexed);
+        }
+    }
+}
+
 /// Indexes one file; with `control`, OCR asks it before each page, and a
-/// read it interrupts gives `None` (nothing stored).
+/// read it interrupts gives `None` (nothing stored). `of` is set for a passing copy.
 async fn index_file_controlled(
     rag: &RwLock<RAGEngine>,
     path: &Path,
+    of: Option<&crate::rag_engine::CopyOf>,
     metadata: HashMap<String, String>,
     on_page: Option<&ScannedPageFn<'_>>,
     control: Option<&RunControl>,
@@ -1518,16 +1543,21 @@ async fn index_file_controlled(
         .file_preparer()
         .map_err(|e| format!("{e:#}"))?;
     let owned = path.to_path_buf();
+    let copy_of = of.cloned();
     let reported = metadata.clone();
     // Pages are reported from the blocking thread through a channel and
     // passed to `on_page` here, while the file is prepared.
     let (pages_tx, mut pages_rx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
     let task = tokio::task::spawn_blocking(move || {
         let prepare = || {
-            preparer.prepare_with_progress(&owned, metadata, &|page, pages| {
+            let progress = |page, pages| {
                 // The receiver is gone only when the caller stopped waiting.
                 let _ = pages_tx.send((page, pages));
-            })
+            };
+            match &copy_of {
+                Some(of) => preparer.prepare_copy(&owned, of, metadata, &progress),
+                None => preparer.prepare_with_progress(&owned, metadata, &progress),
+            }
         };
         match gate {
             Some(gate) => crate::processing::ocr::gate::with_gate(gate, prepare),
@@ -1553,14 +1583,16 @@ async fn index_file_controlled(
         Ok(prepared) => prepared,
         Err(e) if e.is::<crate::processing::ocr::gate::OcrInterrupted>() => return Ok(None),
         Err(e) => {
-            if e.is::<crate::processing::ocr::ScanReaderMissing>() && queued_when_refused(&reported)
+            if e.is::<crate::processing::ocr::ScanReaderMissing>()
+                && of.is_none()
+                && queued_when_refused(&reported)
             {
                 rag.read().await.report_scan_reader_missing(path, reported);
             }
             return Err(format!("{e:#}"));
         }
     };
-    if prepared.scan_reader_missing() {
+    if prepared.scan_reader_missing() && of.is_none() {
         rag.read().await.report_scan_reader_missing(path, reported);
     }
     let notice = prepared.notice().map(str::to_string);

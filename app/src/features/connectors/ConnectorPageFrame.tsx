@@ -4,6 +4,7 @@ import { cn } from '../../lib/utils';
 import { StaleNotice } from '../../components/ui/StaleNotice';
 import { tr } from '../../i18n/tr';
 import { requestSettingsSection } from '../memory/navigation';
+import { DriveMark } from './DriveLogo';
 import { ServiceMark, type SignedService } from './ServiceMark';
 import { stalePill, type Pill } from './slackModel';
 import { Callout, OUTLINE_BUTTON, QUIET_BUTTON, Skeleton, StatusPill } from './ui';
@@ -36,7 +37,7 @@ export function ConnectorPageFrame({
   actions,
   children,
 }: {
-  connector: SignedService;
+  connector: SignedService | 'drive';
   name: string;
   line: string;
   /** `null` while the status loads. */
@@ -54,7 +55,7 @@ export function ConnectorPageFrame({
       </button>
       {pill && loadError && <StaleNotice error={loadError} onRetry={onRetry} />}
       <header className="flex items-start gap-3.5">
-        <ServiceMark service={connector} size="lg" />
+        {connector === 'drive' ? <DriveMark size="lg" /> : <ServiceMark service={connector} size="lg" />}
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h2 className="m-0 text-title font-semibold text-shodh-text">{name}</h2>

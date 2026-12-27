@@ -7,11 +7,19 @@ import { useId, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
+import { notify } from '../../lib/notify';
+import { appRecordKind } from '../ask/searchResults';
+import { driveApi } from '../connectors/driveApi';
 import { evidenceLink, evidenceWords, whenWords } from './model';
 import type { Notice } from './model';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-shodh-surface';
+
+/** A file in Google Drive has no copy here to show: its page is opened. */
+function openInDrive(source: string) {
+  void driveApi.open(source).catch(error => notify.error(tr('connectors.drive.openFailed'), { description: String(error) }));
+}
 
 export function NoticeDetails({ notice, tabbable, onOpen }: {
   notice: Notice;
@@ -63,7 +71,7 @@ export function NoticeDetails({ notice, tabbable, onOpen }: {
                       <button
                         type="button"
                         tabIndex={tabIndex}
-                        onClick={() => onOpen(link)}
+                        onClick={() => (item.kind === 'file' && appRecordKind(item.id) === 'drive' ? openInDrive(item.id) : onOpen(link))}
                         className={cn('target-24 max-w-full rounded text-start break-words hover:text-shodh-text hover:underline', FOCUS_RING)}
                       >
                         {words}

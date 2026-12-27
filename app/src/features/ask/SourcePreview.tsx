@@ -11,6 +11,7 @@ import type { ViewTab } from '../../lib/viewTabs';
 import type { SearchHit } from './types';
 import { useSourceDocument } from './useSourceDocument';
 import { VIEWER_FOCUS_RING as FOCUS_RING } from './viewer/viewerTypes';
+import { driveApi } from '../connectors/driveApi';
 import { zoteroApi } from '../connectors/zoteroApi';
 import { tr } from '../../i18n/tr';
 
@@ -86,6 +87,14 @@ export function SourcePreview({ hit, siblings, onSelectHit, onClose, onOpenView,
         await zoteroApi.open(hit.sourceFile);
       } catch (error) {
         notify.error(tr('connectors.zotero.openFailed'), { description: String(error) });
+      }
+      return;
+    }
+    if (record === 'drive') {
+      try {
+        await driveApi.open(hit.sourceFile);
+      } catch (error) {
+        notify.error(tr('connectors.drive.openFailed'), { description: String(error) });
       }
       return;
     }
@@ -165,14 +174,14 @@ export function SourcePreview({ hit, siblings, onSelectHit, onClose, onOpenView,
         <button
           type="button"
           onClick={openSource}
-          disabled={opening || fileMissing || record === 'note' || (record !== null && record !== 'zotero' && !onOpenView)}
+          disabled={opening || fileMissing || record === 'note' || (record !== null && record !== 'zotero' && record !== 'drive' && !onOpenView)}
           className={cn(
             'h-[30px] px-2.5 shrink-0 inline-flex items-center gap-1.5 rounded-lg border border-shodh-border-strong text-caption text-shodh-text hover:bg-shodh-raised disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-micro',
             FOCUS_RING,
           )}
         >
           {opening ? <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />}
-          {record === 'zotero' ? tr('connectors.zotero.open') : record ? 'Open in Calendar' : isUrl ? 'Open in browser' : 'Open in default app'}
+          {record === 'zotero' ? tr('connectors.zotero.open') : record === 'drive' ? tr('connectors.drive.open') : record ? 'Open in Calendar' : isUrl ? 'Open in browser' : 'Open in default app'}
         </button>
         {onFocus && (
           <button

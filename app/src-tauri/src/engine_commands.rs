@@ -1232,6 +1232,7 @@ mod tests {
             SystemWork::CodeMapReconcile.lane(),
             SystemWork::LinkedCalendars.lane(),
             SystemWork::Zotero.lane(),
+            SystemWork::GoogleDrive.lane(),
             SystemWork::Notices.lane(),
             SystemWork::MailWatch.lane(),
         ];

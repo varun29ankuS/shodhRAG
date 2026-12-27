@@ -1,0 +1,108 @@
+/**
+ * What Shodh is about, step by step. Run with Node 22.6+:
+ *   node --experimental-strip-types --test app/tests/besideCourse.test.ts
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AT_HOME, course, keepsTime, saidOf } from '../src/features/beside/course.ts';
+import type { Course, CourseEvent, Subject } from '../src/features/beside/course.ts';
+import type { Visit } from '../src/features/beside/visit.ts';
+import type { InboxItem } from '../src/features/inbox/model.ts';
+
+const NOW = new Date(2026, 11, 14, 9, 0).getTime();
+
+const visit = (id: string): Subject => {
+  const item: InboxItem = {
+    id, kind: 'approval', status: 'needs_you', title: id, detail: null,
+    link: { view: 'ask', target: { kind: 'conversation', conversationId: 'c' } }, data: { sessionId: 's', stepId: id },
+    createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString(),
+  };
+  return { kind: 'visit', visit: { item, anchor: { view: 'tasks', keys: ['x'] }, line: `Line of ${id}`, more: null, link: item.link, urgent: true } as unknown as Visit };
+};
+
+const run = (from: Course, ...events: CourseEvent[]) => events.reduce(course, from);
+const setOut = (id: string): CourseEvent => ({ type: 'setOut', subject: visit(id), first: false });
+const going = run(AT_HOME, setOut('a'));
+const open = run(going, { type: 'arrived', turn: going.turn, clear: true });
+const titleOf = (at: Course) => (at.subject?.kind === 'visit' ? at.subject.visit.item.id : at.subject?.kind ?? null);
+
+test('it speaks only on arrival, and only if it still may', () => {
+  assert.equal(going.phase, 'going');
+  assert.equal(open.phase, 'open');
+  assert.equal(open.held, false);
+  assert.equal(run(going, { type: 'arrived', turn: going.turn, clear: false }).phase, 'home');
+});
+
+test('one at a time: another waits until this one is over', () => {
+  assert.equal(run(going, setOut('b')), going);
+  assert.equal(run(open, setOut('b')), open);
+  assert.equal(titleOf(run(open, { type: 'closed' }, setOut('b'))), 'b');
+});
+
+test('what is heard of an earlier way does not open or close a later one', () => {
+  const second = run(going, { type: 'closed' }, setOut('b'));
+  assert.equal(run(second, { type: 'arrived', turn: going.turn, clear: true }), second);
+  assert.equal(run(second, { type: 'lost', turn: going.turn }), second);
+  assert.equal(run(second, { type: 'arrived', turn: second.turn, clear: true }).phase, 'open');
+});
+
+test('answered elsewhere while it is on its way: it goes home without a word', () => {
+  assert.equal(run(going, { type: 'settled', busy: false }).phase, 'home');
+  assert.equal(run(open, { type: 'settled', busy: false }).phase, 'home');
+});
+
+test('answered elsewhere while the user types in its box: the box and the words stay, the question goes', () => {
+  const typing = run(open, { type: 'taken' }, { type: 'settled', busy: true });
+  assert.equal(typing.phase, 'open');
+  assert.equal(typing.subject, null);
+  // Nothing written: nothing to keep.
+  assert.equal(run(open, { type: 'taken' }, { type: 'settled', busy: false }).phase, 'home');
+  // An answer being read is not taken away.
+  assert.equal(run(open, { type: 'sent' }, { type: 'settled', busy: false }).phase, 'open');
+});
+
+test('the item leaves the page: home, unless the user has the bubble', () => {
+  assert.equal(run(open, { type: 'lost', turn: open.turn }).phase, 'home');
+  assert.equal(run(going, { type: 'lost', turn: going.turn }).phase, 'home');
+  const held = run(open, { type: 'taken' });
+  assert.equal(run(held, { type: 'lost', turn: held.turn }), held);
+});
+
+test('called: open at once, also with nothing to say; called on its way it says what it was coming to say', () => {
+  const plain = run(AT_HOME, { type: 'called', subject: null });
+  assert.deepEqual([plain.phase, plain.subject, plain.held], ['open', null, true]);
+  const caught = run(going, { type: 'called', subject: visit('b') });
+  assert.deepEqual([caught.phase, titleOf(caught), caught.held], ['open', 'a', true]);
+  // Its earlier arrival is no longer waited for.
+  assert.equal(run(caught, { type: 'arrived', turn: going.turn, clear: false }), caught);
+  // What waited to be called is said then.
+  assert.equal(titleOf(run(AT_HOME, { type: 'called', subject: visit('w') })), 'w');
+  // Called while its bubble is open: that bubble, now the user's.
+  assert.deepEqual([run(open, { type: 'called', subject: visit('b') })].map(at => [titleOf(at), at.held]), [['a', true]]);
+});
+
+test('another page: it goes to where the thing is there; what the user called stays open', () => {
+  const at = { view: 'library' as const, now: NOW };
+  const moved = run(open, { type: 'pageChanged', at });
+  assert.equal(moved.phase, 'going');
+  assert.notEqual(moved.turn, open.turn);
+  assert.equal(run(open, { type: 'taken' }, { type: 'pageChanged', at }).phase, 'open');
+  assert.equal(run(AT_HOME, { type: 'pageChanged', at }), AT_HOME);
+});
+
+test('what was said goes with the answer: the line, and all that it showed under it', () => {
+  const subject = visit('a');
+  assert.equal(saidOf(subject, 'Line of a'), 'Line of a');
+  if (subject.kind === 'visit') subject.visit = { ...subject.visit, more: 'Every morning:\nread the mail' };
+  assert.equal(saidOf(subject, 'Line of a'), 'Line of a\nEvery morning:\nread the mail');
+  assert.equal(saidOf(null, ''), null);
+});
+
+test('a computer that misses one frame in ten does not walk again', () => {
+  const steady = Array.from({ length: 100 }, () => 16.7);
+  assert.equal(keepsTime(steady), true);
+  assert.equal(keepsTime([...steady.slice(10), ...Array(10).fill(40)]), true);
+  assert.equal(keepsTime([...steady.slice(11), ...Array(11).fill(40)]), false);
+  // Too few to judge by.
+  assert.equal(keepsTime(Array(59).fill(100)), true);
+});

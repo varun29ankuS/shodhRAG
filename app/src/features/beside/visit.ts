@@ -184,26 +184,64 @@ function isNews({ item, urgent }: Visit, startedAt: number): boolean {
 }
 
 /**
- * The one thing to go and say now, or null. `items` are those the Inbox shows
- * (`useInbox().items`): one that was answered, dismissed or withdrawn is not among them.
+ * What there is to say and was not said yet, the first to say first. `items` are those the
+ * Inbox shows (`useInbox().items`): one that was answered, dismissed or withdrawn is not among
+ * them. An approval comes first, then the meeting that starts soonest, then the Inbox's order.
  *
- * An approval comes first, then the meeting that starts soonest, then the Inbox's order. On
- * Ask there is no visit: the conversation is there, with its own approvals.
+ * With the arrival `wait` this is what the corner counts, and what it says when called.
+ */
+export function toSay(items: readonly InboxItem[], at: Moment): Visit[] {
+  const rank = (visit: Visit) => (isApproval(visit.item) ? -Infinity : visit.urgent ? startOf(noticeOf(visit.item)) ?? Infinity : Infinity);
+  return items
+    .filter(item => !at.visited.has(item.id) && !at.sentHome.has(item.id) && isWorthSaying(item, at.now))
+    .map(item => visitOf(item, at))
+    .filter(visit => isNews(visit, at.startedAt))
+    .map(visit => ({ visit, rank: rank(visit) }))
+    .sort((a, b) => (a.rank === b.rank ? 0 : a.rank - b.rank))
+    .map(({ visit }) => visit);
+}
+
+/** The end of the rest after a visit; null when it does not rest. A clock set back does not silence it until the old time comes again. */
+function restsUntil(at: Pick<Moment, 'now' | 'lastVisitAt'>): number | null {
+  if (at.lastVisitAt === null || at.now < at.lastVisitAt || at.now - at.lastVisitAt >= VISIT_GAP_MS) return null;
+  return at.lastVisitAt + VISIT_GAP_MS;
+}
+
+/**
+ * The one thing to go and say now, or null. On Ask there is no visit: the conversation is
+ * there, with its own approvals.
  */
 export function nextVisit(items: readonly InboxItem[], at: Moment): Visit | null {
   if (at.arrival === 'wait' || at.typing || at.busy || at.hidden || at.view === 'ask') return null;
-  // A clock set back does not silence it until the old time comes again.
-  const since = at.lastVisitAt === null ? Infinity : at.now - at.lastVisitAt;
-  const rests = since >= 0 && since < VISIT_GAP_MS;
-  const visits = items
-    .filter(item => !at.visited.has(item.id) && !at.sentHome.has(item.id) && isWorthSaying(item, at.now))
-    .map(item => visitOf(item, at))
-    .filter(visit => visit.urgent || !rests)
-    .filter(visit => isNews(visit, at.startedAt));
-  const rank = (visit: Visit) => (isApproval(visit.item) ? -Infinity : visit.urgent ? startOf(noticeOf(visit.item)) ?? Infinity : Infinity);
-  let best: Visit | null = null;
-  for (const visit of visits) if (best === null || rank(visit) < rank(best)) best = visit;
-  return best;
+  const rests = restsUntil(at) !== null;
+  return toSay(items, at).find(visit => visit.urgent || !rests) ?? null;
+}
+
+/**
+ * When `nextVisit` may have another answer by the clock alone: the rest ends, a meeting is
+ * about to start, or the day of a "Not now" is over. Null when nothing waits for a time.
+ */
+export function nextChange(items: readonly InboxItem[], at: Moment): number | null {
+  const times: number[] = [];
+  const rest = restsUntil(at);
+  for (const item of items) {
+    if (at.visited.has(item.id) || !isWorthSaying(item, at.now)) continue;
+    if (at.sentHome.has(item.id)) {
+      const day = new Date(at.now);
+      times.push(new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime());
+      continue;
+    }
+    const start = startOf(noticeOf(item));
+    if (start !== null) times.push(start - at.prepMinutes * 60_000);
+    if (rest !== null && isNews(visitOf(item, at), at.startedAt)) times.push(rest);
+  }
+  const later = times.filter(time => time > at.now);
+  return later.length > 0 ? Math.min(...later) : null;
+}
+
+/** `visit` seen from another page than it was made on: where it would stand there. */
+export function seenFrom(visit: Visit, at: Pick<Moment, 'view' | 'now'>): Visit {
+  return { ...visit, anchor: anchorOf(visit.link, noticeOf(visit.item), at) };
 }
 
 /**

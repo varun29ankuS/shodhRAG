@@ -133,3 +133,17 @@ test('at home the bubble opens over it, or under it at the top of the page', () 
     assert.equal(placeAtHome({ x: 1000, y: 160 }, BUBBLE, WINDOW, rtl)?.side, 'under');
   }
 });
+
+test('it does not stand on a control beside its item, and its bubble may lie over one', () => {
+  // A wide row under which other rows have a button at each end and in the middle.
+  const item = { x: 260, y: 300, w: 900, h: 36 };
+  const free = placeBubble(item, BUBBLE, WINDOW, false)!;
+  const at = bodyAt(free.feet);
+  const button = { x: at.x + 10, y: at.y + 10, w: 28, h: 28 };
+  const moved = placeBubble(item, BUBBLE, WINDOW, false, [], [button]);
+  sound(item, WINDOW, moved, 'moved');
+  assert.ok(!overlaps(bodyAt(moved.feet), button));
+  // Under the bubble it changes nothing.
+  const under = { x: free.bubble.x + 20, y: free.bubble.y + 20, w: 28, h: 28 };
+  assert.deepEqual(placeBubble(item, BUBBLE, WINDOW, false, [], [under]), free);
+});

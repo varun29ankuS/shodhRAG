@@ -14,6 +14,8 @@ export const BODY = { w: 60, h: 42 };
 export const MARGIN = 8;
 /** Between Shodh, its bubble and the item. */
 const GAP = 10;
+/** Between two spots tried along a wide item. */
+const STEP = 40;
 
 export interface Size {
   w: number;
@@ -64,6 +66,14 @@ function spots(item: Box, room: Box): Point[] {
   ];
 }
 
+/** More spots under and over a wide item, for when controls are at the best ones. */
+function furtherSpots(item: Box, room: Box): Point[] {
+  const [first, last] = [clamp(item.x, room.x, right(room)) + BODY.w / 2, clamp(right(item), room.x, right(room)) - BODY.w / 2];
+  const out: Point[] = [];
+  for (let x = last - STEP; x >= first; x -= STEP) out.push({ x, y: bottom(item) + GAP + BODY.h }, { x, y: item.y - GAP });
+  return out;
+}
+
 /** The places of a bubble of `size` clear of `both`, its end in line with Shodh's. */
 function bubbles(size: Size, both: Box, body: Box, room: Box): { bubble: Box; side: Placement['side'] }[] {
   const x = clamp(right(body) - size.w, room.x, right(room) - size.w);
@@ -76,13 +86,13 @@ function bubbles(size: Size, both: Box, body: Box, room: Box): { bubble: Box; si
   ];
 }
 
-function place(feet: readonly Point[], item: Box | null, bubble: Size, room: Box, avoid: readonly Box[]): Placement | null {
+function place(feet: readonly Point[], item: Box | null, bubble: Size, room: Box, avoid: Avoid): Placement | null {
   const size = { w: Math.min(bubble.w, room.w), h: bubble.h };
-  const free = (box: Box) => contains(room, box) && !(item && overlaps(box, item)) && !avoid.some(other => overlaps(box, other));
+  const free = (box: Box) => contains(room, box) && !(item && overlaps(box, item)) && !avoid.both.some(other => overlaps(box, other));
   let beside: Placement | null = null;
   for (const spot of feet) {
     const body = bodyAt(spot);
-    if (!free(body)) continue;
+    if (!free(body) || avoid.feet.some(other => overlaps(body, other))) continue;
     for (const { side, bubble: box } of bubbles(size, item ? union(item, body) : body, body, room)) {
       if (!free(box)) continue;
       if (side !== 'beside') return { feet: spot, bubble: box, side };
@@ -92,31 +102,40 @@ function place(feet: readonly Point[], item: Box | null, bubble: Size, room: Box
   return beside;
 }
 
-function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[]): Placement | null {
+/** What neither may be on, and what only Shodh itself may not stand on. */
+interface Avoid {
+  both: readonly Box[];
+  feet: readonly Box[];
+}
+
+function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null, bubble: Size, area: Box, rtl: boolean, avoid: Avoid): Placement | null {
   const room = grown(area, -MARGIN);
   if (!rtl) return place(feet(item, room), item, bubble, room, avoid);
   const flip = (box: Box) => mirrored(box, area);
   const flipped = item && flip(item);
-  const found = place(feet(flipped, room), flipped, bubble, room, avoid.map(flip));
+  const found = place(feet(flipped, room), flipped, bubble, room, { both: avoid.both.map(flip), feet: avoid.feet.map(flip) });
   return found && { ...found, feet: { x: area.x * 2 + area.w - found.feet.x, y: found.feet.y }, bubble: flip(found.bubble) };
 }
 
 /**
  * Where Shodh stands at `item`, and its bubble with it, in `area` (the window, when the item is
  * in the sidebar). `avoid` is what else it may not be on: the pointer, the focused field.
+ * `controls` are what Shodh does not stand on, though its bubble, like any menu, may lie over them.
  *
  * Null when there is no such place, or the item is scrolled out of `area`. An item partly out
  * of it is taken for what is in sight.
  */
-export function placeBubble(item: Box, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = []): Placement | null {
+export function placeBubble(item: Box, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = [], controls: readonly Box[] = []): Placement | null {
   const [x, y] = [Math.max(item.x, area.x), Math.max(item.y, area.y)];
   const seen = { x, y, w: Math.min(right(item), right(area)) - x, h: Math.min(bottom(item), bottom(area)) - y };
   if (seen.w <= 0 || seen.h <= 0) return null;
-  return placed((at, room) => spots(at!, room), seen, bubble, area, rtl, avoid);
+  const all = { both: avoid, feet: controls };
+  return placed((at, room) => spots(at!, room), seen, bubble, area, rtl, all)
+    ?? placed((at, room) => furtherSpots(at!, room), seen, bubble, area, rtl, all);
 }
 
 /** The bubble of Shodh standing at `feet`, about no item: at home, in its corner. Null when there is no room. */
 export function placeAtHome(feet: Point, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = []): Placement | null {
   const spot = rtl ? { x: area.x * 2 + area.w - feet.x, y: feet.y } : feet;
-  return placed(() => [spot], null, bubble, area, rtl, avoid);
+  return placed(() => [spot], null, bubble, area, rtl, { both: avoid, feet: [] });
 }

@@ -6,12 +6,13 @@
  * Pure: Node's tests load it (`app/tests/besideVisit.test.ts`). What was said before and what
  * the user sent home are remembered in `visitLog.ts`.
  */
+import { tr } from '../../i18n/tr.ts';
 import { agentItemKey } from '../../lib/agentItem.ts';
 import { normalizeViewTab } from '../../lib/viewTabs.ts';
 import type { ViewTab } from '../../lib/viewTabs.ts';
 import { parseTarget } from '../agent/navigation.ts';
 import type { InboxItem, InboxLink } from '../inbox/model.ts';
-import { evidenceLink, noticeOf, noticeWords } from '../notices/model.ts';
+import { evidenceLink, lineUnder, noticeOf, noticeWords, whenWords } from '../notices/model.ts';
 import type { Arrival, Evidence, Notice } from '../notices/model.ts';
 import { dayKey } from '../tasks/calendarGrid.ts';
 import { eventMark, fileMark, folderMarksOf } from './marks.ts';
@@ -34,6 +35,12 @@ export interface Visit {
   item: InboxItem;
   /** One line. */
   line: string;
+  /**
+   * What has to be read before the answer, to be shown under the line: what an automation
+   * would do, when and where it would run; what the Inbox says of an approval. Of a brief,
+   * its line. It may have line breaks.
+   */
+  more: string | null;
   anchor: Anchor;
   /** What "Show me" opens (`openLink`); null when nothing in the app shows it. */
   link: InboxLink | null;
@@ -144,6 +151,14 @@ function anchorOf(link: InboxLink | null, notice: Notice | null, at: Pick<Moment
   return { kind: 'item', keys: [...new Set(keys)], view: about.view };
 }
 
+/** {@link Visit.more}: the same words as the Inbox's row (`NoticeDetails`). */
+function moreOf(item: InboxItem, notice: Notice | null, now: number): string | null {
+  if (!notice) return item.detail;
+  if (notice.facts.kind !== 'suggested_automation') return lineUnder(notice.facts);
+  const runsOn = notice.runsOn === 'laptop' ? tr('shell.notices.thisComputer') : notice.runsOn === 'no_model' ? tr('shell.notices.needsLocalModel') : null;
+  return `${notice.facts.instruction}\n${[whenWords(notice.facts, now), runsOn].filter(Boolean).join(' · ')}`;
+}
+
 function visitOf(item: InboxItem, at: Moment): Visit {
   const notice = noticeOf(item);
   const link = linkOf(item, notice);
@@ -152,6 +167,7 @@ function visitOf(item: InboxItem, at: Moment): Visit {
   return {
     item,
     line: words ? [words.title, words.detail].filter(Boolean).join(' · ') : item.title,
+    more: moreOf(item, notice, at.now),
     anchor: anchorOf(link, notice, at),
     link,
     urgent: isApproval(item) || (start !== null && start - at.now <= at.prepMinutes * 60_000),

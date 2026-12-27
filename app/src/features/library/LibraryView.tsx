@@ -301,7 +301,7 @@ export function LibraryView({
               </h2>
               <ul className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
                 {group.sources.map(source => (
-                  <li key={source.id} className="ask-rise">
+                  <li key={source.id} data-agent-item={folderMark(source.path)} className="ask-rise">
                     <FolderCard
                       source={source}
                       focused={source.id === focusedSourceId}
@@ -643,7 +643,7 @@ function FolderCard({ source, focused, browseDisabled, onBrowse, onReindex, onTo
         focused ? 'border-shodh-accent ring-1 ring-shodh-accent' : 'border-shodh-border hover:border-shodh-border-strong',
       )}
     >
-      <div data-agent-item={folderMark(source.path)} className="flex items-start gap-3 min-w-0">
+      <div className="flex items-start gap-3 min-w-0">
         <span className="w-9 h-9 shrink-0 rounded-lg bg-shodh-raised inline-flex items-center justify-center" aria-hidden="true">
           {source.status === 'indexing' ? <FolderOpen className="w-[18px] h-[18px] text-shodh-warning" /> : <Folder className="w-[18px] h-[18px] text-shodh-text-muted" />}
         </span>

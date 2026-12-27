@@ -159,6 +159,20 @@ test('the line is the notice’s own two, or what the approval asks', () => {
   assert.equal(nextVisit([day], quiet())?.line, 'Your day');
 });
 
+test('what a yes is said to is shown before it: the automation whole, and what the Inbox says of an approval', () => {
+  const facts = { kind: 'suggested_automation', name: 'Papers', instruction: 'any new papers on HNSW?', schedule: { kind: 'weekdays', at: '09:00' }, workspace: 'Thesis', days: 3 };
+  const suggested = notice('n', facts);
+  const more = (runsOn: string) => nextVisit([{ ...suggested, data: { ...suggested.data, runsOn } }], quiet())?.more;
+  assert.match(more('laptop') ?? '', /^any new papers on HNSW\?\nWeekdays at .+ · Thesis · On this computer$/);
+  assert.match(more('no_model') ?? '', / · Needs a model on this computer$/);
+  assert.match(more('anywhere') ?? '', / · Thesis$/);
+  const unreviewed = 'Files changed without your review are listed in the conversation; approving here runs it but does not mark them reviewed.';
+  assert.equal(nextVisit([approval('a', { detail: unreviewed })], quiet())?.more, unreviewed);
+  const day = notice('b', { kind: 'morning_brief', meetings: 1, due: 0, overdue: 0, mail: 0, suggestions: 0, line: { id: 'tea', text: 'Tea first.' } });
+  assert.equal(nextVisit([day], quiet())?.more, 'Tea first.');
+  assert.equal(nextVisit([ordinary('o')], quiet())?.more, null);
+});
+
 test('each kind of evidence has its place on its page', () => {
   const AT = iso(new Date(2026, 11, 14, 10, 30).getTime());
   const facts = { kind: 'suggested_automation', name: 'n', instruction: 'i', schedule: { kind: 'weekdays', at: '09:00' }, days: 3 };
@@ -213,7 +227,7 @@ test('the pages draw the marks a visit looks for', () => {
     ['features/issues/IssueList.tsx', /data-agent-item=\{agentItemKey\('task', issue\.id\)\}/],
     ['features/issues/IssueBoard.tsx', /data-agent-item=\{agentItemKey\('task', issue\.id\)\}/],
     ['features/automations/AutomationRow.tsx', /data-agent-item=\{agentItemKey\('automation', a\.id\)\}/],
-    ['features/library/LibraryView.tsx', /data-agent-item=\{folderMark\(source\.path\)\}/],
+    ['features/library/LibraryView.tsx', /<li key=\{source\.id\} data-agent-item=\{folderMark\(source\.path\)\}[^>]*>\s*<FolderCard/],
     ['features/library/FileBrowser.tsx', /data-agent-item=\{entry\.kind === 'dir' \? folderMark\(folderPath!\) : fileMark\(entry\.path\)\}/],
   ];
   for (const [file, mark] of drawn) assert.match(read(file), mark, file);

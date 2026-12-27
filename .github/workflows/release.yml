@@ -21,8 +21,10 @@ name: Release
 #                   embeds the updater public key of tauri.conf.json on
 #                   publishing runs and the throwaway key's elsewhere (the
 #                   public key is public; only the private key is secret). Not
-#                   in the `release` environment: it reads no secret. Uploads
-#                   the installers and the update bundle without any .sig
+#                   in the `release` environment: it reads no key. The two
+#                   secrets it reads on publishing runs are Shodh's
+#                   registration with Google, which the app carries (below).
+#                   Uploads the installers and the update bundle without any .sig
 #                   (<platform>-bundles, never a shodh-* name) and records the
 #                   SHA-256 of their list.
 #   desktop-sign    signs those update bundles in a job that runs no build
@@ -142,6 +144,13 @@ name: Release
 # the environment, never the command line. A publishing run without them
 # fails before signing.
 #
+# Google Drive: SHODH_GOOGLE_CLIENT_ID and SHODH_GOOGLE_CLIENT_SECRET, repository
+# secrets (the build job is not in the `release` environment), are the "Desktop
+# app" client Google knows Shodh by. The app embeds both, so whoever has the app
+# can read them, which Google expects of desktop apps; they are secrets here only
+# to stay out of the public repository. Publishing runs alone get them. Without
+# them the app is built without Google Drive.
+#
 # No Intel Mac build, and so no universal one: ONNX Runtime is linked
 # statically from ort-sys's prebuilt libraries, and ort 2.0.0-rc.13 has none
 # for x86_64-apple-darwin ("no prebuilt binaries available for target
@@ -170,6 +179,11 @@ on:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      # Optional: a build without them has no Google Drive.
+      SHODH_GOOGLE_CLIENT_ID:
+        required: false
+      SHODH_GOOGLE_CLIENT_SECRET:
         required: false
       # The Android key: secrets of the `release` environment only, which
       # android-sign reads from there. Declared so the secrets this workflow
@@ -713,6 +727,8 @@ jobs:
         shell: bash
         env:
           CONF: ${{ steps.conf.outputs.path }}
+          SHODH_GOOGLE_CLIENT_ID: ${{ needs.plan.outputs.publish == 'true' && secrets.SHODH_GOOGLE_CLIENT_ID || '' }}
+          SHODH_GOOGLE_CLIENT_SECRET: ${{ needs.plan.outputs.publish == 'true' && secrets.SHODH_GOOGLE_CLIENT_SECRET || '' }}
         run: npm run tauri -- build --no-bundle --ci --config "$CONF" -- --timings -v
 
       # Written when cargo exits, on success or a compile error; a build

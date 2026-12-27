@@ -1,10 +1,10 @@
 //! Database management commands for clearing and resetting data
 
 use crate::rag_commands::RagState;
-use shodh_rag::connectors::zotero::SPACE as ZOTERO;
+use shodh_rag::connectors::{drive, zotero};
 use shodh_rag::path_case::PathSpellings;
 use shodh_rag::rag_engine::{normalize_source_path, on_disk_spelling, DocumentNames};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use tauri::State;
@@ -154,7 +154,7 @@ fn get_dir_size(path: &Path) -> u64 {
 pub async fn list_indexed_sources(
     state: State<'_, RagState>,
 ) -> Result<Vec<IndexedSourceInfo>, String> {
-    let (docs, names, zotero) = {
+    let (docs, names, connectors) = {
         let rag_guard = state.rag.read().await;
         let docs = rag_guard
             .get_document_info()
@@ -164,21 +164,25 @@ pub async fn list_indexed_sources(
             .document_names()
             .await
             .map_err(|e| format!("Failed to list sources: {}", e))?;
-        let zotero: HashSet<String> = rag_guard
+        let connectors: HashMap<String, &'static str> = rag_guard
             .document_sources()
             .await
             .map_err(|e| format!("Failed to list sources: {}", e))?
             .into_iter()
-            .filter(|row| row.space_id == ZOTERO)
-            .map(|row| row.source)
+            .filter_map(|row| {
+                let connector = [zotero::SPACE, drive::SPACE]
+                    .into_iter()
+                    .find(|space| *space == row.space_id)?;
+                Some((row.source, connector))
+            })
             .collect();
-        (docs, names, zotero)
+        (docs, names, connectors)
     };
 
     // Documents indexed before their display path was stored are resolved
     // from disk (each folder once per process), off the async runtime.
     let sources = tokio::task::spawn_blocking(move || {
-        indexed_source_infos(docs, &names, &zotero, PathSpellings::shared())
+        indexed_source_infos(docs, &names, &connectors, PathSpellings::shared())
     })
     .await
     .map_err(|e| format!("Failed to list sources: {}", e))?;
@@ -196,7 +200,7 @@ pub async fn list_indexed_sources(
 fn indexed_source_infos(
     docs: Vec<(String, String, String)>,
     names: &HashMap<String, DocumentNames>,
-    zotero: &HashSet<String>,
+    connectors: &HashMap<String, &'static str>,
     spellings: &PathSpellings,
 ) -> Vec<IndexedSourceInfo> {
     docs.into_iter()
@@ -221,7 +225,7 @@ fn indexed_source_infos(
                     .unwrap_or_else(|| source.clone())
             });
             IndexedSourceInfo {
-                connector: zotero.contains(&source).then_some(ZOTERO),
+                connector: connectors.get(&source).copied(),
                 doc_id,
                 title,
                 source,
@@ -339,7 +343,7 @@ mod tests {
                 doc("task", "calendar://task/1"),
             ],
             &names,
-            &HashSet::from(["calendar://task/1".to_string()]),
+            &HashMap::from([("calendar://task/1".to_string(), "zotero")]),
             &PathSpellings::new(),
         );
         assert_eq!(infos[0].source, "/no/such/folder/a.md");
@@ -372,7 +376,7 @@ mod tests {
         let resolved = indexed_source_infos(
             vec![doc("old", &identity)],
             &HashMap::new(),
-            &HashSet::new(),
+            &HashMap::new(),
             &spellings,
         );
         assert_eq!(resolved[0].source, identity);
@@ -386,7 +390,7 @@ mod tests {
         let kept = indexed_source_infos(
             vec![doc("new", &identity)],
             &names,
-            &HashSet::new(),
+            &HashMap::new(),
             &spellings,
         );
         assert_eq!(kept[0].display_path, spelled.to_uppercase());
@@ -395,7 +399,7 @@ mod tests {
         let missing = indexed_source_infos(
             vec![doc("gone", &gone)],
             &HashMap::new(),
-            &HashSet::new(),
+            &HashMap::new(),
             &spellings,
         );
         assert_eq!(missing[0].display_path, gone);
@@ -432,7 +436,7 @@ mod tests {
                 names.insert(id, named(None, Some(format!("Paper {i}.pdf").as_str())));
             }
         }
-        let infos = indexed_source_infos(docs, &names, &HashSet::new(), &spellings);
+        let infos = indexed_source_infos(docs, &names, &HashMap::new(), &spellings);
         for (i, info) in infos.iter().enumerate() {
             assert_eq!(
                 info.display_path,

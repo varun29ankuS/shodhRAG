@@ -89,7 +89,7 @@ export interface Passage {
   regions?: PdfRegion[] | null;
   /** `path` as the file system spells it (`path` is lowercased on Windows); absent when unknown. */
   displayPath?: string | null;
-  /** An indexed Slack thread's permalink (`path` is `slack://…`): its citation opens it. */
+  /** The page of an indexed Slack thread (`path` is `slack://…`) or Google Drive file (`gdrive://…`): its citation opens it. */
   url?: string | null;
 }
 
@@ -97,6 +97,18 @@ export interface Passage {
 export function slackPermalink(path: string, url: string | null): string | null {
   if (!path.startsWith('slack://') || !url) return null;
   return /^https:\/\/[^\s]+$/i.test(url) ? url : null;
+}
+
+/** The page a Google Drive file's passage carries: only for a `gdrive://` passage, only https at google.com. */
+export function drivePageLink(path: string, url: string | null): string | null {
+  if (!path.startsWith('gdrive://') || !url) return null;
+  try {
+    const { protocol, hostname, username, password } = new URL(url);
+    const atGoogle = hostname === 'google.com' || hostname.endsWith('.google.com');
+    return protocol === 'https:' && atGoogle && !username && !password ? url : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A web source as returned in a web tool's `detail.webSources`. */
@@ -419,7 +431,7 @@ export function passagesFromDetail(detail: unknown): Passage[] {
     if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || !path) continue;
     const page = typeof entry.page === 'number' ? String(entry.page) : str(entry.page);
     const displayPath = str(entry.display_path);
-    const permalink = slackPermalink(path, str(entry.url));
+    const permalink = slackPermalink(path, str(entry.url)) ?? drivePageLink(path, str(entry.url));
     out.push({
       n,
       file: str(entry.file) ?? path,

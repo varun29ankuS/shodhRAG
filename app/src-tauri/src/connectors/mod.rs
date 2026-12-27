@@ -3,6 +3,7 @@
 
 pub mod calendar;
 pub mod conversations;
+pub mod drive;
 pub mod email;
 pub mod github;
 pub mod github_notices;
@@ -31,6 +32,7 @@ pub struct ConnectorsPrefs {
     pub calendar: calendar::CalendarPrefs,
     pub zotero: zotero::ZoteroPrefs,
     pub tally: tally::TallyPrefs,
+    pub drive: drive::DrivePrefs,
 }
 
 /// Waits up to `limit` for a connector's loop that was told to stop to end, and aborts it

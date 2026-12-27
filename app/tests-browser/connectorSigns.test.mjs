@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { openApp } from './harness.mjs';
 
+// This copy has no Google Drive (its status is refused), so no tile for it.
 for (const theme of ['light', 'dark']) {
   test(`every connector's tile has its sign, ${theme}`, async t => {
     const { page } = await openApp(t, { context: { viewport: { width: 1280, height: 1000 } } });

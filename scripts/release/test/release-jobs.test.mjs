@@ -43,10 +43,17 @@ const BUILD_TOOLING = [
   /working-directory/,
 ];
 
-test('the desktop build job reads no secret and is not in the release environment', () => {
+test('the desktop build job reads no key and is not in the release environment', () => {
   const build = code(job('build').block);
   assert.doesNotMatch(build, /^ {4}environment:/m);
-  assert.doesNotMatch(build, /secrets\./);
+  // Its only secrets: the Google client the app itself carries, for one step of a
+  // publishing run.
+  const step = build.match(/^ {6}- name: Build the app\n((?: {8}.+\n)+)/m);
+  assert.ok(step, 'the build builds the app');
+  for (const name of ['SHODH_GOOGLE_CLIENT_ID', 'SHODH_GOOGLE_CLIENT_SECRET']) {
+    assert.ok(step[1].includes(`          ${name}: \${{ needs.plan.outputs.publish == 'true' && secrets.${name} || '' }}\n`), name);
+  }
+  assert.equal([...build.matchAll(/\bsecrets\b/g)].length, 2, 'and no other');
   assert.doesNotMatch(build, /signer sign/);
   // The bundler signs with this run's throwaway key, on every run.
   assert.match(build, /^ {10}export TAURI_SIGNING_PRIVATE_KEY="\$\{RUNNER_TEMP\}\/pr-key\/updater\.key"$/m);

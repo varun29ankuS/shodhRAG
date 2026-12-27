@@ -4,7 +4,7 @@
  * Pure, so `node --test` loads it directly.
  */
 
-export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email' | 'calendar' | 'zotero' | 'tally';
+export type ConnectorId = 'slack' | 'telegram' | 'github' | 'gmail' | 'email' | 'calendar' | 'zotero' | 'tally' | 'drive';
 
 export interface ConnectorInfo {
   id: ConnectorId;
@@ -55,3 +55,15 @@ export const CONNECTORS: readonly ConnectorInfo[] = [
     summary: 'Ask about dues, sales, cash and stock in TallyPrime. Read-only.',
   },
 ];
+
+/** Only in a copy of Shodh built with a Google client (`DriveStatus.available`). */
+export const GOOGLE_DRIVE: ConnectorInfo = {
+  id: 'drive',
+  name: 'Google Drive',
+  summary: 'The folders you choose, in the Library. Read-only.',
+};
+
+/** The connectors this copy of Shodh has. */
+export function connectorsHere(drive: boolean): readonly ConnectorInfo[] {
+  return drive ? [...CONNECTORS, GOOGLE_DRIVE] : CONNECTORS;
+}

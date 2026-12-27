@@ -44,7 +44,10 @@ import { WhatsNewSection } from '../whatsNew/WhatsNewSection';
 import { PageFrame } from '../../components/shell/PageFrame';
 import { ServiceMark } from '../connectors/ServiceMark';
 import { requestConnectorPage } from '../connectors/navigation';
+import { DriveMark } from '../connectors/DriveLogo';
+import { filesText } from '../connectors/driveModel';
 import { papersText } from '../connectors/zoteroModel';
+import { DRIVE_SOURCE, type DriveHoldings } from './driveSource';
 import { ZOTERO_SOURCE, type ZoteroHoldings } from './zoteroSource';
 import { tr } from '../../i18n/tr';
 import { ViewState } from '../../components/shell/ViewState';
@@ -81,6 +84,10 @@ interface LibraryViewProps {
   zotero: ZoteroHoldings | null;
   zoteroInAsk: boolean;
   onToggleZotero: () => void;
+  /** The same for Google Drive. */
+  drive: DriveHoldings | null;
+  driveInAsk: boolean;
+  onToggleDrive: () => void;
   /** Indexed files inside no listed folder, and their folders (see `reconcile`). */
   unlisted: Reconciliation;
   /** How many of the group folders "Add these folders" adds (see `addableFolders`). */
@@ -110,6 +117,9 @@ export function LibraryView({
   zotero,
   zoteroInAsk,
   onToggleZotero,
+  drive,
+  driveInAsk,
+  onToggleDrive,
   unlisted,
   addableFolders,
   onAddUnlisted,
@@ -213,7 +223,7 @@ export function LibraryView({
   const fileTotal = sources.reduce((sum, s) => sum + (s.fileCount || 0), 0);
   const unlistedCount = unlisted.unlisted.length;
   // Indexed files outside every folder still make a library: never show it as empty.
-  const hasLibrary = sources.length > 0 || unlistedCount > 0 || zotero !== null;
+  const hasLibrary = sources.length > 0 || unlistedCount > 0 || zotero !== null || drive !== null;
   const unlistedCard = unlistedCount > 0 && (
     <UnlistedFilesCard
       unlisted={unlisted}
@@ -230,7 +240,7 @@ export function LibraryView({
         !hasLibrary
           ? 'Everything Shodh can search'
           : sources.length === 0 && unlistedCount === 0
-            ? tr('library.zotero.only')
+            ? zotero && drive ? tr('library.connected.only') : drive ? tr('library.drive.only') : tr('library.zotero.only')
           : sources.length === 0
             ? `${countOf(unlistedCount, 'file')} in the index, in no folder listed here`
             : `${countOf(Math.max(totalDocs, fileTotal), 'file')} in ${countOf(sources.length, 'source')}${indexing > 0 ? ` · indexing ${indexing}` : ''}`
@@ -254,7 +264,31 @@ export function LibraryView({
 
         {hasLibrary && <WhatsNewSection />}
 
-        {zotero && <ZoteroCard zotero={zotero} inAsk={zoteroInAsk} onToggle={onToggleZotero} focused={focusedSourceId === ZOTERO_SOURCE} />}
+        {zotero && (
+          <ConnectedCard
+            source={ZOTERO_SOURCE}
+            connector="zotero"
+            name="Zotero"
+            mark={<ServiceMark service="zotero" />}
+            holds={tr('library.zotero.holds', { papers: papersText(zotero.papers), files: countOf(zotero.files, 'PDF') })}
+            inAsk={zoteroInAsk}
+            onToggle={onToggleZotero}
+            focused={focusedSourceId === ZOTERO_SOURCE}
+          />
+        )}
+
+        {drive && (
+          <ConnectedCard
+            source={DRIVE_SOURCE}
+            connector="drive"
+            name="Google Drive"
+            mark={<DriveMark />}
+            holds={filesText(drive.files)}
+            inAsk={driveInAsk}
+            onToggle={onToggleDrive}
+            focused={focusedSourceId === DRIVE_SOURCE}
+          />
+        )}
 
         {!hasLibrary ? (
           <EmptyLibrary onAddFolder={onAddFolder} />
@@ -419,32 +453,50 @@ function EmptyLibrary({ onAddFolder }: { onAddFolder: () => void }) {
   );
 }
 
-/** The papers read from Zotero: one source, managed on its connector's page. */
-function ZoteroCard({ zotero, inAsk, onToggle, focused }: { zotero: ZoteroHoldings; inAsk: boolean; onToggle: () => void; focused: boolean }) {
+/** What was read through a connector: one source, managed on the connector's page. */
+function ConnectedCard({
+  source,
+  connector,
+  name,
+  mark,
+  holds,
+  inAsk,
+  onToggle,
+  focused,
+}: {
+  source: string;
+  connector: 'zotero' | 'drive';
+  name: string;
+  mark: React.ReactNode;
+  holds: string;
+  inAsk: boolean;
+  onToggle: () => void;
+  focused: boolean;
+}) {
   const nameId = useId();
   const manage = () => {
-    requestConnectorPage({ connector: 'zotero', tab: null });
+    requestConnectorPage({ connector, tab: null });
     window.dispatchEvent(new CustomEvent('switchTab', { detail: 'connectors' }));
   };
   return (
     <article
-      id={`library-source-${ZOTERO_SOURCE}`}
-      data-agent-item={agentItemKey('source', ZOTERO_SOURCE)}
+      id={`library-source-${source}`}
+      data-agent-item={agentItemKey('source', source)}
       aria-labelledby={nameId}
       aria-current={focused ? 'true' : undefined}
       className={cn('rounded-xl border bg-shodh-surface p-4 flex flex-wrap items-center gap-3', focused ? 'border-shodh-accent ring-1 ring-shodh-accent' : 'border-shodh-border')}
     >
-      <ServiceMark service="zotero" />
+      {mark}
       <div className="flex-1 min-w-0">
-        <h2 id={nameId} className="m-0 text-body font-semibold text-shodh-text">Zotero</h2>
-        <p className="m-0 text-small text-shodh-text-secondary">{tr('library.zotero.holds', { papers: papersText(zotero.papers), files: countOf(zotero.files, 'PDF') })}</p>
+        <h2 id={nameId} className="m-0 text-body font-semibold text-shodh-text">{name}</h2>
+        <p className="m-0 text-small text-shodh-text-secondary">{holds}</p>
       </div>
       <label className="flex items-center gap-1.5 text-caption text-shodh-text-muted cursor-pointer select-none">
         <input type="checkbox" checked={inAsk} onChange={onToggle} className={cn('w-3.5 h-3.5 accent-[var(--c-accent)] rounded', FOCUS_RING)} />
-        {tr('library.zotero.useInAsk')}
+        {tr('library.connected.useInAsk')}
       </label>
       <button type="button" className={QUIET_BUTTON} onClick={manage}>
-        {tr('library.zotero.manage')}
+        {tr('library.connected.manage')}
       </button>
     </article>
   );

@@ -14,6 +14,8 @@
 //!   such a calendar it is never due.
 //! - **`zotero`**: what changed in a connected Zotero ([`crate::connectors::zotero`]): a few
 //!   minutes after the app starts and now and then after; never due without one.
+//! - **`google_drive`**: what changed in a connected Google Drive
+//!   ([`crate::connectors::drive`]): as for Zotero.
 //! - **`notices`**: what Shodh says by itself ([`crate::notices`]): due when a source next
 //!   has something to look at, and at once when what it looks at changed.
 //! - **`mail_watch`**: mail that waits for an answer ([`crate::notices`]): hourly while the
@@ -53,17 +55,19 @@ pub enum SystemWork {
     CodeMapReconcile,
     LinkedCalendars,
     Zotero,
+    GoogleDrive,
     Notices,
     MailWatch,
 }
 
 impl SystemWork {
-    pub const ALL: [SystemWork; 7] = [
+    pub const ALL: [SystemWork; 8] = [
         SystemWork::TableTick,
         SystemWork::ReminderPlan,
         SystemWork::CodeMapReconcile,
         SystemWork::LinkedCalendars,
         SystemWork::Zotero,
+        SystemWork::GoogleDrive,
         SystemWork::Notices,
         SystemWork::MailWatch,
     ];
@@ -76,6 +80,7 @@ impl SystemWork {
             Self::CodeMapReconcile => "code_map_reconcile",
             Self::LinkedCalendars => "linked_calendars",
             Self::Zotero => "zotero",
+            Self::GoogleDrive => "google_drive",
             Self::Notices => "notices",
             Self::MailWatch => "mail_watch",
         }
@@ -94,6 +99,7 @@ impl SystemWork {
             Self::CodeMapReconcile => "system:code_map_reconcile",
             Self::LinkedCalendars => "system:linked_calendars",
             Self::Zotero => "system:zotero",
+            Self::GoogleDrive => "system:google_drive",
             Self::Notices => "system:notices",
             Self::MailWatch => "system:mail_watch",
         }
@@ -112,6 +118,7 @@ impl SystemWork {
             Self::CodeMapReconcile => "Nightly code map refresh",
             Self::LinkedCalendars => "Linked calendar reminders",
             Self::Zotero => "Zotero sync",
+            Self::GoogleDrive => "Google Drive sync",
             Self::Notices => "Notices",
             Self::MailWatch => "Waiting mail",
         }
@@ -124,6 +131,7 @@ impl SystemWork {
             | Self::ReminderPlan
             | Self::LinkedCalendars
             | Self::Zotero
+            | Self::GoogleDrive
             | Self::Notices
             | Self::MailWatch => None,
             Self::CodeMapReconcile => Some(Schedule::Daily {
@@ -201,6 +209,7 @@ impl Work for AppWork {
                 crate::connectors::calendar::system_plan(&self.app).await
             }
             SystemWork::Zotero => crate::connectors::zotero::system_plan(&self.app).await,
+            SystemWork::GoogleDrive => crate::connectors::drive::system_plan(&self.app).await,
             SystemWork::Notices => crate::notices::system_plan(&self.app).await,
             SystemWork::MailWatch => crate::notices::mail_plan(&self.app).await,
         }

@@ -421,6 +421,19 @@ function settingsChange(p: Record<string, unknown>): EventSentence {
       return sentence('connector', 'Zotero library replaced', []);
     case 'zotero_disconnect':
       return sentence('connector', 'Zotero disconnected', []);
+    case 'drive_sign_in':
+      return sentence('connector', 'Google Drive signed in', []);
+    case 'drive_choose': {
+      if (p.everything === true) return sentence('connector', 'Google Drive choice changed', [text('everything')]);
+      const [folders, drives] = [Number(p.folders) || 0, Number(p.drives) || 0];
+      const parts = [
+        ...(folders > 0 ? [folders === 1 ? '1 folder' : `${folders} folders`] : []),
+        ...(drives > 0 ? [drives === 1 ? '1 shared drive' : `${drives} shared drives`] : []),
+      ];
+      return sentence('connector', 'Google Drive choice changed', [text(parts.join(', '))]);
+    }
+    case 'drive_disconnect':
+      return sentence('connector', 'Google Drive disconnected', p.revoked === false ? [text('Google was not told')] : []);
     case 'calendar_unlink':
       return sentence('connector', 'Calendar unlinked', [strong(str(p.name) ?? 'A calendar')]);
     // Slack

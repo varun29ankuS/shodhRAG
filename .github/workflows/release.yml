@@ -3,9 +3,9 @@ name: Release
 # Unsigned desktop installers and the signed Android app on GitHub Releases,
 # published only once they are verified.
 #
-# Publishing runs: a tag push of v*; a call from tag-release.yml when a
-# release PR merges; or Run workflow (workflow_dispatch) from master with an
-# existing tag, to retry a release that failed.
+# Publishing runs: a tag push of v*; or workflow_dispatch from master with an
+# existing tag, which tag-release.yml does when a release PR merges, and
+# anyone does with Run workflow to retry a release that failed.
 #   plan            the tag's commit is on master and CI passed on it
 #                   (scripts/release/ci-gate.mjs), and the tag equals the
 #                   version in every file that carries it at that commit
@@ -131,9 +131,8 @@ name: Release
 # Signing key: the TAURI_SIGNING_PRIVATE_KEY secret (and its password)
 # belong in the `release` environment (deployment policy: master and v*
 # tags). Until they are moved there, publishing runs use the repository
-# secrets, which tag-release.yml passes to this workflow; once moved, the
-# environment's secrets take precedence and the repository copies can be
-# deleted. Only desktop-sign's and android-sign's signing steps read it; the
+# secrets; once moved, the environment's secrets take precedence and the
+# repository copies can be deleted. Only desktop-sign's and android-sign's signing steps read it; the
 # build never has it. A publishing run without the key fails before signing.
 #
 # Android key: ANDROID_KEYSTORE_BASE64 (a PKCS12 keystore), its password
@@ -174,20 +173,21 @@ on:
         default: ''
         type: string
     secrets:
-      # Optional: once the key is a secret of the `release` environment, the
-      # signing jobs read it from there and these stay empty.
+      # No caller passes any of these: ci.yml builds without publishing, and a
+      # publishing run is never a call. Declared so the secrets this workflow
+      # reads are all listed. The updater key: a secret of the repository or of
+      # the `release` environment.
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
-      # Optional: a build without them has no Google Drive.
+      # A build without these has no Google Drive.
       SHODH_GOOGLE_CLIENT_ID:
         required: false
       SHODH_GOOGLE_CLIENT_SECRET:
         required: false
       # The Android key: secrets of the `release` environment only, which
-      # android-sign reads from there. Declared so the secrets this workflow
-      # reads are all listed; no caller passes them.
+      # android-sign reads from there.
       ANDROID_KEYSTORE_BASE64:
         required: false
       ANDROID_KEYSTORE_PASSWORD:
@@ -196,7 +196,7 @@ on:
         required: false
       # The Apple signing secrets (testflight.yml lists them): secrets of the
       # `release` environment too, which testflight.yml's jobs read from
-      # there. Declared for the same reason; no caller passes them.
+      # there.
       APPLE_API_KEY_ID:
         required: false
       APPLE_API_ISSUER:
@@ -1272,7 +1272,7 @@ jobs:
 
       # The only step that sees the release key: the .sig installed apps
       # check before they install an update. Publishing runs use the release
-      # key (the `release` environment, or what tag-release.yml passes),
+      # key (the `release` environment's or the repository's),
       # build-only runs this run's throwaway key (pr-key). Each signature is
       # bound to the version (--app-version), as the bundler binds it, and
       # names the file under the bundler's name. verify.mjs checks each .sig
@@ -1285,7 +1285,7 @@ jobs:
           set -euo pipefail
           if [ "$PUBLISH" = true ]; then
             if [ -z "$RELEASE_KEY" ]; then
-              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment, or passed by tag-release.yml): without it installed apps are never offered this release."
+              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment or the repository): without it installed apps are never offered this release."
               exit 1
             fi
             TAURI_SIGNING_PRIVATE_KEY="$RELEASE_KEY"
@@ -1686,8 +1686,8 @@ jobs:
       # The release key's (the desktop updater's) minisign signature over the
       # signed APK, which the phone's one-tap update verifies before it hands
       # the APK to Android. Publishing runs use the release key (the `release`
-      # environment, or what tag-release.yml passes), build-only runs this
-      # run's throwaway key (pr-key). verify.mjs checks the .sig against the
+      # environment's or the repository's), build-only runs this run's
+      # throwaway key (pr-key). verify.mjs checks the .sig against the
       # matching public key.
       - name: The throwaway signing key (pull requests)
         if: needs.plan.outputs.publish != 'true'
@@ -1719,7 +1719,7 @@ jobs:
           set -euo pipefail
           if [ "$PUBLISH" = true ]; then
             if [ -z "$RELEASE_KEY" ]; then
-              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment, or passed by tag-release.yml): without it no phone accepts this APK as an update."
+              echo "::error::Publishing needs the TAURI_SIGNING_PRIVATE_KEY secret (in the release environment or the repository): without it no phone accepts this APK as an update."
               exit 1
             fi
             TAURI_SIGNING_PRIVATE_KEY="$RELEASE_KEY"

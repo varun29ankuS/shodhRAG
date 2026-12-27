@@ -119,7 +119,7 @@ function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null
 /**
  * Where Shodh stands at `item`, and its bubble with it, in `area` (the window, when the item is
  * in the sidebar). `avoid` is what else it may not be on: the pointer, the focused field.
- * `controls` are what Shodh does not stand on, though its bubble, like any menu, may lie over them.
+ * `controls` are what Shodh does not stand on if it can stand elsewhere, though its bubble, like any menu, may lie over them.
  *
  * Null when there is no such place, or the item is scrolled out of `area`. An item partly out
  * of it is taken for what is in sight.
@@ -130,7 +130,9 @@ export function placeBubble(item: Box, bubble: Size, area: Box, rtl: boolean, av
   if (seen.w <= 0 || seen.h <= 0) return null;
   const all = { both: avoid, feet: controls };
   return placed((at, room) => spots(at!, room), seen, bubble, area, rtl, all)
-    ?? placed((at, room) => furtherSpots(at!, room), seen, bubble, area, rtl, all);
+    ?? placed((at, room) => furtherSpots(at!, room), seen, bubble, area, rtl, all)
+    // Controls everywhere: it stands before one, which can still be pressed, rather than not come.
+    ?? placed((at, room) => spots(at!, room), seen, bubble, area, rtl, { both: avoid, feet: [] });
 }
 
 /** The bubble of Shodh standing at `feet`, about no item: at home, in its corner. Null when there is no room. */

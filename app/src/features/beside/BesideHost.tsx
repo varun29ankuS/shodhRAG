@@ -376,8 +376,8 @@ export function BesideHost(props: BesideHostProps) {
     );
   };
   const onAsked = useCallback((stepId: string) => {
-    const { conversationId } = live.current.props.dock.snapshot;
-    remember(saidHere(logRef.current!, `approval:${conversationId}:${stepId}`));
+    const sessionId = live.current.props.dock.snapshot.transcript?.sessionId;
+    if (sessionId) remember(saidHere(logRef.current!, `approval:${sessionId}:${stepId}`));
   }, [remember]);
 
   const about = now.phase === 'home' ? last && { ...last, phase: 'home' as const } : now;

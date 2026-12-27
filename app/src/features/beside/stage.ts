@@ -55,7 +55,7 @@ interface Errand {
 
 const VIEW_KEY = 'view:';
 const ITEM_MARK = 'data-beside-item';
-const CONTROLS = 'button, a[href], input, select, textarea, [role="button"], [role="switch"], [role="checkbox"]';
+const CONTROLS = 'button, a[href], input, select, textarea, label, [role="button"], [role="switch"], [role="checkbox"]';
 /** A control wider than this is a row or a card: standing on its empty end covers nothing. */
 const WIDEST_CONTROL = 260;
 /** An item is in sight with this much of it. */

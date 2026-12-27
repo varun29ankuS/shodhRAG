@@ -147,3 +147,14 @@ test('it does not stand on a control beside its item, and its bubble may lie ove
   const under = { x: free.bubble.x + 20, y: free.bubble.y + 20, w: 28, h: 28 };
   assert.deepEqual(placeBubble(item, BUBBLE, WINDOW, false, [], [under]), free);
 });
+
+test('it stands on no control while it can stand elsewhere, and before one rather than not come', () => {
+  const area = { x: 0, y: 0, w: 1000, h: 800 };
+  const item = { x: 0, y: 300, w: 240, h: 36 };
+  const size = { w: 344, h: 180 };
+  const free = placeBubble(item, size, area, false)!;
+  const there = bodyAt(free.feet);
+  const other = placeBubble(item, size, area, false, [], [there])!;
+  assert.equal(overlaps(bodyAt(other.feet), there), false);
+  assert.deepEqual(placeBubble(item, size, area, false, [], [area]), free);
+});

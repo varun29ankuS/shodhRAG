@@ -25,7 +25,8 @@ export function ReadThrough({ text, boxRef, onSeen }: { text: string; boxRef: Re
       role="region"
       aria-label={tr('shell.beside.details')}
       tabIndex={0}
-      className="max-h-40 overflow-y-auto scrollbar-thin rounded-lg bg-shodh-raised px-3 py-2 text-small leading-[1.5] text-shodh-text-secondary whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      dir="auto"
+      className="[text-align:match-parent] max-h-40 overflow-y-auto scrollbar-thin rounded-lg bg-shodh-raised px-3 py-2 text-small leading-[1.5] text-shodh-text-secondary whitespace-pre-wrap break-words focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {text}
       <div ref={endRef} aria-hidden="true" className="h-px" />

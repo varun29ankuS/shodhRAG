@@ -26,11 +26,11 @@ const QUIET = 'font-medium text-shodh-text-muted hover:bg-shodh-raised hover:tex
 const WORDS_MS = 520;
 
 /** The line, word by word; whole at once for a screen reader. */
-function Line({ id, text }: { id: string; text: string }) {
+function Line({ id, text, asked }: { id: string; text: string; asked: boolean }) {
   const words = text.split(/\s+/).filter(Boolean);
   const step = Math.min(34, WORDS_MS / words.length);
   return (
-    <p className="m-0 min-w-0 flex-1 text-body font-medium leading-[1.45] text-shodh-text break-words">
+    <p dir="auto" className={cn('m-0 min-w-0 flex-1 text-body leading-[1.45] break-words [text-align:match-parent]', asked ? 'line-clamp-2 text-shodh-text-muted' : 'font-medium text-shodh-text')}>
       <span id={id} className="sr-only">{text}</span>
       <span aria-hidden="true">
         {words.map((word, i) => (
@@ -73,7 +73,9 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
   const visit = subject?.kind === 'visit' ? subject.visit : null;
   const item = visit ? inbox.items.find(i => i.id === visit.item.id) ?? visit.item : null;
   const lineId = 'beside-line';
-  const line = visit ? visit.line : subject ? tr('shell.beside.whichFolder') : tr('shell.beside.need');
+  // What the user asked stands over the answer to it.
+  const asked = talking && !subject ? snapshot.lastUser?.content.trim() || null : null;
+  const line = visit ? visit.line : subject ? tr('shell.beside.whichFolder') : asked ?? tr('shell.beside.need');
   const more = visit?.more ?? null;
   const moreRef = useRef<HTMLDivElement>(null);
   // Read is what was on screen while the bubble was open, not while it was only measured.
@@ -120,7 +122,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
       className="beside-card flex flex-col gap-2.5 overflow-y-auto scrollbar-thin rounded-2xl border border-shodh-border-strong bg-shodh-surface p-3.5"
     >
       <div className="flex items-start gap-2">
-        <Line key={`${course.turn}:${line}`} id={lineId} text={line} />
+        <Line key={`${course.turn}:${line}`} id={lineId} text={line} asked={asked !== null} />
         <button type="button" onClick={onClose} aria-label={tr('shell.beside.close')} title={tr('shell.beside.close')} className={cn('shrink-0 -me-1.5 -mt-1 w-7 h-7 inline-flex items-center justify-center rounded-lg text-shodh-text-muted hover:bg-shodh-raised hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}>
           <X className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
@@ -145,7 +147,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
               {SECONDARY_LABEL[actions.secondary]()}
             </button>
           )}
-          <button type="button" onClick={onNotNow} className={cn(BUTTON, QUIET, FOCUS_RING)}>{tr('shell.beside.notNow')}</button>
+          <button type="button" onClick={onNotNow} className={cn(BUTTON, QUIET, 'first:-ms-3', FOCUS_RING)}>{tr('shell.beside.notNow')}</button>
           {onKeepStill && (
             <button type="button" onClick={onKeepStill} title={tr('shell.beside.keepStillHint')} className={cn(BUTTON, QUIET, 'ms-auto', FOCUS_RING)}>{tr('shell.beside.keepStill')}</button>
           )}

@@ -30,6 +30,7 @@ export function besideBackend({ arrival = 'walk', tasks = 14, folders = true, se
   commands.notice_settings_get = () => ({ prefs: state.prefs, refused: 0 });
   said('notice_settings_set', ({ prefs }) => { state.prefs = prefs; return { prefs, refused: 0 }; });
   commands.computer_saves_battery = () => saves;
+  commands.take_notification_open = () => null;
   const gone = id => { state.items = state.items.filter(i => i.id !== id); changed(); };
   said('notice_accept', ({ id }) => { gone(`notice:${id}`); return 'made'; });
   said('notice_dismiss', ({ id }) => { gone(`notice:${id}`); return true; });

@@ -1248,6 +1248,7 @@ pub fn run() {
             notice_commands::notice_accept,
             notice_commands::notice_result_opened,
             notice_commands::notice_ask_again,
+            notice_commands::computer_saves_battery,
             // How Shodh talks to the user (personality/)
             personality_commands::personality_get,
             personality_commands::personality_set,

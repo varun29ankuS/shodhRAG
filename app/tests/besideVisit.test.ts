@@ -5,9 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { VISIT_GAP_MS, nextVisit, stillStands } from '../src/features/beside/visit.ts';
+import { VISIT_GAP_MS, nextChange, nextVisit, seenFrom, stillStands, toSay } from '../src/features/beside/visit.ts';
 import type { Moment, Visit } from '../src/features/beside/visit.ts';
-import { NO_VISITS, notNow, readVisitLog, remembered, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
+import { NO_VISITS, folderAsked, folderSought, notNow, readVisitLog, remembered, visitBegan, writeVisitLog } from '../src/features/beside/visitLog.ts';
 import type { VisitLog } from '../src/features/beside/visitLog.ts';
 import { eventMark, fileMark, folderMark, folderMarksOf } from '../src/features/beside/marks.ts';
 import type { InboxItem } from '../src/features/inbox/model.ts';
@@ -231,4 +231,45 @@ test('the pages draw the marks a visit looks for', () => {
     ['features/library/FileBrowser.tsx', /data-agent-item=\{entry\.kind === 'dir' \? folderMark\(folderPath!\) : fileMark\(entry\.path\)\}/],
   ];
   for (const [file, mark] of drawn) assert.match(read(file), mark, file);
+});
+
+test('waiting to be called, it knows what it would say, the first first, and goes nowhere', () => {
+  const at = quiet({ arrival: 'wait', lastVisitAt: NOW - MINUTE });
+  const items = [ordinary('o'), meeting('m', NOW + 5 * MINUTE), approval('a'), ordinary('seen')];
+  assert.equal(nextVisit(items, at), null);
+  assert.deepEqual(toSay(items, { ...at, visited: new Set(['notice:seen']) }).map(visit => visit.item.id), ['a', 'notice:m', 'notice:o']);
+});
+
+test('the next moment to look again: the rest ends, a meeting comes near, the day is over; else none', () => {
+  assert.equal(nextChange([], quiet()), null);
+  // It could go now: nothing to wait for.
+  assert.equal(nextChange([ordinary('o')], quiet()), null);
+  const last = NOW - 5 * MINUTE;
+  assert.equal(nextChange([ordinary('o')], quiet({ lastVisitAt: last })), last + VISIT_GAP_MS);
+  assert.equal(nextChange([meeting('m', NOW + 40 * MINUTE)], quiet({ lastVisitAt: NOW - MINUTE, prepMinutes: 30 })), NOW + 10 * MINUTE);
+  const sent = quiet({ sentHome: new Set(['notice:o']) });
+  assert.equal(nextChange([ordinary('o')], sent), new Date(2026, 11, 15).getTime());
+  assert.equal(nextChange([ordinary('o')], quiet({ visited: new Set(['notice:o']), lastVisitAt: last })), null);
+  // It is always later than now, so a timer set for it never spins.
+  for (const minutes of [0, 5, 15, 16, 60]) {
+    const next = nextChange([meeting('m', NOW + minutes * MINUTE)], quiet({ lastVisitAt: last }));
+    assert.ok(next === null || next > NOW);
+  }
+});
+
+test('on another page the same thing stands where that page has it', () => {
+  const soon = meeting('m', NOW + 5 * MINUTE);
+  const made = nextVisit([soon], quiet({ view: 'tasks' }))!;
+  const there = nextVisit([soon], quiet({ view: 'library' }))!;
+  assert.notDeepEqual(made.anchor, there.anchor);
+  assert.deepEqual(seenFrom(made, { view: 'library', now: NOW }), there);
+});
+
+test('the folder is asked for once, and that counts as a visit', () => {
+  const sought = folderSought(NO_VISITS, NOW);
+  assert.deepEqual([sought.folderAsked, sought.lastVisitAt], [false, NOW], 'turned back on its way, it has not asked');
+  const asked = folderAsked(NO_VISITS, NOW);
+  assert.deepEqual([NO_VISITS.folderAsked, asked.folderAsked, asked.lastVisitAt], [false, true, NOW]);
+  assert.equal(readVisitLog(writeVisitLog(asked)).folderAsked, true);
+  assert.equal(readVisitLog('{"lastVisitAt":1}').folderAsked, false);
 });

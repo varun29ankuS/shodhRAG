@@ -180,7 +180,7 @@ export function Transcript({
                   return (
                     <p key={block.id} className="flex items-start gap-2 text-small text-shodh-text-secondary">
                       <CornerDownRight className="w-3.5 h-3.5 mt-0.5 shrink-0 text-shodh-accent-text" aria-hidden="true" />
-                      <span className="min-w-0 break-words">
+                      <span className="min-w-0 break-words whitespace-pre-wrap">
                         <span className="sr-only">You steered: </span>
                         {block.text}
                       </span>
@@ -240,7 +240,7 @@ export function Transcript({
           return (
             <p key={block.id} className={cn('ask-rise flex items-start gap-2 text-shodh-text-secondary', compact ? 'text-small' : 'text-body')}>
               <CornerDownRight className="w-3.5 h-3.5 mt-0.5 shrink-0 text-shodh-accent-text" aria-hidden="true" />
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 break-words whitespace-pre-wrap">
                 <span className="sr-only">You steered: </span>
                 {block.text}
               </span>

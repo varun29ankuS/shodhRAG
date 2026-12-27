@@ -3053,6 +3053,16 @@ impl OmpSession {
         lock(&self.inner.state).active_run_id().map(str::to_string)
     }
 
+    /// Note that a message about to reach the session (a steer) carries words that are not
+    /// the user's, and with `private` what a call must not send away unasked. The session
+    /// keeps both for its later runs, as it does for a question's scope.
+    pub fn note_carried_words(&self, private: bool) {
+        self.inner.passages_in_run.mark_outside();
+        if private {
+            self.inner.passages_in_run.mark_private();
+        }
+    }
+
     /// Mark run `run_id` (before it starts) as sent from the code review pane:
     /// its edits and writes ask in every mode, as the reviewer's suggestions
     /// were never typed by the user ([`review_change_asks`]).

@@ -1541,9 +1541,17 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
       // earlier try of it, before a Retry).
       const next = messages[index + 1];
       const asked = next?.role === 'assistant' ? linesOfRuns(turnMemories, runIdsOf(next.transcript), 'asked') : undefined;
+      // What Shodh said and the user answered is shown quoted; other attached text as a chip.
+      const quoted = (message.attachedContext ?? []).filter(item => item.origin === 'notice');
+      const attached = (message.attachedContext ?? []).filter(item => item.origin !== 'notice');
       const bubble = (
         <div className="flex justify-end">
           <div className="max-w-[520px] min-w-0 px-4 py-2.5 rounded-[18px] bg-shodh-raised-2 text-body-lg leading-[1.55] text-shodh-text">
+            {quoted.map((item, i) => (
+              <blockquote key={i} data-testid="answered-notice" className="m-0 mb-1.5 ps-2.5 border-s-2 border-shodh-border-strong text-small text-shodh-text-secondary whitespace-pre-wrap break-words line-clamp-4" title={item.text.slice(0, 400)}>
+                {item.text}
+              </blockquote>
+            ))}
             <UserText text={message.content} />
             {message.aboutFiles && message.aboutFiles.length > 0 && (
               <ul aria-label={tr('ask.askView.answerLimitedTo')} className="m-0 mt-2 p-0 list-none flex flex-wrap gap-1.5">
@@ -1558,9 +1566,9 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
                 ))}
               </ul>
             )}
-            {message.attachedContext && message.attachedContext.length > 0 && (
+            {attached.length > 0 && (
               <ul aria-label={tr('ask.askView.sentWithThisQuestion')} className="m-0 mt-2 p-0 list-none flex flex-wrap gap-1.5">
-                {message.attachedContext.map((item, i) => (
+                {attached.map((item, i) => (
                   <li
                     key={i}
                     title={item.text.slice(0, 400)}

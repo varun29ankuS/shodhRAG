@@ -29,6 +29,7 @@ import { metadataWithThreads, threadsFromMetadata } from '../focus/threadStore';
 import { summaryPrompt } from '../focus/summary';
 import { replayedContent, withContinuations } from './chatHistory';
 import { isConnectorConversation, readSeed, seedGoesWithNextQuestion } from '../connectors/conversations';
+import { shownSteer } from './imageAttachments';
 import type { AttachedContext } from './imageAttachments';
 import {
   fromStored,
@@ -275,8 +276,8 @@ export interface ChatSessionValue {
    * from where it stopped (its finished steps, passages and text are kept).
    */
   continueAnswer: (assistantMessageId: string, options: SendOptions) => void;
-  /** Redirect the running answer. */
-  steer: (text: string) => void;
+  /** Redirect the running answer; `attached` goes with the words, as with a question. */
+  steer: (text: string, attached?: AttachedContext[]) => void;
   /** Interrupt the running answer. */
   cancel: () => void;
   /** Answer a pending approval of the running answer (`forConversation`: allow what it offered for the session). */
@@ -1025,7 +1026,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     );
   }, [runAgent]);
 
-  const steer = useCallback((text: string) => {
+  const steer = useCallback((text: string, attached: AttachedContext[] = []) => {
     const message = text.trim();
     const live = liveRef.current;
     if (!message || !live || live.settled || live.sessionId === null) return;
@@ -1035,14 +1036,15 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     // agent session saves that turn under them.
     const questionId = newId('msg');
     const answerId = newId('msg');
-    enqueue(live, { type: 'local_steer', id: steerId, text: message }, true);
-    api.steer(sessionId, message, steerId, { questionId, answerId })
+    const shown = shownSteer(message, attached);
+    enqueue(live, { type: 'local_steer', id: steerId, text: shown }, true);
+    api.steer(sessionId, message, steerId, { questionId, answerId }, attached)
       .then(runId => {
         if (runId === live.runId) return;
         // The answer finished before the steer arrived; the backend started
         // a new run for it. Show it as a new turn.
         const conversationId = live.conversationId;
-        const question: ChatMessage = { id: questionId, role: 'user', content: message, timestamp: new Date().toISOString() };
+        const question: ChatMessage = { id: questionId, role: 'user', content: shown, timestamp: new Date().toISOString() };
         const adopted: LiveRun = {
           runId,
           conversationId,

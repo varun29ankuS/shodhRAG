@@ -296,6 +296,7 @@ function AppSplitView() {
   // Once the backend's copy is read it replaces the local one; a list only
   // older builds saved (localStorage) is moved to the backend once.
   const sourcesRestoredRef = useRef(false);
+  const [sourcesRead, setSourcesRead] = useState(false);
   const startSourcesRef = useRef<string | null>(null);
   if (startSourcesRef.current === null) startSourcesRef.current = serializeSources(sources);
   const savedSourcesRef = useRef<string | null>(null);
@@ -343,6 +344,7 @@ function AppSplitView() {
       if (save) saveSourcesDurably(restored);
       else savedSourcesRef.current = serializeSources(restored);
       if (restored !== local) setSources(restored);
+      setSourcesRead(true);
       if (IS_WINDOWS) void restorePathCase(restored, () => cancelled);
     });
     return () => {
@@ -1251,11 +1253,12 @@ function AppSplitView() {
             }
           } catch (e) {
             debugLog("LLM not configured:", e);
-            setLlmStatus({
+            // Asked every 2 s below: the same answer again does not draw the whole page again.
+            setLlmStatus(prev => (!prev.connected && prev.model === 'Not configured' && prev.provider === 'none' ? prev : {
               connected: false,
               model: 'Not configured',
               provider: 'none'
-            });
+            }));
           }
           return false;
         };
@@ -2104,7 +2107,17 @@ function AppSplitView() {
       {/* Over the embedded preview the chat floats in a layer of its own, which this window runs. */}
       {dockLayerActive
         ? <DockBridge active sources={askSources} onExpand={() => setActiveTab('ask')} />
-        : <ConversationDock activeTab={viewTab} sources={askSources} onExpand={() => setActiveTab('ask')} />}
+        : (
+          <ConversationDock
+            activeTab={viewTab}
+            sources={askSources}
+            onExpand={() => setActiveTab('ask')}
+            guided={tour.stop !== null || firstRunOpen}
+            emptyLibrary={sourcesRead && sources.length === 0}
+            onAddFolder={() => void handleAddSource()}
+            host={{ onNavigate: setActiveTab, onOpenConversation: id => { switchConversation(id); setActiveTab('ask'); } }}
+          />
+        )}
       <WelcomeTour tour={tour} />
       <MailSky />
       <VoiceHost />

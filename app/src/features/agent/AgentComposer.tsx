@@ -1,10 +1,13 @@
 import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { ArrowUp, CornerDownRight, ImagePlus, Mic, MicOff, Square } from 'lucide-react';
+import { ArrowUp, CornerDownRight, ImagePlus, Mic, X, Square } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { pasteDecision } from '../ask/imageNotice';
 import { IS_MAC_PLATFORM, matchesShortcut, shortcutText, withShortcut } from '../../lib/shortcuts';
 import { DEFAULT_SEND_KEY, composerKey, sendShortcut } from '../../lib/sendKey';
 import type { SendKey } from '../../lib/sendKey';
+import { tr } from '../../i18n/tr';
+import type { Phase } from '../listen/take';
+import { takeWords } from '../listen/takeWords';
 import { COMPOSER_ICON_CONTROL, COMPOSER_ROW_CLASS, COMPOSER_TEST_IDS } from './composerRow';
 
 /** The engine grows the field with its content (no per-keystroke measuring). */
@@ -74,9 +77,10 @@ interface AgentComposerProps {
   /**
    * Dictation, run by the caller (Ask runs `useVoiceInput` on its own draft; the floating
    * chat over the preview has the main window dictate). The microphone shows whenever it is
-   * supported, compact or not; without it there is none.
+   * supported, compact or not; without it there is none. `mark`: how loud the user is, where
+   * the microphone is this window's.
    */
-  voice?: { supported: boolean; listening: boolean; toggle: () => void };
+  voice?: { supported: boolean; phase: Phase; toggle: () => void; mark?: React.ReactNode };
   /**
    * Which key sends (Settings → General): Enter, with Shift+Enter for a new line; or
    * Ctrl+Enter (⌘ on a Mac), with Enter for a new line. It also steers and approves.
@@ -143,6 +147,9 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
   }, [value, maxHeight]);
 
   const hasText = value.trim().length > 0;
+  const phase = voice?.phase ?? 'idle';
+  const listens = phase === 'opening' || phase === 'listening';
+  const talks = phase === 'idle' ? tr('ask.listen.talk') : phase === 'listening' ? tr('ask.listen.done') : tr('ask.listen.cancel');
   const canSend = hasText && !running && blockedReason === null;
   const canSteerNow = hasText && running && canSteer;
 
@@ -232,6 +239,9 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
           )}
         </div>
       )}
+      {phase !== 'idle' && (
+        <p role="status" className={cn('m-0 text-caption text-shodh-text-muted', compact ? 'px-3 pt-2' : 'px-4.5 pt-3')}>{takeWords(phase)}</p>
+      )}
       {attachments}
       <label htmlFor={inputId} className="sr-only">
         {running ? 'Steer the running answer' : 'Message Shodh'}
@@ -273,13 +283,13 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
           <button
             type="button"
             onClick={voice.toggle}
-            aria-pressed={voice.listening}
-            aria-label={voice.listening ? 'Stop dictation' : 'Dictate'}
-            title={voice.listening ? 'Stop dictation' : 'Dictate'}
+            aria-pressed={phase !== 'idle'}
+            aria-label={talks}
+            title={talks}
             data-testid={COMPOSER_TEST_IDS.dictate}
-            className={cn(iconButton, voice.listening && 'text-shodh-error bg-shodh-raised')}
+            className={cn(iconButton, phase !== 'idle' && 'text-shodh-accent-text bg-shodh-raised')}
           >
-            {voice.listening ? <MicOff className="w-[17px] h-[17px]" aria-hidden="true" /> : <Mic className="w-[17px] h-[17px]" aria-hidden="true" />}
+            {listens && voice.mark ? voice.mark : phase === 'idle' || listens ? <Mic className="w-[17px] h-[17px]" aria-hidden="true" /> : <X className="w-[17px] h-[17px]" aria-hidden="true" />}
           </button>
         )}
         {/* Mode and model share what is left; their labels truncate, the row never wraps. */}

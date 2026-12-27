@@ -123,6 +123,19 @@ export function toggleSpeech(key: string, text: string, voice?: VoiceId): void {
   else speech.begin({ key, text, finished: true, voice: voice ?? status?.voice ?? 'priya' });
 }
 
+/** The words the user spoke that were sent last: their answer is read aloud (`VoiceHost`). */
+let spoken: string | null = null;
+
+export function answerAloud(words: string): void {
+  spoken = words;
+}
+
+export const spokenWords = (): string | null => spoken;
+
+export function spokenAnswered(): void {
+  spoken = null;
+}
+
 // ── Settings → General → Voice ─────────────────────────────────────
 
 const shown = new OneShot<true>();

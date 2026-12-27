@@ -185,6 +185,11 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   const onPanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
+    // The microphone first, and nothing else with the same key.
+    if (snapshot.dictating !== 'idle') {
+      onAction({ kind: 'undictate' });
+      return;
+    }
     onAction({ kind: 'quiet' });
     if (live) {
       if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
@@ -221,7 +226,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       placeholder={tr('shell.dockPanel.reply')}
       attachments={model.composerExtras}
       voice={snapshot.voiceSupported
-        ? { supported: true, listening: snapshot.dictating, toggle: () => onAction({ kind: 'dictate', on: !snapshot.dictating }) }
+        ? { supported: true, phase: snapshot.dictating, toggle: () => onAction({ kind: 'dictate', on: snapshot.dictating === 'idle' }) }
         : undefined}
       modeControl={(
         <ModePicker

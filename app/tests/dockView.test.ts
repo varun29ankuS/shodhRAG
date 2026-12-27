@@ -55,10 +55,11 @@ test('the dock entry calls only its own commands', () => {
 
 test('the dock entry never touches a device', () => {
   const graph = moduleGraph(DOCK_ROOTS);
-  assert.deepEqual(naming(graph, /\bgetUserMedia\b|\bwebkitSpeechRecognition\b|\bSpeechRecognition\b|\buseVoiceInput\b/), []);
+  assert.deepEqual(naming(graph, /\bgetUserMedia\b|\bopenMicrophone\b|\bstart_listening\b|\bwebkitSpeechRecognition\b|\bSpeechRecognition\b|\buseVoiceInput\b/), []);
   // The microphone is the composer's `voice` prop, driven by main's dictation.
   const panel = source('components/shell/DockPanel.tsx');
-  assert.match(panel, /listening: snapshot\.dictating, toggle: \(\) => onAction\(\{ kind: 'dictate', on: !snapshot\.dictating \}\)/);
+  assert.match(panel, /snapshot\.dictating !== 'idle'\) \{\s*onAction\(\{ kind: 'undictate' \}\);\s*return;/);
+  assert.match(panel, /phase: snapshot\.dictating, toggle: \(\) => onAction\(\{ kind: 'dictate', on: snapshot\.dictating === 'idle' \}\)/);
 });
 
 test('main.tsx routes /dock-view to DockView', () => {

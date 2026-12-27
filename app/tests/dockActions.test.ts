@@ -28,6 +28,7 @@ function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & {
     dictation: {
       listening: state.listening ?? false,
       toggle: () => calls.push('toggle()'),
+      cancel: () => calls.push('drop()'),
     },
     setOpen: open => calls.push(`setOpen(${open})`),
     openInAsk: () => calls.push('openInAsk()'),
@@ -72,6 +73,9 @@ test('dictate on starts dictation once and dictate off stops it', () => {
   assert.deepEqual(listening.calls, ['toggle()']);
   act({ kind: 'dictate', on: false }, idle.target);
   assert.deepEqual(idle.calls, ['toggle()']);
+  // Esc drops it, and is no "that was all".
+  act({ kind: 'undictate' }, listening.target);
+  assert.deepEqual(listening.calls, ['toggle()', 'drop()']);
 });
 
 test('send steer cancel approve reach the session', () => {
@@ -201,9 +205,9 @@ test('the shared draft is sent as Ask sends it', async () => {
 
 test('dictation runs in main: the bridge holds the microphone and the dock never does', () => {
   const bridge = withoutComments(source('features/dock/useDockBridge.ts'));
-  assert.match(bridge, /const voice = useVoiceInput\(getDraft, setDraft\);/);
-  assert.match(bridge, /dictating: voice\.listening,\s*voiceSupported: voice\.supported,/);
-  assert.match(bridge, /dictation: \{ listening: voice\.listening, toggle: voice\.toggle \}/);
+  assert.match(bridge, /const voice = useVoiceInput\(\{\s*text: draft,\s*setText: setDraft,/);
+  assert.match(bridge, /dictating: voice\.phase,\s*voiceSupported: voice\.supported,/);
+  assert.match(bridge, /dictation: \{ listening: voice\.phase !== 'idle', toggle: voice\.toggle, cancel: voice\.cancel \}/);
   assert.match(bridge, /typed: \(\) => typingActivity\.noteRemote\(Date\.now\(\)\)/);
   // The in-page chat steps aside while the layer is up, so there is one chat.
   const app = source('App-SplitView.tsx');

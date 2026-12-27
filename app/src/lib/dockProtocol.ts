@@ -14,6 +14,8 @@ import type { WorkKind } from '../features/agent/composerRow';
 import type { AgentMode } from '../features/agent/agentModes';
 import { DOTS } from '../features/connection/connectionStatus.ts';
 import type { Dot } from '../features/connection/connectionStatus.ts';
+import { PHASES } from '../features/listen/take.ts';
+import type { Phase } from '../features/listen/take.ts';
 import { SEND_KEYS } from './sendKey.ts';
 import type { SendKey } from './sendKey.ts';
 
@@ -48,8 +50,8 @@ export interface DockSnapshot {
   readOnlyConnector: string | null;
   /** The shared draft, owned by main: "Open in Ask" keeps what was typed. */
   draft: string;
-  /** Main is dictating into the draft. */
-  dictating: boolean;
+  /** What main's microphone does for the draft. */
+  dictating: Phase;
   /** Main can dictate (it holds the microphone; the dock never does). */
   voiceSupported: boolean;
   /** An answer is being read aloud (main plays the sound). */
@@ -111,6 +113,8 @@ export type DockAction =
   | { kind: 'approve'; id: string; allow: boolean; forConversation?: boolean; reviewToken?: string }
   | { kind: 'draft'; text: string }
   | { kind: 'dictate'; on: boolean }
+  /** Drop what is being dictated (Esc): words that are there stay, and are not sent. */
+  | { kind: 'undictate' }
   | { kind: 'open'; open: boolean }
   | { kind: 'openInAsk' }
   | { kind: 'close' }
@@ -153,6 +157,7 @@ const ACTION_FIELDS: Record<Kind, Record<string, Field>> = {
   approve: { id: { type: 'string' }, allow: { type: 'boolean' }, forConversation: { type: 'boolean', optional: true }, reviewToken: { type: 'string', optional: true } },
   draft: { text: { type: 'string' } },
   dictate: { on: { type: 'boolean' } },
+  undictate: {},
   open: { open: { type: 'boolean' } },
   openInAsk: {},
   close: {},
@@ -301,7 +306,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     && isStringOrNull(s.sideRunLabel)
     && isStringOrNull(s.readOnlyConnector)
     && typeof s.draft === 'string'
-    && typeof s.dictating === 'boolean'
+    && PHASES.includes(s.dictating as Phase)
     && typeof s.voiceSupported === 'boolean'
     && typeof s.speaking === 'boolean'
     && typeof s.open === 'boolean'
@@ -327,7 +332,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     sideRunLabel: s.sideRunLabel as string | null,
     readOnlyConnector: s.readOnlyConnector as string | null,
     draft: s.draft as string,
-    dictating: s.dictating as boolean,
+    dictating: s.dictating as Phase,
     voiceSupported: s.voiceSupported as boolean,
     speaking: s.speaking as boolean,
     open: s.open as boolean,
@@ -357,7 +362,7 @@ export interface SnapshotInput {
   /** The connector of a read-only conversation, if it came from one. */
   readOnlyConnector: string | null;
   draft: string;
-  dictating: boolean;
+  dictating: Phase;
   voiceSupported: boolean;
   speaking: boolean;
   open: boolean;

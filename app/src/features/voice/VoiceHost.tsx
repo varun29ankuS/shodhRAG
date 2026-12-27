@@ -5,9 +5,11 @@ import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/es
 import { answerText, isLive, pendingApproval } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
 import { useChatSession } from '../ask/ChatSessionContext';
-import { FOLLOW_START, followAnswer, unfollow } from './followAnswer';
-import type { FollowInput } from './followAnswer';
-import { VOICE_CHANGED_EVENT, VOICE_QUIET_EVENT, refreshVoiceStatus, speech, speechKey, useSpeech, useVoiceStatus } from './voice';
+import { FOLLOW_START, aloudFor, followAnswer, saidSince, unfollow } from './followAnswer';
+import type { Aloud, FollowInput } from './followAnswer';
+import {
+  VOICE_CHANGED_EVENT, VOICE_QUIET_EVENT, refreshVoiceStatus, speech, speechKey, spokenAnswered, spokenWords, useSpeech, useVoiceStatus,
+} from './voice';
 
 /** A clock that jumped this much means that the computer slept. */
 const SLEPT_MS = 10_000;
@@ -27,9 +29,12 @@ function useVisible(): boolean {
   return visible;
 }
 
+/** What was said into the answer, in order. */
+const steersOf = (transcript: TranscriptState) => transcript.blocks.flatMap(block => (block.kind === 'steer' ? [block.text] : []));
+
 /**
  * Runs the voice in the main window: speaks the open chat's new answers when the user wants
- * that, and makes it quiet when the user turns to something else, presses Esc, or is gone.
+ * that or asked aloud, and makes it quiet when the user turns to something else, presses Esc, or is gone.
  */
 export function VoiceHost(): null {
   const { messages, activeConversationId } = useChatSession();
@@ -37,6 +42,7 @@ export function VoiceHost(): null {
   const { key: sayingKey } = useSpeech();
   const visible = useVisible();
   const follow = useRef(FOLLOW_START);
+  const aloudRef = useRef<Aloud | null>(null);
 
   const last = messages[messages.length - 1];
   const transcript = last?.role === 'assistant' ? last.transcript ?? null : null;
@@ -44,12 +50,27 @@ export function VoiceHost(): null {
   const live = transcript !== null && isLive(transcript);
   const asks = live && transcript !== null && pendingApproval(transcript) !== null;
 
+  const question = messages[messages.length - 2]?.content ?? '';
+
   useEffect(() => {
+    const text = transcript ? answerText(transcript) : '';
+    const asked = aloudFor({
+      words: spokenWords(),
+      answer: transcript && answerKey ? { key: answerKey, live, question, steers: steersOf(transcript), text } : null,
+      lastKey: follow.current.lastKey,
+    });
+    if (asked) {
+      spokenAnswered();
+      aloudRef.current = asked === 'other' ? null : asked;
+    }
+    // For as long as it is written, not only when it was found.
+    const aloud = aloudRef.current?.key === answerKey ? aloudRef.current : null;
     const input: FollowInput = {
       conversationId: activeConversationId,
-      answer: transcript && answerKey ? { key: answerKey, status: statusOf(transcript), text: answerText(transcript) } : null,
-      speaks: visible && status !== null && status.installed && status.speakAnswers,
+      answer: transcript && answerKey ? { key: answerKey, status: statusOf(transcript), text: saidSince(text, aloud?.before ?? '') } : null,
+      speaks: visible && status !== null && status.installed && (status.speakAnswers || aloud !== null),
       sayingKey,
+      again: asked !== null && asked !== 'other',
     };
     const { state, acts } = followAnswer(follow.current, input);
     follow.current = state;
@@ -58,7 +79,7 @@ export function VoiceHost(): null {
       else if (act.kind === 'begin') speech.begin({ key: act.key, text: act.text, finished: act.finished, voice: status?.voice ?? 'priya' });
       else speech.update(act.key, act.text, act.finished);
     }
-  }, [activeConversationId, transcript, answerKey, visible, status, sayingKey]);
+  }, [activeConversationId, transcript, answerKey, live, question, visible, status, sayingKey]);
 
   // While it waits for the user's decision, nothing new is said over the question.
   useEffect(() => speech.hold(asks), [asks]);

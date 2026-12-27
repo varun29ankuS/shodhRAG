@@ -4,11 +4,12 @@ import { tr } from '../../i18n/tr';
 import { cn } from '../../lib/utils';
 import type { DockModel } from '../../components/shell/DockPanel';
 import { APPROVAL_SETTLE_MS } from '../agent/approvalGuard';
-import type { AttachedContext } from '../ask/imageAttachments';
+import type { VoiceInput } from '../ask/useVoiceInput';
 import type { Inbox } from '../inbox/useInbox';
 import { PRIMARY_LABEL, SECONDARY_LABEL } from '../inbox/labels';
 import { actionsFor } from '../inbox/model';
-import { saidOf } from './course';
+import ListenOffer from '../listen/ListenOffer';
+import { takeWords } from '../listen/takeWords';
 import type { Course } from './course';
 import { ReadThrough } from './ReadThrough';
 import { ReplyBox } from './ReplyBox';
@@ -52,8 +53,11 @@ export interface BubbleProps {
   inbox: Pick<Inbox, 'items' | 'busy' | 'primary' | 'secondary'>;
   dock: DockModel;
   boxRef: React.RefObject<HTMLTextAreaElement>;
+  /** Nothing can be sent now. */
+  blocked: boolean;
+  voice: VoiceInput;
   /** Sends the draft, or steers with it. */
-  onSay: (answering: AttachedContext[]) => void;
+  onSay: () => void;
   /** The answer to what was said here has begun. */
   begun: boolean;
   onTaken: () => void;
@@ -70,7 +74,7 @@ export interface BubbleProps {
  * What Shodh says, the answers to it, and a box to type in. The answers are the Inbox's own; a
  * yes waits until all that it is about was on screen. Esc closes it and answers nothing.
  */
-export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, onTaken, onClose, onNotNow, onKeepStill, onShowMe, onChooseFolder, onOpenChat, onAsked }: BubbleProps) {
+export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, onSay, begun, onTaken, onClose, onNotNow, onKeepStill, onShowMe, onChooseFolder, onOpenChat, onAsked }: BubbleProps) {
   const { subject, talking } = course;
   const { snapshot, onAction } = dock;
   const visit = subject?.kind === 'visit' ? subject.visit : null;
@@ -112,8 +116,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
     inbox.primary(item);
   };
   const showMe = visit?.link && standing !== 'item';
-  const said = saidOf(subject, line);
-  const say = () => onSay(said && !talking ? [{ origin: 'notice', text: said }] : []);
+  const heard = takeWords(voice.phase);
 
   return (
     <div
@@ -181,6 +184,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
       <div className="flex flex-col gap-1.5 border-t border-shodh-border-subtle pt-2.5">
         {dock.setupCard}
         {dock.composerExtras}
+        {voice.offers && <ListenOffer onClose={voice.closeOffer} />}
         {dock.blockedReason && <p className="m-0 text-caption text-shodh-text-muted">{dock.blockedReason}</p>}
         {(dock.wrapComposer ?? (box => box))(
           <ReplyBox
@@ -188,16 +192,20 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
             value={snapshot.draft}
             placeholder={subject && !talking ? tr('shell.beside.orTellMe') : tr('shell.beside.tellMe')}
             sendKey={snapshot.sendKey}
-            blocked={dock.blockedReason !== null || (snapshot.isStreaming && snapshot.transcript?.status !== 'running')}
+            blocked={blocked}
             running={snapshot.isStreaming}
+            voice={voice}
             onChange={text => onAction({ kind: 'draft', text })}
-            onSend={say}
+            onSend={onSay}
             onStop={() => onAction({ kind: 'cancel' })}
           />,
         )}
-        <button type="button" onClick={onOpenChat} className={cn('self-end h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
-          {tr('shell.beside.openChat')}
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <p role="status" className="m-0 min-w-0 truncate text-caption text-shodh-text-muted">{heard}</p>
+          <button type="button" onClick={onOpenChat} className={cn('shrink-0 h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
+            {tr('shell.beside.openChat')}
+          </button>
+        </div>
       </div>
     </div>
   );

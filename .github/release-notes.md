@@ -7,13 +7,14 @@
 
 - **Local-only mode** also refuses Ollama's cloud models (`-cloud`, `:cloud`). They were taken for models on this computer.
 - **Personality** is on at **Light**. Shodh finds your first name and city by itself, keeps only the city's name, never your position, and puts neither in a cloud model's prompt unless you typed it. Turn it off in **Settings → General → Personality**.
-- **Dictation** is off in Local-only mode: it uses the system web view's speech recognition, which may send the sound to its maker.
+- **Dictation** happens on your computer, also in Local-only mode. It no longer uses the system web view's speech recognition, which could send the sound to its maker, and needs a 646 MB download, offered when you first press the microphone. Not on Linux yet.
 - **Notices** can show up to 3 desktop notifications a day. Each kind has its own switch in Settings.
 
 ## What's new in 0.0.13
 
 - **A Shodh that speaks up.** A daily review of your tasks, a morning brief, notes before meetings, and a word when two things clash. The start screen shows what needs you today (#248).
 - **Shodh beside you.** When something needs you, a small elephant walks to it and says so in a bubble you can answer in. **Ctrl+J** calls it to the mouse. In **Settings → Notices** it can just appear, or wait for you.
+- **Talk to Shodh.** Press the microphone, or hold **Space** outside Ask, and say it. Your words appear and are sent after a moment; Esc stops them. With the voice installed, the answer is read aloud. Spoken words never approve anything.
 - **Suggested automations.** Shodh notices a question you keep asking and offers to automate it. Nothing runs until you say yes (#248). Suggested tasks and decisions appear under an answer (#236).
 - **Email.** Gmail with an app password, or another provider over IMAP. Shodh searches, reads and drafts; every message waits for your click, shown in full (#248).
 - **Calendar and Zotero**, read-only. Calendars by their private link; papers, notes and highlights from Zotero (#248).

@@ -136,6 +136,12 @@ function noticeKind(data: Record<string, unknown> | undefined): unknown {
 }
 
 /** What an item offers. Work still running has nothing to decide or dismiss. */
+/** Whether `item` waits for a decision, which only a press gives. */
+export function takesYes(item: Parameters<typeof actionsFor>[0]): boolean {
+  const { primary, choices } = actionsFor(item);
+  return primary !== null || (choices?.length ?? 0) > 0 || item.kind === 'approval' || typeof item.data?.approvalId === 'string';
+}
+
 export function actionsFor(item: Pick<InboxItem, 'kind' | 'status'> & { data?: Record<string, unknown> }): ItemActions {
   // Sending mail is answered only in the prompt that shows all of it (Open).
   if (item.kind === 'approval' && item.data?.ownPrompt === true) return { primary: null, secondary: 'deny' };

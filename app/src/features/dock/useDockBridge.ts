@@ -5,7 +5,7 @@
  * dictation and panes. Dictation runs here, in main, which holds the microphone; the chat only
  * asks for it, and the transcript reaches it through the shared draft in the next snapshot.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useChatSession } from '../ask/ChatSessionContext';
@@ -17,6 +17,7 @@ import { useRuntimeSetup, runtimeSetupState } from '../setup/runtimeSetupHost';
 import { useCodeReview } from '../code/codeReviewHost';
 import { openExternal } from '../agent/WebSources';
 import { agentApi, toAgentError } from '../agent/agentApi';
+import { pendingApproval } from '../agent/reducer';
 import { useTheme } from '../../contexts/ThemeContext';
 import { typingActivity } from '../../lib/navigationGate';
 import { matchesShortcut } from '../../lib/shortcuts';
@@ -57,13 +58,24 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
   const [draft, setDraft] = useDraft(conversationId);
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const getDraft = useCallback(() => draftRef.current, []);
-  // Main's microphone, into main's draft; the chat shows it through the snapshot.
-  const voice = useVoiceInput(getDraft, setDraft);
   const runtime = useRuntimeSetup();
   const review = useCodeReview();
   const { theme } = useTheme();
-  const { submit } = useDraftSubmit(sources);
+  const { submit, queued, busyElsewhere } = useDraftSubmit(sources);
+  // Main's microphone, into main's draft; the chat shows it through the snapshot.
+  const transcript = isStreaming ? messages[messages.length - 1]?.transcript ?? null : null;
+  const voice = useVoiceInput({
+    text: draft,
+    setText: setDraft,
+    chat: conversationId,
+    blocked: busyElsewhere || queued.waiting || session.activeConversation?.source != null || (isStreaming && transcript?.status !== 'running'),
+    asks: transcript !== null && pendingApproval(transcript) !== null,
+    send: () => {
+      if (!isStreaming) submit(draft);
+      else if (steer(draft)) setDraft('');
+    },
+    offer: 'settings',
+  });
   // The composer's mode menu and model control, as Ask shows them.
   const modes = useConversationModes();
   const { model: modelLabel, choose: chooseModel } = useDockModel(active);
@@ -97,7 +109,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     sideRun,
     readOnlyConnector: session.activeConversation?.source?.connector ?? null,
     draft,
-    dictating: voice.listening,
+    dictating: voice.phase,
     voiceSupported: voice.supported,
     speaking,
     open,
@@ -109,7 +121,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.listening, voice.supported, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.phase, voice.supported, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   // At most one publish a frame, the latest snapshot.
   useEffect(() => {
@@ -129,7 +141,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     quiet: () => speech.quiet(),
     approve,
     setDraft,
-    dictation: { listening: voice.listening, toggle: voice.toggle },
+    dictation: { listening: voice.phase !== 'idle', toggle: voice.toggle, cancel: voice.cancel },
     setOpen,
     openInAsk: onExpand,
     // Closing the chat over the preview leaves its pill: the layer stays while the page shows.

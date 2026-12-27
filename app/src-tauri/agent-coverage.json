@@ -69,6 +69,7 @@
     "notice_dismiss": { "excluded": "The user's No to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_accept": { "excluded": "The user's Yes to what Shodh noticed; the assistant must not answer its own suggestions." },
     "notice_result_opened": { "excluded": "Records that the user has an automation's result before them; the assistant reading one is not that." },
+    "computer_saves_battery": { "excluded": "Decides only whether the elephant walks over the page or is just there; the assistant has nothing to do with it." },
     "notice_ask_again": { "excluded": "Takes back the user's own No to earlier suggestions; only the user does that." },
     "review_settings_set": { "excluded": "Model help spends a model call every day and sends issue titles to the model; spending is the user's decision." },
     "task_issue_key_get": { "tool": "list_tasks" },

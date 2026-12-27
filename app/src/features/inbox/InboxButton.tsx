@@ -34,7 +34,8 @@ import {
   retryButton,
   tabItems,
 } from './model';
-import type { InboxItem, InboxTab, PanelNav, PrimaryAction, SecondaryAction } from './model';
+import type { InboxItem, InboxTab, PanelNav } from './model';
+import { PRIMARY_LABEL, SECONDARY_LABEL } from './labels';
 import { lineUnder, noticeOf, noticeWords } from '../notices/model';
 import type { Notice } from '../notices/model';
 import { NoticeDetails } from '../notices/NoticeDetails';
@@ -51,9 +52,6 @@ const ACTION =
   'h-7 px-2 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-md text-caption font-medium transition-colors duration-micro disabled:opacity-50';
 
 const CLOSED_PANEL: PanelNav = { open: false, tab: 'attention' };
-
-const PRIMARY_LABEL: Record<PrimaryAction, () => string> = { approve: () => 'Approve', accept: () => 'Accept', install: () => 'Install', yes: () => tr('shell.notices.yes') };
-const SECONDARY_LABEL: Record<SecondaryAction, () => string> = { deny: () => 'Deny', dismiss: () => 'Dismiss', no: () => tr('shell.notices.no') };
 
 /** Opened from the command palette ("Inbox"). */
 export const OPEN_INBOX_EVENT = 'shodh:open-inbox';

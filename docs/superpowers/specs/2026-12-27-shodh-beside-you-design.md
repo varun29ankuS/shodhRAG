@@ -68,16 +68,31 @@ Nothing says so, and Local-only mode does not stop it. That is a fault of its ow
 
 | Way | For | Against |
 |---|---|---|
-| **A. Moonshine v2 on this computer** (chosen) | Private, works offline and in Local-only mode, same on each system; MIT; runs on the `ort` already in the app | A download: about 47 MB (tiny) or 360 MB (small, one community export); Indian English not measured |
+| **A. Moonshine v2 on this computer** (chosen, before the gate) | Private, works offline and in Local-only mode, same on each system; MIT; runs on the `ort` already in the app | A download: 45 MB (tiny) or 142 MB (small) |
 | B. Keep the web view's | Nothing to download | Sound leaves the computer; none on Linux |
 | C. Whisper on candle | Many languages | A second model runtime in the app; hears whole sentences, not as they are spoken |
 
-A replaces the present microphone everywhere; B is removed, not kept as a silent fallback.
+Listening on this computer replaces the present microphone everywhere; B is then removed, not kept as a silent fallback.
 
-**Gate, before the rest of listening is built:** tiny and small are measured on GitHub on recorded
-Indian English under an open licence: word error rate, time from the end of speech to the words,
-memory. If neither is good enough to act on, listening stays out of 0.0.13 and the numbers go to the
-user. What was heard is always shown, and can be corrected before anything is done that matters.
+**Gate, before the rest of listening is built:** measured on GitHub on recorded Indian English under
+an open licence: word error rate, time from the end of speech to the words, memory. If none is good
+enough to act on, listening stays out of 0.0.13. What was heard is always shown, and can be corrected
+before anything is done that matters.
+
+**Result (2026-12-27).** VoiceArena Monsoon, en-IN, 348 clips of 5 s or less; the last word error
+column is over all clips. The bar: at most 10 % word errors and at least 60 % of clips with none.
+
+| Model | Word errors, short | No error, short | Word errors, all | Download | Peak memory |
+|---|---|---|---|---|---|
+| Moonshine tiny | 21.9 % | 44.8 % | 17.6 % | 45 MB | 260 MB |
+| Moonshine small | 10.3 % | 59.8 % | 8.8 % | 142 MB | 490 MB |
+| Parakeet TDT 0.6B v2, int8 | 3.2 % | 79.3 % | 4.7 % | 648 MB | 1.2 GB |
+
+Moonshine misses the bar, so A does not stand as written. Parakeet (CC BY 4.0, credited in NOTICE)
+passes, and on an i7-1355U gives a short clip's words in 214 ms (median) and 315 ms (95th); it shows
+no words while one speaks. Its size is the user's to accept: listening is built on `beside/voice` and
+is not merged before that. Not measured: requests as people put them to Shodh, names, noise, battery,
+macOS. Until then the present microphone stays, off in Local-only mode and told of in `FEATURES.md`.
 
 The voice (65 MB) and listening are offered once, together, by Shodh itself, with the size, the
 first time the user presses the microphone. Nothing is downloaded unasked.

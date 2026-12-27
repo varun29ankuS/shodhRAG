@@ -144,6 +144,8 @@ struct PendingSteer {
     conversation_id: String,
     turn: SteerTurn,
     text: String,
+    /// The question's metadata: what its words answer, apart from them.
+    metadata: Option<Value>,
     at_ms: u64,
     /// The run it started, once `agent_steer` knows it.
     run_id: Option<String>,
@@ -357,13 +359,15 @@ impl TurnRecorder {
     }
 
     /// A steer of `text` is about to be sent to `session_id` of `conversation_id`: if it
-    /// starts a new run, that run is a new question and answer with `turn`'s ids.
+    /// starts a new run, that run is a new question (with `metadata`) and answer with
+    /// `turn`'s ids.
     pub fn expect_steer(
         &self,
         session_id: &str,
         conversation_id: &str,
         turn: SteerTurn,
         text: &str,
+        metadata: Option<Value>,
         at_ms: u64,
     ) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -373,6 +377,7 @@ impl TurnRecorder {
                 conversation_id: conversation_id.to_string(),
                 turn,
                 text: text.to_string(),
+                metadata,
                 at_ms,
                 run_id: None,
             },
@@ -415,7 +420,7 @@ impl TurnRecorder {
             timestamp: timestamp.clone(),
             artifacts: None,
             search_results: None,
-            metadata: None,
+            metadata: steer.metadata,
             run: None,
             transcript: None,
         };
@@ -801,6 +806,7 @@ mod tests {
                 answer_id: "a2".into(),
             },
             "And the fee?",
+            Some(json!({ "imageText": [{ "origin": "notice", "text": "Stand-up" }] })),
             1_763_000_001_000,
         );
         recorder.observe(
@@ -823,6 +829,10 @@ mod tests {
         let ids: Vec<&str> = saved.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["q1", "a1", "q2", "a2"]);
         assert_eq!(saved.messages[2].content, "And the fee?");
+        assert_eq!(
+            saved.messages[2].metadata,
+            Some(json!({ "imageText": [{ "origin": "notice", "text": "Stand-up" }] }))
+        );
         assert_eq!(saved.messages[3].content, "None.");
     }
 

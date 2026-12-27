@@ -16,8 +16,8 @@ export interface DockTarget {
   draft: string;
   /** Send the draft, through the same path as the in-page chat (`submitDockDraft`). */
   send: () => void;
-  /** Redirect the running answer with `text`. */
-  steer: (text: string) => void;
+  /** Redirect the running answer with `text`; false when it does not take it yet. */
+  steer: (text: string) => boolean;
   cancel: () => void;
   /** Stop reading the answer aloud. */
   quiet: () => void;
@@ -55,8 +55,7 @@ export function applyDockAction(action: DockAction, target: DockTarget): void {
       const text = target.draft.trim();
       // As in the in-page chat: only a running answer is steered, and only with words.
       if (!target.isStreaming || !text) return;
-      target.setDraft('');
-      target.steer(text);
+      if (target.steer(text)) target.setDraft('');
       return;
     }
     case 'cancel':

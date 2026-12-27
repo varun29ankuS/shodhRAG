@@ -301,7 +301,7 @@ export function LibraryView({
               </h2>
               <ul className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
                 {group.sources.map(source => (
-                  <li key={source.id} data-agent-item={folderMark(source.path)} className="ask-rise">
+                  <li key={source.id} data-agent-item={folderMark(source.path)} className="ask-rise rounded-xl">
                     <FolderCard
                       source={source}
                       focused={source.id === focusedSourceId}

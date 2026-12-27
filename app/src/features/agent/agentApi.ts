@@ -350,8 +350,8 @@ export const agentApi = {
    * Redirect the running answer. `steerId` names it in the saved answer; `turn` gives the
    * ids of the new question and answer it becomes if the answer already ended.
    */
-  steer: (sessionId: string, text: string, steerId: string | null = null, turn: SteerTurn | null = null) =>
-    call<string>('agent_steer', { sessionId, text, steerId, turn }),
+  steer: (sessionId: string, text: string, steerId: string | null = null, turn: SteerTurn | null = null, attachedContext: AttachedContext[] = []) =>
+    call<string>('agent_steer', { sessionId, text, steerId, turn, attachedContext: attachedContext.length > 0 ? attachedContext : null }),
   abort: (sessionId: string) => call<void>('agent_abort', { sessionId }),
   /** Stop a conversation's answer whose session does not exist yet: it waits for a built-in model. */
   stopStart: (conversationId: string) => call<void>('agent_stop_start', { conversationId }),

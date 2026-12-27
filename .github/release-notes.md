@@ -7,11 +7,13 @@
 
 - **Local-only mode** also refuses Ollama's cloud models (`-cloud`, `:cloud`). They were taken for models on this computer.
 - **Personality** is on at **Light**. Shodh finds your first name and city by itself, keeps only the city's name, never your position, and puts neither in a cloud model's prompt unless you typed it. Turn it off in **Settings → General → Personality**.
+- **Dictation** is off in Local-only mode: it uses the system web view's speech recognition, which may send the sound to its maker.
 - **Notices** can show up to 3 desktop notifications a day. Each kind has its own switch in Settings.
 
 ## What's new in 0.0.13
 
 - **A Shodh that speaks up.** A daily review of your tasks, a morning brief, notes before meetings, and a word when two things clash. The start screen shows what needs you today (#248).
+- **Shodh beside you.** When something needs you, a small elephant walks to it and says so in a bubble you can answer in. **Ctrl+J** calls it to the mouse. In **Settings → Notices** it can just appear, or wait for you.
 - **Suggested automations.** Shodh notices a question you keep asking and offers to automate it. Nothing runs until you say yes (#248). Suggested tasks and decisions appear under an answer (#236).
 - **Email.** Gmail with an app password, or another provider over IMAP. Shodh searches, reads and drafts; every message waits for your click, shown in full (#248).
 - **Calendar and Zotero**, read-only. Calendars by their private link; papers, notes and highlights from Zotero (#248).
@@ -26,6 +28,7 @@
 - **A welcome** that shows you around, and a new Automations page (#248, #249).
 - **Faster.** Shodh starts sooner, and long answers no longer hold up typing and clicks (#248, #251).
 - **Fixes.** Code mode reaches all its tools (#239). Text in pasted images is read on Mac too (#241). Downloads go on by themselves after a network failure (#248).
+
 ## Downloads
 
 | System | File |

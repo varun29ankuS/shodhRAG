@@ -37,6 +37,13 @@ pub async fn notice_settings_get(app: AppHandle) -> Result<NoticeSettings, Strin
     view(&app, prefs).await
 }
 
+/// Whether the computer spares its battery now: Shodh then does not walk to what it has to
+/// say, it is just there.
+#[tauri::command]
+pub fn computer_saves_battery() -> bool {
+    shodh_rag::local_models::computer::saves_battery()
+}
+
 /// Changes which notices there are and when. User-only.
 #[tauri::command]
 pub async fn notice_settings_set(

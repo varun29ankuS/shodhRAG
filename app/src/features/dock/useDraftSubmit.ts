@@ -11,6 +11,7 @@ import { useSendOptions } from '../ask/useSendOptions';
 import { useChatFileScope, useImageAttachments } from '../ask/AttachmentChips';
 import type { ConversationFile, FileRef } from '../ask/fileQuestion';
 import { attachedContextOf, composerAttachments } from '../ask/imageAttachments';
+import type { AttachedContext } from '../ask/imageAttachments';
 import { composerFiles, limitedToFiles } from '../ask/fileQuestion';
 import { missingIndexedFiles, reportMissingFiles } from '../ask/fileQuestionApi';
 import type { OptionSource } from '../ask/sendOptions';
@@ -38,7 +39,11 @@ export function useDraftSubmit(sources: readonly OptionSource[]) {
   const queued = useQueuedQuestion(conversationId);
   const busyElsewhere = (streamingConversationId !== null && !isStreaming) || sideRun !== null;
 
-  const submit = (draft: string) => {
+  /**
+   * `answering`: what the words answer, which goes with them as the attached text does, also
+   * when they wait for setup. `taken` hears once the question is in the conversation.
+   */
+  const submit = (draft: string, answering: readonly AttachedContext[] = [], taken?: () => void) => {
     let attached = composerAttachments.get(conversationId);
     let file: FileRef | null = null;
     submitDockDraft(draft, {
@@ -56,12 +61,13 @@ export function useDraftSubmit(sources: readonly OptionSource[]) {
       },
       send: (text, files) => {
         attached = composerAttachments.get(conversationId);
-        return send(text, limitedToFiles(sendOptions, files), { attachedContext: attachedContextOf(attached) });
+        return send(text, limitedToFiles(sendOptions, files), { attachedContext: [...attachedContextOf(attached), ...answering] });
       },
       sent: () => {
         composerDrafts.set(conversationId, '');
         composerAttachments.consume(conversationId, attached);
         if (file) fileScope.keep(file);
+        taken?.();
       },
       hold: sendNow => queued.hold(sendNow),
       missing: files => missingIndexedFiles([...files]),

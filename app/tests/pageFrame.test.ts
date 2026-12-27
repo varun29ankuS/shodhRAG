@@ -99,6 +99,8 @@ test("the gutter is the pill's own height and distance from the window's edge", 
   // The pill: 16px above the view's bottom edge, 40px tall (h-10), whatever it says.
   assert.match(dock, /'inline-flex items-center gap-1\.5 h-10 /);
   assert.equal(step(10), BUTTON_HEIGHT);
+  // In the page Shodh stands on the same line, in a button as tall.
+  assert.match(source('index.css'), new RegExp(`\\.ask-stand \\{[^}]*height: ${BUTTON_HEIGHT}px;`));
   assert.equal(EDGE + BUTTON_HEIGHT, DOCK_GUTTER_PX);
   const area = { x: 200, y: 40, w: 1000, h: 800 };
   for (const anchor of ['bottom-end', 'bottom-start'] as const) {

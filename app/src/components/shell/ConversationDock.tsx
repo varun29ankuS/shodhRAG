@@ -214,9 +214,8 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
 
   const submitSteer = (answering: readonly AttachedContext[] = []) => {
     const text = draft.trim();
-    if (!text || !isStreaming) return false;
+    if (!text || !isStreaming || !steer(text, [...answering])) return false;
     setDraft('');
-    steer(text, [...answering]);
     return true;
   };
   /** From the bubble: with Ask's rules, as from the chat, and with what it answers. */

@@ -199,7 +199,7 @@ export class Stage {
     const { bubble } = errand.place;
     const size = this.size();
     if (size.h !== bubble.h || size.w !== bubble.w || this.kept().some(box => overlaps(box, bubble))) {
-      this.settleAt(this.placeFor(errand.found) ?? this.asLarge(errand.place));
+      this.settleAt(errand.corner ? this.beside(errand.place.feet, size, this.kept()) : this.placeFor(errand.found) ?? this.asLarge(errand.place));
     }
     this.show();
   }
@@ -349,7 +349,7 @@ export class Stage {
       return;
     }
     // No place for it at the item: it is said from the corner.
-    const corner: Placement = this.beside(spot, this.size());
+    const corner: Placement = this.beside(spot, this.size(), this.kept());
     this.errand = { turn, keys: [], found: null, place: corner, corner: true };
     this.watch();
     const arrived = () => this.parts.arrived(turn, 'home');
@@ -396,9 +396,9 @@ export class Stage {
     return controls;
   }
 
-  /** A bubble of `size` with Shodh at `feet`; where there is no room for that, as near as the window allows. */
-  private beside(feet: Point, size: Size): Placement {
-    return placeAtHome(feet, size, windowBox(), this.rtl) ?? { feet, side: 'over', bubble: this.inside({ x: feet.x - size.w / 2, y: feet.y - 60 - size.h, ...size }) };
+  /** A bubble of `size` with Shodh at `feet`, clear of `avoid` if it can be; where there is no room for that, as near as the window allows. */
+  private beside(feet: Point, size: Size, avoid: readonly Box[] = []): Placement {
+    return placeAtHome(feet, size, windowBox(), this.rtl, avoid) ?? placeAtHome(feet, size, windowBox(), this.rtl) ?? { feet, side: 'over', bubble: this.inside({ x: feet.x - size.w / 2, y: feet.y - 60 - size.h, ...size }) };
   }
 
   private inside(box: Box): Box {

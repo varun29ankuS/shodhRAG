@@ -276,8 +276,11 @@ export interface ChatSessionValue {
    * from where it stopped (its finished steps, passages and text are kept).
    */
   continueAnswer: (assistantMessageId: string, options: SendOptions) => void;
-  /** Redirect the running answer; `attached` goes with the words, as with a question. */
-  steer: (text: string, attached?: AttachedContext[]) => void;
+  /**
+   * Redirect the running answer; `attached` goes with the words, as with a question. False when
+   * there is none to redirect yet: the words stay where they were typed.
+   */
+  steer: (text: string, attached?: AttachedContext[]) => boolean;
   /** Interrupt the running answer. */
   cancel: () => void;
   /** Answer a pending approval of the running answer (`forConversation`: allow what it offered for the session). */
@@ -1026,25 +1029,25 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     );
   }, [runAgent]);
 
-  const steer = useCallback((text: string, attached: AttachedContext[] = []) => {
+  const steer = useCallback((text: string, attached: AttachedContext[] = []): boolean => {
     const message = text.trim();
     const live = liveRef.current;
-    if (!message || !live || live.settled || live.sessionId === null) return;
+    if (!message || !live || live.settled || live.sessionId === null || live.message.transcript?.status !== 'running') return false;
     const sessionId = live.sessionId;
     const steerId = newId('steer');
     // The ids of the turn the steer becomes if the answer ended before it arrived; the
     // agent session saves that turn under them.
     const questionId = newId('msg');
     const answerId = newId('msg');
-    const shown = shownSteer(message, attached);
-    enqueue(live, { type: 'local_steer', id: steerId, text: shown }, true);
+    enqueue(live, { type: 'local_steer', id: steerId, text: shownSteer(message, attached) }, true);
     api.steer(sessionId, message, steerId, { questionId, answerId }, attached)
       .then(runId => {
         if (runId === live.runId) return;
         // The answer finished before the steer arrived; the backend started
         // a new run for it. Show it as a new turn.
         const conversationId = live.conversationId;
-        const question: ChatMessage = { id: questionId, role: 'user', content: shown, timestamp: new Date().toISOString() };
+        // What it answers stays apart from the user's own words, as with a question.
+        const question: ChatMessage = { id: questionId, role: 'user', content: message, timestamp: new Date().toISOString(), ...(attached.length > 0 ? { attachedContext: attached } : {}) };
         const adopted: LiveRun = {
           runId,
           conversationId,
@@ -1071,6 +1074,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
         publish(conversationId, adopted.message, 'none');
       })
       .catch(error => notify.error('Could not steer the answer', { description: toAgentError(error).message }));
+    return true;
   }, [api, enqueue, publish]);
 
   /**

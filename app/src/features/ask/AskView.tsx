@@ -1181,8 +1181,8 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const submitSteer = useCallback(() => {
     const text = draft.trim();
     if (!text || !isStreaming) return;
+    if (!steer(text)) return;
     setDraft('');
-    steer(text);
     composerRef.current?.focus();
   }, [draft, setDraft, isStreaming, steer]);
 

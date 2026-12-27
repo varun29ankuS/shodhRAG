@@ -125,7 +125,10 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
     <button
       ref={pillRef}
       type="button"
-      onClick={shodh.onCall}
+      onClick={event => {
+        // The second click of a double click would send it back.
+        if (event.detail <= 1) shodh.onCall();
+      }}
       aria-label={`${tr('shell.beside.call')}${about}`}
       aria-keyshortcuts={ariaKeyShortcuts('toggleDock', IS_MAC)}
       title={withShortcut(tr('shell.beside.call'), 'toggleDock', IS_MAC)}

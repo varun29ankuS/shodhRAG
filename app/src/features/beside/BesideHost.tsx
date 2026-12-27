@@ -214,6 +214,8 @@ export function BesideHost(props: BesideHostProps) {
   // What it is about, carried out.
   const done = useRef({ phase: now.phase, turn: now.turn });
   useLayoutEffect(() => {
+    // Also what it became while open, as an answer: that is what closes.
+    if (now.phase !== 'home') setLast(now);
     const stage = stageRef.current;
     const was = done.current;
     done.current = { phase: now.phase, turn: now.turn };
@@ -225,7 +227,6 @@ export function BesideHost(props: BesideHostProps) {
       cameFrom.current = null;
       return;
     }
-    setLast(now);
     if (now.phase === 'going') {
       const { subject } = now;
       const anchor = subject?.kind === 'visit' ? subject.visit.anchor : null;
@@ -277,7 +278,8 @@ export function BesideHost(props: BesideHostProps) {
     const subject: Subject | null = about.phase !== 'home' ? null : waits ? { kind: 'visit', visit: waits } : moment.arrival === 'wait' && asksFolder() ? { kind: 'folder' } : null;
     if (subject?.kind === 'visit') remember(visitBegan(logRef.current!, subject.visit.item, moment.now));
     setBefore(null);
-    if (about.phase === 'home') setStanding('home');
+    // On its way it is called off to the user: not at the item, whatever stood there last.
+    if (about.phase !== 'open') setStanding('home');
     const { transcript, isStreaming } = live.current.props.dock.snapshot;
     dispatch({ type: 'called', subject, talking: isStreaming && transcript !== null });
   }, [call, asksFolder, momentOf, remember]);

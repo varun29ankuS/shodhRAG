@@ -296,6 +296,93 @@ test('an approval it was turned back from is come with once more', async t => {
   assert.deepEqual(at.problems, []);
 });
 
+test('typed before the answer began, the words stay in the box and go when it takes them', async t => {
+  const at = await open(t);
+  await at.page.evaluate(() => {
+    window.begin = [];
+    window.shodh.commands.agent_start = () => new Promise(resolve => window.begin.push(() => resolve('session-1')));
+  });
+  await at.page.keyboard.press('Control+j');
+  await at.box.fill('Tidy my tasks');
+  await at.box.press('Enter');
+  await at.page.waitForFunction(() => window.begin.length > 0);
+  await at.box.fill('Only the old ones');
+  await at.box.press('Enter');
+  assert.equal(await at.box.inputValue(), 'Only the old ones');
+  assert.deepEqual(await at.calls('agent_steer'), []);
+  await at.page.evaluate(() => window.begin.forEach(begin => begin()));
+  await at.page.waitForFunction(() => window.shodh.runId !== null);
+  await at.bubble.getByRole('button', { name: 'Send' }).and(at.page.locator(':enabled')).waitFor();
+  await at.box.press('Enter');
+  await at.page.waitForFunction(() => window.beside.calls.some(c => c[0] === 'agent_steer'));
+  assert.equal(await at.box.inputValue(), '');
+  assert.deepEqual((await at.calls('agent_steer')).map(c => c.text), ['Only the old ones']);
+  assert.deepEqual(at.problems, []);
+});
+
+test('Enter held down on "Show more" never becomes the Yes', async t => {
+  const at = await open(t);
+  await at.show('suggestion');
+  await at.bubble.waitFor();
+  await sound(at);
+  while (await at.button('Show more').count()) {
+    await at.button('Show more').focus();
+    await at.page.keyboard.down('Enter');
+    for (let i = 0; i < 20; i += 1) {
+      await at.page.waitForTimeout(60);
+      await at.page.keyboard.down('Enter');
+    }
+    if (await at.button('Yes').count()) break;
+    await at.page.keyboard.up('Enter');
+  }
+  assert.equal(await at.button('Yes').count(), 1);
+  await at.page.waitForTimeout(LATER);
+  for (let i = 0; i < 5; i += 1) await at.page.keyboard.down('Enter');
+  assert.deepEqual(await at.calls('notice_accept'), []);
+  assert.deepEqual(at.problems, []);
+});
+
+test('a press on its way as the bubble opens by itself answers nothing', async t => {
+  const at = await open(t);
+  await at.page.evaluate(() => {
+    window.pressed = 0;
+    new MutationObserver(() => {
+      if (window.pressed > 0 || !document.querySelector('.beside-bubble[data-shown="open"]')) return;
+      const deny = [...document.querySelectorAll('.beside-card button')].find(b => b.textContent === 'Deny');
+      window.pressed += 1;
+      deny.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    }).observe(document.body, { attributes: true, attributeFilter: ['data-shown'], subtree: true });
+  });
+  await at.show('approval');
+  await at.bubble.waitFor();
+  await sound(at);
+  assert.equal(await at.page.evaluate(() => window.pressed), 1);
+  assert.deepEqual(await at.calls('agent_approve'), []);
+  await at.button('Deny').click();
+  await at.home();
+  assert.equal((await at.calls('agent_approve')).length, 1);
+  assert.deepEqual(at.problems, []);
+});
+
+test('a double click on Shodh opens the bubble and leaves it open', async t => {
+  const at = await open(t);
+  await at.page.getByRole('button', { name: /^Talk to Shodh/ }).dblclick();
+  await at.page.waitForTimeout(400);
+  assert.equal(await at.bubble.count(), 1);
+  assert.deepEqual(at.problems, []);
+});
+
+test('called on its way it says at the pointer what it was coming to say, and can show it', async t => {
+  const at = await open(t);
+  await at.page.mouse.move(700, 500);
+  await at.show('approval');
+  await at.page.locator('[data-away]').waitFor();
+  await at.page.keyboard.press('Control+j');
+  await at.bubble.getByText('Move “Book the hall” to Friday?').first().waitFor();
+  await at.button('Show me').waitFor();
+  assert.deepEqual(at.problems, []);
+});
+
 test('Approve in the bubble waits until it was there to be read, and is sent once', async t => {
   const at = await open(t);
   await at.show('approval');

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { tr } from '../../i18n/tr';
 import { cn } from '../../lib/utils';
@@ -24,6 +24,9 @@ const QUIET = 'font-medium text-shodh-text-muted hover:bg-shodh-raised hover:tex
 
 /** All words are there within this time, however many. */
 const WORDS_MS = 520;
+
+/** It came by itself, perhaps under the pointer: a press this soon was meant for what was there before. */
+const MEANT_MS = 500;
 
 /** The line, word by word; whole at once for a screen reader. */
 function Line({ id, text, asked }: { id: string; text: string; asked: boolean }) {
@@ -87,6 +90,14 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
     if (!open) setSeen(null);
   }, [open]);
 
+  const cameAt = useRef(-Infinity);
+  useLayoutEffect(() => {
+    // Called, it is where the user wants it.
+    if (open) cameAt.current = course.held ? -Infinity : performance.now();
+    // Only as it opens: it is held by the first press in it.
+  }, [open, course.turn]);
+  const tooSoon = () => performance.now() - cameAt.current < MEANT_MS;
+
   const actions = item ? actionsFor(item) : null;
   const busy = item !== null && inbox.busy.has(item.id);
   const yes = () => {
@@ -112,8 +123,21 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
       data-testid="beside-bubble"
       inert={!open}
       onFocusCapture={onTaken}
-      onPointerDownCapture={onTaken}
+      onPointerDownCapture={() => {
+        if (!tooSoon()) onTaken();
+      }}
+      onMouseDownCapture={event => {
+        // The press would move the focus.
+        if (tooSoon()) event.preventDefault();
+      }}
+      onClickCapture={event => {
+        if (event.detail === 0 || !tooSoon()) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onKeyDown={event => {
+        // Enter held down presses again and again, also what the button turned into.
+        if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement) event.preventDefault();
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.nativeEvent.stopImmediatePropagation();
@@ -164,7 +188,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, onSay, begun, on
             value={snapshot.draft}
             placeholder={subject && !talking ? tr('shell.beside.orTellMe') : tr('shell.beside.tellMe')}
             sendKey={snapshot.sendKey}
-            blocked={dock.blockedReason !== null}
+            blocked={dock.blockedReason !== null || (snapshot.isStreaming && snapshot.transcript?.status !== 'running')}
             running={snapshot.isStreaming}
             onChange={text => onAction({ kind: 'draft', text })}
             onSend={say}

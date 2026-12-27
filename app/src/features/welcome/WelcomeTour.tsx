@@ -6,11 +6,9 @@ import { insideOtherDialog } from '../../lib/escapeScope';
 import { ASSISTANT_HERE_ATTRIBUTE, highlightElement } from '../../lib/agentHighlight';
 import { VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
-import { cardTop, stopAt, TOUR_STOPS } from './tour';
+import { cardPlace, stopAt, TOUR_STOPS } from './tour';
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-/** From the sidebar's item to the card. */
-const GAP_PX = 14;
 
 export interface Tour {
   /** The stop shown, or null when there is no tour. */
@@ -35,7 +33,7 @@ export function useWelcomeTour(view: ViewTab, open: (view: ViewTab) => void): To
   return { stop, start, go, end };
 }
 
-/** Shodh beside the sidebar's item of the view it has just opened, saying what it is. */
+/** Shodh low in the view it has just opened, saying what it is; the sidebar's item is ringed. */
 export function WelcomeTour({ tour }: { tour: Tour }) {
   return tour.stop === null ? null : <TourCard stop={tour.stop} go={tour.go} end={tour.end} />;
 }
@@ -43,7 +41,7 @@ export function WelcomeTour({ tour }: { tour: Tour }) {
 function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void; end: () => void }) {
   const cardRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
-  const [place, setPlace] = useState<{ x: number; y: number; arrow: number } | null>(null);
+  const [place, setPlace] = useState<{ x: number; y: number } | null>(null);
   // It appears in its place, and glides from there to the next.
   const first = useRef<number | null>(stop);
   if (first.current !== stop) first.current = null;
@@ -52,25 +50,35 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
 
   useLayoutEffect(() => {
     const item = document.querySelector<HTMLElement>(`[data-nav-view="${view}"]`);
+    const page = document.getElementById('main-content');
     const card = cardRef.current;
-    if (!item || !card) {
+    if (!item || !page || !card) {
       end();
       return undefined;
     }
     const measure = () => {
-      const box = item.getBoundingClientRect();
-      const y = cardTop(box, card.offsetHeight, window.innerHeight);
-      setPlace({ x: box.right + GAP_PX, y, arrow: box.top + box.height / 2 - y });
+      const box = view === 'ask' ? page.querySelector('[data-testid="ask-composer-dock"]') : null;
+      const next = cardPlace(
+        page.getBoundingClientRect(),
+        { width: card.offsetWidth, height: card.offsetHeight },
+        window.innerHeight,
+        box ? box.getBoundingClientRect().top : null,
+      );
+      setPlace(now => (now && now.x === next.x && now.y === next.y ? now : next));
     };
     measure();
     highlightElement(item);
     // The sidebar folds and the window changes size while the card is shown.
     const sizes = new ResizeObserver(measure);
-    sizes.observe(item);
+    sizes.observe(page);
     sizes.observe(card);
     window.addEventListener('resize', measure);
+    // Ask's box comes with its view, after the card.
+    const parts = new MutationObserver(measure);
+    if (view === 'ask') parts.observe(page, { childList: true, subtree: true });
     return () => {
       sizes.disconnect();
+      parts.disconnect();
       window.removeEventListener('resize', measure);
       // One item is pointed at, also when the user goes on quickly.
       item.removeAttribute(ASSISTANT_HERE_ATTRIBUTE);
@@ -111,13 +119,6 @@ function TourCard({ stop, go, end }: { stop: number; go: (stop: number) => void;
       )}
       style={place ? { transform: `translate(${place.x}px, ${place.y}px)` } : { visibility: 'hidden' }}
     >
-      {place && (
-        <span
-          aria-hidden="true"
-          className="absolute -start-[6px] w-2.5 h-2.5 rotate-45 border-s border-b border-shodh-border-strong bg-shodh-surface"
-          style={{ top: place.arrow - 5 }}
-        />
-      )}
       <div className="flex items-start gap-3 p-4">
         <img src="/shodh_logo_nobackground.svg" alt="" aria-hidden="true" className="w-8 h-8 shrink-0" />
         <div className="flex flex-col gap-0.5">

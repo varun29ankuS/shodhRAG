@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { VIEW_TABS } from '../src/lib/viewTabs.ts';
-import { cardTop, EDGE_PX, greet, greetingAt, stopAt, TOUR_STOPS } from '../src/features/welcome/tour.ts';
+import { ABOVE_BOX_PX, BELOW_PX, cardPlace, EDGE_PX, greet, greetingAt, stopAt, TOUR_STOPS } from '../src/features/welcome/tour.ts';
 
 test('the tour opens each view once, and ends in Ask', () => {
   const views = TOUR_STOPS.map(s => s.view);
@@ -32,8 +32,10 @@ test('a name is greeted when it is known', () => {
   assert.equal(greet('Good morning', '  '), 'Good morning');
 });
 
-test('the card is level with its item, and never leaves the window', () => {
-  assert.equal(cardTop({ top: 300, height: 36 }, 120, 800), 258);
-  assert.equal(cardTop({ top: 0, height: 36 }, 120, 800), EDGE_PX);
-  assert.equal(cardTop({ top: 780, height: 36 }, 120, 800), 800 - 120 - EDGE_PX);
+test('the card is low in the middle of the page, above the box to write in, and never leaves the window', () => {
+  const page = { left: 248, width: 1000 };
+  const card = { width: 300, height: 140 };
+  assert.deepEqual(cardPlace(page, card, 800, null), { x: 598, y: 800 - BELOW_PX - 140 });
+  assert.deepEqual(cardPlace(page, card, 800, 640), { x: 598, y: 640 - ABOVE_BOX_PX - 140 });
+  assert.deepEqual(cardPlace({ left: 60, width: 280 }, card, 180, null), { x: 60 + EDGE_PX, y: EDGE_PX });
 });

@@ -50,7 +50,7 @@ env:
 #   macos           1.44 GB  saved by macos; restored by eval-retrieval-int8
 #                            macos-models and macos-app
 #   eval-retrieval  1.85 GB  saved by eval-retrieval; restored by eval-recall,
-#                            test, test-app and app-models
+#                            test, test-app, test-app-docs and app-models
 #   release-x86_64-pc-windows-msvc  1.79 GB  footprint, release.yml (Windows)
 #   release-aarch64-apple-darwin    1.63 GB  release.yml (macOS)
 # With the two search-model entries (0.55 GB each), Gradle's two (0.41 GB
@@ -465,10 +465,9 @@ jobs:
       - name: ONNX Runtime came from the cache
         run: python -I scripts/ci/ort_archive.py verify
 
-  # The app's tests and doc tests, in parallel with Tests, which runs every
-  # other crate's.
+  # The app's tests, in parallel with Tests, which runs every other crate's.
   test-app:
-    name: App tests and doc tests
+    name: App tests
     runs-on: windows-latest
     # With no cache (run 43788930095), the app's tests took 38 minutes, their
     # own build included; with no entry of its own, 36 to 51 minutes from
@@ -507,8 +506,42 @@ jobs:
       - name: App tests (all targets)
         run: cargo test --package shodh-rag-app --all-targets
 
-      # The same package as the step above, so its build is reused (see
-      # Tests: the workspace's doc tests here built everything again).
+      - name: ONNX Runtime came from the cache
+        run: python -I scripts/ci/ort_archive.py verify
+
+  # The app's doc tests. A job of its own: with no cache entry, App tests with
+  # them took 59 minutes 48 seconds of its 60, these 8 minutes included (run
+  # 51980700578).
+  test-app-docs:
+    name: App doc tests
+    runs-on: windows-latest
+    # A new job, not yet measured: most of App tests' build, then 8 minutes.
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # master, 2026-10-16
+        with:
+          toolchain: 1.97.1  # keep in sync with rust-toolchain.toml
+
+      - uses: ./.github/actions/only-pinned-rust
+
+      # Restores the Retrieval eval's entry and saves none, as in Tests.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
+        with:
+          shared-key: eval-retrieval
+          save-if: false
+
+      - name: Install Protobuf compiler
+        shell: pwsh
+        run: ./scripts/ci/install-protoc.ps1
+
+      - uses: ./.github/actions/onnxruntime
+
       - name: Doc tests (the app)
         run: cargo test --package shodh-rag-app --doc
 
@@ -3217,7 +3250,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, lint, scripts, fmt, check, test, test-app, app-models, macos, macos-models, macos-app, linux, linux-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
+    needs: [changes, lint, scripts, fmt, check, test, test-app, test-app-docs, app-models, macos, macos-models, macos-app, linux, linux-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

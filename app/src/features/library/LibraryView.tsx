@@ -42,7 +42,7 @@ import { RecallViewer } from '../recall/RecallViewer';
 import { isReceipt } from '../recall/recallModel';
 import { WhatsNewSection } from '../whatsNew/WhatsNewSection';
 import { PageFrame } from '../../components/shell/PageFrame';
-import { PlainMark } from '../connectors/PlainMark';
+import { ServiceMark } from '../connectors/ServiceMark';
 import { requestConnectorPage } from '../connectors/navigation';
 import { papersText } from '../connectors/zoteroModel';
 import { ZOTERO_SOURCE, type ZoteroHoldings } from './zoteroSource';
@@ -434,7 +434,7 @@ function ZoteroCard({ zotero, inAsk, onToggle, focused }: { zotero: ZoteroHoldin
       aria-current={focused ? 'true' : undefined}
       className={cn('rounded-xl border bg-shodh-surface p-4 flex flex-wrap items-center gap-3', focused ? 'border-shodh-accent ring-1 ring-shodh-accent' : 'border-shodh-border')}
     >
-      <PlainMark connector="zotero" />
+      <ServiceMark service="zotero" />
       <div className="flex-1 min-w-0">
         <h2 id={nameId} className="m-0 text-body font-semibold text-shodh-text">Zotero</h2>
         <p className="m-0 text-small text-shodh-text-secondary">{tr('library.zotero.holds', { papers: papersText(zotero.papers), files: countOf(zotero.files, 'PDF') })}</p>

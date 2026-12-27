@@ -55,7 +55,7 @@ test("the nightly check the gate reads is nightly.yml's call of ci.yml", () => {
 
 test("the Tests job's slow steps run in parallel jobs (#162)", () => {
   // Tests ran into its 60-minute limit with everything in one job: the app's
-  // tests and doc tests run in App tests, and the ANN recall test in the
+  // tests run in App tests, its doc tests in a job of their own, and the ANN recall test in the
   // Library store job, each in parallel. Within a job every cargo test selects
   // the same packages, so Cargo resolves the same features and reuses the
   // job's build: run 43788930095 built shodh-rag again for a step selecting
@@ -77,7 +77,7 @@ test("the Tests job's slow steps run in parallel jobs (#162)", () => {
   }
   const app = block('test-app');
   assert.match(app, /cargo test --package shodh-rag-app --all-targets$/m);
-  assert.match(app, /cargo test --package shodh-rag-app --doc$/m);
+  assert.match(block('test-app-docs'), /cargo test --package shodh-rag-app --doc$/m);
   for (const line of cargoTests(app)) {
     assert.match(line, /cargo test --package shodh-rag-app /, line);
   }

@@ -28,7 +28,6 @@ import { GitHubPage } from './GitHubPage';
 import { EMPTY_GITHUB_WIZARD, type GitHubWizardState } from './GitHubSetup';
 import { useGitHubStatus } from './useGitHubStatus';
 import { emailPill, emailTileAction, EMPTY_EMAIL_WIZARD, type EmailTabId, type EmailWizardState } from './emailModel';
-import { EmailMark } from './EmailMark';
 import { EmailPage } from './EmailPage';
 import { useEmailSample, useEmailStatus } from './useEmailStatus';
 import { CalendarPage } from './CalendarPage';
@@ -37,9 +36,8 @@ import { calendarPill, calendarTileAction } from './calendarModel';
 import { ZoteroPage } from './ZoteroPage';
 import { useZoteroStatus } from './zoteroApi';
 import { zoteroPill, zoteroTileAction } from './zoteroModel';
-import { PlainMark } from './PlainMark';
+import { ServiceMark } from './ServiceMark';
 import { tallyPill, tallyTileAction } from './tallyModel';
-import { TallyMark } from './TallyMark';
 import { TallyPage } from './TallyPage';
 import { useTallyStatus } from './useTallyStatus';
 import { PageFrame } from '../../components/shell/PageFrame';
@@ -253,7 +251,7 @@ export default function ConnectorsView() {
                     <ConnectorTile
                       key={info.id}
                       info={info}
-                      mark={<EmailMark />}
+                      mark={<ServiceMark service={info.id} />}
                       pill={status ? emailPill(status, info.id) : null}
                       action={status ? emailTileAction(status, info.id) : 'Open'}
                       loadError={email.loadError}
@@ -267,7 +265,7 @@ export default function ConnectorsView() {
                     <ConnectorTile
                       key={info.id}
                       info={info}
-                      mark={<TallyMark size="md" />}
+                      mark={<ServiceMark service="tally" />}
                       pill={status ? tallyPill(status) : null}
                       action={status ? tallyTileAction(status) : 'Open'}
                       loadError={tally.loadError}
@@ -295,7 +293,7 @@ export default function ConnectorsView() {
                     <ConnectorTile
                       key={info.id}
                       info={info}
-                      mark={<PlainMark connector="calendar" />}
+                      mark={<ServiceMark service="calendar" />}
                       pill={status ? calendarPill(status) : null}
                       action={status ? calendarTileAction(status) : 'Open'}
                       loadError={calendar.loadError}
@@ -309,7 +307,7 @@ export default function ConnectorsView() {
                     <ConnectorTile
                       key={info.id}
                       info={info}
-                      mark={<PlainMark connector="zotero" />}
+                      mark={<ServiceMark service="zotero" />}
                       pill={status ? zoteroPill(status) : null}
                       action={status ? zoteroTileAction(status) : 'Open'}
                       loadError={zotero.loadError}

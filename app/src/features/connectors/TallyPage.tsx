@@ -18,7 +18,7 @@ import {
   type TallyProblem,
   type TallyStatus,
 } from './tallyModel';
-import { TallyMark } from './TallyMark';
+import { ServiceMark } from './ServiceMark';
 import { Callout, DANGER_BUTTON, INPUT, LABEL, OUTLINE_BUTTON, PRIMARY_BUTTON, QUIET_BUTTON, Skeleton, StatusPill } from './ui';
 import type { TallyStatusState } from './useTallyStatus';
 
@@ -289,7 +289,7 @@ export function TallyPage({ tally, onBack }: { tally: TallyStatusState; onBack: 
       </button>
       {status && loadError && <StaleNotice error={loadError} onRetry={retry} />}
       <header className="flex items-start gap-3.5">
-        <TallyMark size="lg" />
+        <ServiceMark service="tally" size="lg" />
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <h2 className="m-0 text-title font-semibold text-shodh-text">{tr('connectors.tally.title')}</h2>

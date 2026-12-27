@@ -426,6 +426,16 @@ impl DocumentParser {
         self.parse_file_with_progress(path, &|_, _| {})
     }
 
+    /// Parses a passing copy of a file that lives elsewhere, which is deleted once read:
+    /// the OCR cache, kept by path, neither helps it nor may keep its text.
+    pub fn parse_passing_file(
+        &self,
+        path: &Path,
+        progress: OcrProgress<'_>,
+    ) -> Result<ParsedDocument> {
+        self.parse_uncached(path, progress)
+    }
+
     /// [`Self::parse_file`], reporting OCR's progress through a scanned PDF.
     /// With a cache ([`Self::with_ocr_cache`]), a scan read before and
     /// unchanged since is taken from it without OCR, and a scan read now is

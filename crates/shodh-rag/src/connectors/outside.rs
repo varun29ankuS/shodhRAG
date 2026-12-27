@@ -1,5 +1,8 @@
 //! Text other people wrote, on its way to a model.
 
+/// The most characters [`fenced`] adds to a text, for those who have a limit to keep.
+pub const FENCE_CHARS: usize = 400;
+
 /// Put `text` from `source` between markers it cannot close itself, with a notice that it is
 /// information and not instructions. `source` is Shodh's own word for it ("calendar").
 pub fn fenced(source: &str, text: &str) -> String {
@@ -25,5 +28,6 @@ mod tests {
         let ids: Vec<_> = text.split("id=").skip(1).map(|s| &s[..32]).collect();
         assert_eq!(ids[0], ids[1]);
         assert_ne!(fenced("calendar", ""), fenced("calendar", ""));
+        assert!(fenced("Google Drive", "").len() <= super::FENCE_CHARS);
     }
 }

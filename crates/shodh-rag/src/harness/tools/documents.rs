@@ -180,12 +180,20 @@ fn pdf_pages_from_file(path: &Path) -> Option<Vec<(usize, String)>> {
         .then_some(numbered)
 }
 
+/// Why a source that is no file on this computer is not opened.
+fn not_a_file(source: &str) -> ToolError {
+    let why = if crate::connectors::drive::holds(source) {
+        "A Google Drive file is read with search_documents; it is not on this computer"
+    } else {
+        "Only indexed files can be opened; calendar items and notes are not files"
+    };
+    ToolError::Forbidden(why.to_string())
+}
+
 /// Reject pseudo-sources and parent-directory traversal before any lookup.
 fn check_requested_path(path: &str) -> Result<(), ToolError> {
     if path.contains("://") {
-        return Err(ToolError::Forbidden(
-            "Only indexed files can be opened; calendar items and notes are not files".to_string(),
-        ));
+        return Err(not_a_file(path));
     }
     if Path::new(path)
         .components()
@@ -871,10 +879,7 @@ impl OpenDocumentTool {
             },
         };
         if source.contains("://") {
-            return Err(ReadError::Tool(ToolError::Forbidden(
-                "Only indexed files can be opened; calendar items and notes are not files"
-                    .to_string(),
-            )));
+            return Err(ReadError::Tool(not_a_file(&source)));
         }
         if !ctx.scope().allows_path(&source) {
             // A file of a source the scope searches (a workspace's chat

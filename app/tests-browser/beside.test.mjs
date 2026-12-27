@@ -172,7 +172,9 @@ for (const [width, height] of SIZES) for (const theme of ['dark', 'light']) test
   await at.bubble.waitFor();
   assert.equal(await at.box.evaluate(e => e === document.activeElement), true, 'the box has no focus');
   const { bubble } = await sound(at);
-  assert.ok(Math.abs(bubble.x - 500) < 400 && Math.abs(bubble.y - 400) < 300, JSON.stringify(bubble));
+  // As near as it can be with Shodh between them.
+  const away = [Math.max(bubble.x - 500, 500 - bubble.x - bubble.w), Math.max(bubble.y - 400, 400 - bubble.y - bubble.h)];
+  assert.ok(Math.max(...away) <= 90, JSON.stringify(bubble));
   assert.ok(apart(bubble, { x: 494, y: 394, w: 12, h: 12 }), 'it covers the pointer');
   await at.shot(`called-${width}-${theme}`);
   await at.page.keyboard.press('Control+j');

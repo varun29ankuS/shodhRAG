@@ -254,8 +254,11 @@ export class Figure {
         }
         g.restore();
       };
-      leg(FAR);
-      leg(FAR + FORE);
+      // Standing, the far ones are hidden, and would only darken the near ones' edges.
+      if (air > 0 || !standing(gait)) {
+        leg(FAR);
+        leg(FAR + FORE);
+      }
       leg(0);
       leg(FORE);
     }

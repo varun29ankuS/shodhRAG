@@ -1,7 +1,8 @@
 /**
  * The launch test's hand in the main window (`launch_probe.rs`, run only by the release
  * builds' launch jobs, on a separate profile and by name). Rust sends `launch-probe`, which no
- * webview can send (none may emit events), and this window acts on it through its real code:
+ * webview can send (none may emit events); `LaunchProbe.tsx` hears it and loads this, which acts
+ * on it through the window's real code:
  *
  * - `follow`: the assistant's moves of a Creator build, as its run sends them (`navigated`
  *   events): each is parsed like any other and followed the way the session follows one (its
@@ -36,8 +37,8 @@
  * Rust then checks, from this window's own reports, that the page stayed shown.
  */
 import { useEffect, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
+import type { ProbeConnect } from './LaunchProbe';
 import { clippedText } from './textFit';
 import { chatRoom } from './chatRoom';
 import { rebaseRun } from './runScene';
@@ -84,9 +85,6 @@ import { showSampleApproval } from '../agent/sampleApproval';
 import type { StepApproval } from '../agent/reducer';
 import type { TallySample } from '../connectors/tallyModel';
 import { showSampleTally } from '../connectors/useTallyStatus';
-
-/** Rust → main only (`launch_probe::LAUNCH_PROBE_EVENT`). */
-export const LAUNCH_PROBE_EVENT = 'launch-probe';
 
 /** The tour's scenes (`launch_probe::TOUR_SCENES`): Ask with a sample conversation open. */
 const SCENES = new Set(['conversation', 'run-plan', 'run-progress', 'run-stopped', 'run-summary', 'build-card', 'control-working', 'code-map', 'chat-suggestions', 'chat-suggestion-edit', 'email-send']);
@@ -242,7 +240,7 @@ function navigatedOf(value: unknown): NavigatedEvent | null {
   };
 }
 
-export function LaunchProbeHost(): null {
+export function LaunchProbeHost({ connect }: { connect: ProbeConnect }): null {
   const review = useCodeReview();
   const reviewRef = useRef(review);
   reviewRef.current = review;
@@ -421,10 +419,7 @@ export function LaunchProbeHost(): null {
   showSignInSceneRef.current = showSignInScene;
 
   useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-    listen<unknown>(LAUNCH_PROBE_EVENT, event => {
-      const payload = event.payload;
+    return connect(payload => {
       if (!isRecord(payload)) return;
       // The Inbox scene's panel is closed again by the scene after it, as its bell closes it.
       if (payload.kind === 'show' && payload.view !== INBOX_SCENE) {
@@ -715,17 +710,8 @@ export function LaunchProbeHost(): null {
           chats: chatRoom(document),
         }).catch(error => console.error('Launch probe: the text measure was not delivered:', error));
       }
-    })
-      .then(fn => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(error => console.error('Launch probe: could not listen:', error));
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, []);
+    });
+  }, [connect]);
 
   return null;
 }

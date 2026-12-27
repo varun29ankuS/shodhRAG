@@ -474,9 +474,17 @@ function startUp(): Set<string> {
 
 test('the strip loads with Tasks, never at start-up', () => {
   const loaded = startUp();
-  // The walk reaches the shell, the Inbox and the launch test's host, which are.
-  for (const file of ['App-SplitView.tsx', 'features/inbox/InboxButton.tsx', 'features/launch/LaunchProbeHost.tsx']) assert.ok(loaded.has(file), file);
+  // The walk reaches the shell, the Inbox and the launch test's listener, which are.
+  for (const file of ['App-SplitView.tsx', 'features/inbox/InboxButton.tsx', 'features/launch/LaunchProbe.tsx']) assert.ok(loaded.has(file), file);
   for (const file of ['ReviewStrip.tsx', 'useReview.ts', 'review.ts', 'reviewApi.ts', 'IssuesView.tsx']) {
     assert.ok(!loaded.has(`features/issues/${file}`), file);
+  }
+});
+
+test('what is opened later, or only by the launch test, is not read at start-up', () => {
+  const loaded = startUp();
+  assert.ok(loaded.has('features/code/ReviewPaneHost.tsx'));
+  for (const file of ['features/ask/SourcePreview.tsx', 'features/code/ReviewPane.tsx', 'features/launch/LaunchProbeHost.tsx']) {
+    assert.ok(!loaded.has(file), file);
   }
 });

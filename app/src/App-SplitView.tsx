@@ -101,8 +101,8 @@ import { WorkspaceIcon } from './features/workspaces/WorkspaceIcon';
 import { FocusProvider } from './features/focus/FocusContext';
 import { SystemStatusProvider } from './features/status/SystemStatusContext';
 import { CodeReviewProvider } from './features/code/CodeReviewContext';
-import { ReviewPane } from './features/code/ReviewPane';
-import { LaunchProbeHost } from './features/launch/LaunchProbeHost';
+import { ReviewPaneHost } from './features/code/ReviewPaneHost';
+import { LaunchProbe } from './features/launch/LaunchProbe';
 import { VisualNavigator } from './features/visuals/VisualNavigator';
 import { SnippetHost } from './features/research/SnippetHost';
 import { ReminderAlerts } from './features/tasks/ReminderAlerts';
@@ -2124,8 +2124,8 @@ function AppSplitViewRoot() {
               <AppSplitView />
               <VisualNavigator />
               <SnippetHost />
-              <ReviewPane />
-              <LaunchProbeHost />
+              <ReviewPaneHost />
+              <LaunchProbe />
             </CodeReviewProvider>
           </FocusProvider>
         </SystemStatusProvider>

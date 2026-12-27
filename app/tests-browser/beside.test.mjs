@@ -22,6 +22,8 @@ async function open(t, { view = 'tasks', context, ...arg } = {}) {
     show: (make, ...args) => page.evaluate(([name, given]) => window.beside.show([window.beside[name](...given)]), [make, args]),
     clear: () => page.evaluate(() => window.beside.show([])),
     calls: name => page.evaluate(n => window.beside.calls.filter(c => c[0] === n).map(c => c[1]), name),
+    /** The mark of what the bubble is about. */
+    about: () => page.evaluate(() => document.querySelector('[data-beside-item]')?.dataset.agentItem),
     /** Where Shodh, the bubble and the marked item are. */
     places: () => page.evaluate(() => {
       const at = selector => { const e = document.querySelector(selector); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
@@ -75,9 +77,10 @@ for (const [width, height] of SIZES) {
       await at.home();
       await at.shot(name('rest'));
 
-      await at.show('clash', 't3');
+      await at.show('clash', 'c1', 't3');
       await at.bubble.waitFor();
-      assert.ok((await sound(at)).item, 'no item is marked');
+      await sound(at);
+      assert.equal(await at.about(), 'task:t3');
       assert.equal(await at.page.evaluate(() => document.querySelector('.beside-bubble').contains(document.activeElement)), false, 'it took the focus');
       await at.shot(name('task'));
       await at.page.keyboard.press('Escape');
@@ -101,7 +104,8 @@ for (const [width, height] of SIZES) {
       await at.page.getByText('Quantization', { exact: true }).first().waitFor();
       await at.show('file');
       await at.bubble.waitFor();
-      assert.ok((await sound(at)).item);
+      await sound(at);
+      assert.match(await at.about(), /^folder:.*hnsw$/i);
       await at.shot(name('library'));
       await at.button('Not now').click();
       await at.home();
@@ -140,7 +144,7 @@ test('right-to-left it is all mirrored, and has its place', async t => {
   await at.page.evaluate(() => { document.documentElement.dir = 'rtl'; });
   await at.go('library');
   await at.go('tasks');
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
   await at.shot('rtl');
@@ -173,7 +177,7 @@ test('called, it is at the pointer at once with the box ready; called again it g
 
 test('typed in the bubble: the answer is written there, and what it said goes along', async t => {
   const at = await open(t);
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await at.box.click();
   await at.box.fill('Move it to four');
@@ -229,7 +233,7 @@ test('what a running answer asks is answered in the bubble, and Esc denies nothi
 
 test('the item goes while it walks: no bubble; answered elsewhere: the bubble closes', async t => {
   const at = await open(t);
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.page.locator('[data-away]').waitFor();
   await at.clear();
   await at.home();
@@ -244,11 +248,12 @@ test('the item goes while it walks: no bubble; answered elsewhere: the bubble cl
 
 test('it stays at its item while the page scrolls, and goes home when that is out of sight', async t => {
   const at = await open(t, { tasks: 80 });
-  await at.show('clash', 't6');
+  // The rows of "In progress" and "Todo" are far down: it goes to one that is in sight.
+  await at.show('clash', 'c1', 't60');
   await at.bubble.waitFor();
   const before = await sound(at);
   const scroll = by => at.page.evaluate(y => {
-    let box = document.querySelector('[data-beside-item]') ?? document.querySelector('[data-agent-item="task:t6"]');
+    let box = document.querySelector('[data-beside-item]') ?? document.querySelector('[data-agent-item^="task:"]');
     while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
     box.scrollBy(0, y);
   }, by);
@@ -256,27 +261,43 @@ test('it stays at its item while the page scrolls, and goes home when that is ou
   await at.page.waitForTimeout(400);
   const after = await sound(at);
   const gap = p => Math.round(p.shodh.y - p.item.y);
-  assert.ok(Math.abs(gap(before) - gap(after)) < 2 || after.shodh.y !== before.shodh.y, JSON.stringify({ before, after }));
+  assert.ok(Math.abs(before.item.y - after.item.y - 40) < 2, 'the page did not scroll');
+  assert.ok(Math.abs(gap(before) - gap(after)) < 2, JSON.stringify({ before, after }));
   await scroll(900);
   await at.home();
   assert.deepEqual(at.problems, []);
 });
 
+test('an item further down the list is offered, not scrolled to', async t => {
+  const at = await open(t, { tasks: 300 });
+  await at.show('clash', 'c1', 't3');
+  await at.bubble.waitFor();
+  await sound(at);
+  assert.equal(await at.about(), 'view:tasks');
+  assert.equal(await at.page.getByRole('grid').evaluate(e => e.scrollTop), 0);
+  await at.button('Show me').click();
+  await at.page.waitForFunction(() => document.querySelector('[data-beside-item]')?.dataset.agentItem === 'task:t3');
+  await at.bubble.waitFor();
+  await sound(at);
+  assert.deepEqual(at.problems, []);
+});
+
 test('resized twice while it walks, it ends beside the item', async t => {
   const at = await open(t);
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.page.locator('[data-away]').waitFor();
   await at.page.setViewportSize({ width: 1100, height: 760 });
   await at.page.setViewportSize({ width: 900, height: 820 });
   await at.bubble.waitFor();
   const { shodh, item } = await sound(at);
+  assert.equal(await at.about(), 'task:t3');
   assert.ok(Math.min(Math.abs(shodh.y - (item.y + item.h)), Math.abs(shodh.y + shodh.h - item.y), Math.abs(shodh.y - item.y)) < 40, JSON.stringify({ shodh, item }));
   assert.deepEqual(at.problems, []);
 });
 
 test('on another page it stands at the sidebar; "Show me" goes there and it comes along', async t => {
   const at = await open(t, { view: 'library' });
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
   assert.equal(await at.page.locator('[data-beside-item]').getAttribute('data-agent-item'), 'view:tasks');
@@ -294,7 +315,7 @@ test('it waits while the user types, or has a menu open, and comes after', async
   const at = await open(t);
   await at.page.keyboard.press('Control+k');
   await at.page.getByRole('dialog', { name: 'Search and commands' }).waitFor();
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.page.waitForTimeout(1200);
   assert.equal(await at.bubble.count(), 0);
   assert.equal(await at.page.locator('[data-away]').count(), 0, 'it set out');
@@ -305,7 +326,7 @@ test('it waits while the user types, or has a menu open, and comes after', async
 
 test('the first visit offers to keep still, and then it does not walk', async t => {
   const at = await open(t, { seenBefore: false });
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
   await at.shot('first');
@@ -317,7 +338,7 @@ test('the first visit offers to keep still, and then it does not walk', async t 
 
 test('waiting to be called it counts, stays, and says it when called', async t => {
   const at = await open(t, { arrival: 'wait' });
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.page.locator('[data-ask-chip]').getByText('1', { exact: true }).waitFor();
   assert.equal(await at.bubble.count(), 0);
   await at.shot('waits');
@@ -340,7 +361,7 @@ test('an empty Library is asked about once', async t => {
 
 test('reduced motion: it is just there, and nothing runs', async t => {
   const at = await open(t, { context: { reducedMotion: 'reduce' } });
-  await at.show('clash', 't3');
+  await at.show('clash', 'c1', 't3');
   await at.bubble.waitFor();
   await sound(at);
   const frames = await at.page.evaluate(() => new Promise(resolve => {

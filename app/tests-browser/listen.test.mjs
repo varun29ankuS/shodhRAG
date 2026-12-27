@@ -154,7 +154,8 @@ test('Space scrolls when pressed briefly; held, Shodh comes and listens until it
   const scrolls = await at.page.evaluate(() => [...document.querySelectorAll('main *')].some(e => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 40));
   await at.page.keyboard.press('Space', { delay: 60 });
   await at.page.waitForTimeout(600);
-  if (scrolls) assert.ok(await top() > before, 'a short press scrolled nothing');
+  assert.ok(scrolls, 'there is nothing to scroll');
+  assert.ok(await top() > before, 'a short press scrolled nothing');
   assert.equal(await at.ear('ear.asked'), 0);
   assert.equal(await at.bubble.count(), 0);
 
@@ -219,10 +220,11 @@ test('whatever ends a take closes the microphone', async t => {
     'the page unloaded': () => at.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide'))),
     'nothing said': () => at.set({ state: 'nothing' }),
     'the longest take': () => at.set({ state: 'full' }),
+    'an error of the engine': () => at.set({ feedFails: 'Listening stopped. Try again.' }),
     'the microphone pulled out': () => at.page.evaluate(() => window.ear.tracks.at(-1).dispatchEvent(new Event('ended'))),
   };
   for (const [way, leave] of Object.entries(ways)) {
-    await at.set({ state: 'talking', words: '' });
+    await at.set({ state: 'talking', words: '', feedFails: null });
     if (await at.bubble.count() === 0) await at.called();
     await at.mic('Talk').click();
     await at.listening();
@@ -244,6 +246,38 @@ test('whatever ends a take closes the microphone', async t => {
   await at.page.keyboard.up('Space');
   assert.deepEqual(await at.calls('agent_send'), []);
   assert.deepEqual(at.problems, []);
+});
+
+test('another page or another chat closes the microphone of Ask', async t => {
+  const at = await open(t, { view: 'ask' });
+  const row = at.page.getByTestId('composer-dictate');
+  const leaves = {
+    'another page': async () => { await at.go('tasks'); await at.page.locator('[data-ask-body]').waitFor(); },
+    'another chat': () => at.page.keyboard.press('Control+n'),
+  };
+  for (const [way, leave] of Object.entries(leaves)) {
+    await at.go('ask');
+    await row.click();
+    await at.listening(at.page);
+    await leave();
+    await at.dark(way);
+  }
+  await at.page.waitForTimeout(SENT);
+  assert.deepEqual(await at.calls('agent_send'), []);
+  assert.deepEqual(at.problems, []);
+});
+
+test('cut off at the longest take, the words wait for a press', async t => {
+  const at = await open(t);
+  await at.called();
+  await at.mic('Talk').click();
+  await at.listening();
+  await at.set({ state: 'full' });
+  await at.dark('the longest take');
+  await at.mic('Talk').waitFor();
+  await at.page.waitForTimeout(SENT);
+  assert.equal(await at.box.inputValue(), 'What is due this week?');
+  assert.deepEqual(await at.calls('agent_send'), []);
 });
 
 test('left while the system asks: allowed late, the microphone is closed at once', async t => {
@@ -420,11 +454,13 @@ test('a spoken question is answered aloud, a typed one is not, and talking makes
 test('an answer that arrives while the user talks waits until they are done', async t => {
   const at = await open(t, { speakAnswers: true });
   await at.called();
+  await at.mic('Talk').click();
+  await at.listening();
+  // The answer begins during the take: what was asked before it is quiet for good.
   await at.box.fill('Typed');
   await at.box.press('Enter');
   await at.page.waitForFunction(() => window.beside.calls.some(c => c[0] === 'agent_send'));
-  await at.mic('Talk').click();
-  await at.listening();
+  await at.page.waitForTimeout(200);
   await at.page.evaluate(() => window.shodh.write('Two things are due. The hall is one. '));
   await at.page.waitForTimeout(1_000);
   assert.deepEqual(await at.ear('ear.said'), []);

@@ -1,7 +1,8 @@
 /**
  * One take at a time: the microphone is opened, its sound goes to the listening model as it
- * comes, and once the user ends it the words are handed to whoever asked. Those words are sent
- * by themselves after a moment in which the user can stop it.
+ * comes, and once it ends the words are handed to whoever asked. If the user ended it, they are
+ * sent by themselves after a moment in which the user can stop it; cut off at the longest take,
+ * they wait for a press.
  *
  * Whatever ends a take, its microphone is closed: `Take.over` is the microphone's only life.
  *
@@ -77,7 +78,7 @@ export class MicrophoneError extends Error {
 
 /** Who the user talks to: a message box. */
 export interface Listener {
-  /** The words: into the box. True: they go by themselves in a moment. */
+  /** The words: into the box. True: they may go by themselves, as they do if the user ended the take. */
   words: (words: string) => boolean;
   send: () => void;
   trouble: (trouble: Trouble) => void;
@@ -177,7 +178,7 @@ export class Takes {
     const { take } = this;
     if (!take) return;
     if (this.state.phase === 'opening') this.cancel();
-    else if (this.state.phase === 'listening') void this.hear(take);
+    else if (this.state.phase === 'listening') void this.hear(take, true);
   }
 
   /** Drop the take. Words that are in the box already stay there and are not sent. */
@@ -280,7 +281,8 @@ export class Takes {
           take.waiting = [];
         }
         if (this.state.phase !== 'listening') continue;
-        if (take.full || (ENDS_BY_ITSELF && state === 'ended')) void this.hear(take);
+        if (take.full) void this.hear(take, false);
+        else if (ENDS_BY_ITSELF && state === 'ended') void this.hear(take, true);
         else if (state === 'nothing') {
           this.cancel();
           take.listener.trouble({ kind: 'nothing' });
@@ -291,7 +293,8 @@ export class Takes {
     }
   }
 
-  private async hear(take: Take): Promise<void> {
+  /** `said`: the user has said it all, and was not cut off. */
+  private async hear(take: Take, said: boolean): Promise<void> {
     const { begun, microphone } = take;
     if (!begun || !microphone) return;
     const over = () => this.take !== take;
@@ -312,7 +315,7 @@ export class Takes {
       this.show('sending', take);
       const goes = take.listener.words(heard.words);
       if (over()) return;
-      if (!goes) {
+      if (!goes || !said) {
         this.settle(take);
         return;
       }

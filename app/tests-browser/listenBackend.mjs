@@ -47,12 +47,15 @@ export function listenBackend({ platform = 'Win32', installed = true, voice = tr
     if (ear.refuse) throw ear.refuse;
     take += 1;
     over = false;
+    // As Rust's `voice_commands::hush`: Shodh stops talking.
+    emit('voice-quiet', null);
     Object.assign(ear.heard, { samples: 0 });
     return { id: take, sampleRate: 16000, longestSeconds: 60, mostBytes: 128000 };
   };
   commands.feed_listening = (bytes, options) => {
     if (!(bytes instanceof Uint8Array)) throw new Error('not raw bytes');
     if (over || Number(options.headers['listening-take']) !== take) throw 'listening_take_over';
+    if (ear.feedFails) throw ear.feedFails;
     const { heard } = ear;
     if (Number(options.headers['listening-at']) !== heard.samples) { heard.inOrder = false; throw 'listening_out_of_order'; }
     const samples = new Float32Array(bytes.slice().buffer);

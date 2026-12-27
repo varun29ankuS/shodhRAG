@@ -159,7 +159,7 @@ test('one piece at a time, in order, and none too large', async () => {
   assert.equal(next, 80_000);
 });
 
-test('a pause does not end it, and a full take ends also after one', async () => {
+test('a pause does not end it; a full take ends also after one, and its words wait for a press', async () => {
   assert.equal(ENDS_BY_ITSELF, false);
   // The engine goes on saying "ended" once the user has paused, also when it takes no more.
   const most = BEGUN.sampleRate * BEGUN.longestSeconds;
@@ -169,7 +169,9 @@ test('a pause does not end it, and a full take ends also after one', async () =>
   assert.equal(at.phase(), 'listening');
   await at.hear(20_000);
   await turn();
-  assert.equal(at.phase(), 'sending');
+  assert.equal(at.phase(), 'idle');
+  assert.deepEqual(at.said, ['Book the hall']);
+  assert.equal(at.sent(), 0);
   assert.ok(at.dark());
   await at.hear(16_000);
   assert.equal(at.fed.at(-1)?.at, 59 * 16_000, 'nothing is sent after it is full');
@@ -180,7 +182,9 @@ test('full by the engine’s own word ends it too', async () => {
   await at.begin();
   await at.hear();
   await turn();
-  assert.equal(at.phase(), 'sending');
+  assert.equal(at.phase(), 'idle');
+  assert.deepEqual(at.said, ['Book the hall']);
+  assert.equal(at.sent(), 0);
 });
 
 test('nothing said: closed, dropped and told once', async () => {

@@ -11,7 +11,7 @@ import { overlaps } from '../../lib/dockPlacement';
 import type { Box, Point } from '../../lib/dockPlacement';
 import { REVEAL_WAIT_MS } from '../../lib/agentHighlight';
 import type { Manner, Mood, Walker } from '../../lib/walk/walker';
-import { MARGIN, placeAtHome, placeBubble } from './place';
+import { BODY, MARGIN, bodyAt, placeAtHome, placeBubble } from './place';
 import type { Placement, Size } from './place';
 
 /** Where it stands: at the item, at its page's entry in the sidebar, or in its corner. */
@@ -63,8 +63,11 @@ const SEEN = 18;
 /** The bubble goes first, then Shodh. */
 const LEAVE_MS = 130;
 const CLOSE_MS = 160;
-/** A long answer needs this much more room than the box to type in. */
-export const TALK_ROOM = 290;
+/** The answer is as high as this at most, and lower where that has no room clear of the item. */
+const TALKS = [240, 160, 100];
+/** What comes with the answer: the space around it, and its first lines growing the bubble. */
+const AROUND_TALK = 50;
+const TALK_ROOM = TALKS[0] + AROUND_TALK;
 
 function boxOf(element: Element): Box {
   const r = element.getBoundingClientRect();
@@ -204,11 +207,19 @@ export class Stage {
   /** Words were sent: room for the answer, once, so that it does not move while it is written. */
   makeRoom(): void {
     if (!this.errand || !this.open) return;
-    const size = this.size(TALK_ROOM);
-    const { bubble, side } = this.errand.place;
-    const room = windowBox();
-    const fits = side === 'over' ? bubble.y + bubble.h - size.h >= MARGIN : bubble.y + size.h <= room.h - MARGIN;
-    if (!fits) this.move(this.errand.found ? this.placeFor(this.errand.found, size) : null, size);
+    const { found, place: { bubble, side } } = this.errand;
+    const grows = (h: number) => (side === 'over' ? bubble.y + bubble.h - h >= MARGIN : bubble.y + h <= window.innerHeight - MARGIN);
+    for (const talk of TALKS) {
+      const size = this.size(talk + AROUND_TALK);
+      const stays = grows(size.h);
+      const place = stays ? null : this.placeFor(found, size);
+      if (!stays && !place) continue;
+      this.parts.bubble.style.setProperty('--talk', `${talk}px`);
+      if (place) this.move(place, size);
+      return;
+    }
+    this.parts.bubble.style.removeProperty('--talk');
+    this.move(null, this.size(TALK_ROOM));
   }
 
   /** The bubble closes, and it goes home. */
@@ -482,18 +493,22 @@ export class Stage {
     else this.move(this.placeFor(this.errand.found, size), size);
   }
 
-  /** The open bubble goes to `place`, or where it is as far as it must to be whole. */
+  /** The open bubble goes to `place`; without one it is whole and clear of Shodh, if not of the item. */
   private move(place: Placement | null, size: Size): void {
     if (!this.errand) return;
     this.parts.bubble.dataset.moves = '';
-    if (place) this.settleAt(this.asLarge(place));
-    else {
-      const { bubble, side } = this.errand.place;
-      const wanted = this.inside({ ...bubble, ...size, y: side === 'over' ? bubble.y + bubble.h - size.h : bubble.y });
-      const { h } = this.size();
-      this.errand.place = { ...this.errand.place, bubble: { ...wanted, h, y: side === 'over' ? wanted.y + wanted.h - h : wanted.y } };
-    }
+    const { feet } = this.errand.place;
+    const inside = {
+      x: Math.max(MARGIN + BODY.w / 2, Math.min(feet.x, window.innerWidth - MARGIN - BODY.w / 2)),
+      y: Math.max(MARGIN + BODY.h, Math.min(feet.y, window.innerHeight - MARGIN)),
+    };
+    this.settleAt(this.asLarge(place ?? this.beside(inside, size)));
     this.paint();
+  }
+
+  /** Whether Shodh and the bubble are in the window. */
+  private whole({ bubble, feet }: Placement): boolean {
+    return [bubble, bodyAt(feet)].every(box => box.x >= 0 && box.y >= 0 && box.x + box.w <= window.innerWidth && box.y + box.h <= window.innerHeight);
   }
 
   private watch(): void {
@@ -535,7 +550,7 @@ export class Stage {
         this.at = spot;
         this.walker?.keep(spot);
         if (this.open) this.paint();
-      } else this.move(null, this.size());
+      } else if (!this.whole(errand.place)) this.move(null, this.size());
       return;
     }
     const now = find(errand.keys);
@@ -555,10 +570,8 @@ export class Stage {
     if (dx === 0 && dy === 0 && !grew) return;
     const { place } = errand;
     const moved = { ...place, feet: { x: place.feet.x + dx, y: place.feet.y + dy }, bubble: { ...place.bubble, x: place.bubble.x + dx, y: place.bubble.y + dy } };
-    const { bubble } = moved;
-    const whole = bubble.x >= MARGIN && bubble.y >= MARGIN && bubble.x + bubble.w <= window.innerWidth - MARGIN && bubble.y + bubble.h <= window.innerHeight - MARGIN;
     delete this.parts.bubble.dataset.moves;
-    if (whole && !grew) {
+    if (this.whole(moved) && !grew) {
       errand.place = moved;
       this.at = moved.feet;
       this.walker?.keep(moved.feet);

@@ -52,7 +52,7 @@ export function Talk({ dock, begun, onOpenChat, onAsked }: TalkProps) {
           const box = event.currentTarget;
           follows.current = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOWS;
         }}
-        className={waiting ? 'max-h-24 overflow-y-auto scrollbar-thin' : 'max-h-60 overflow-y-auto scrollbar-thin'}
+        className={waiting ? 'max-h-24 overflow-y-auto scrollbar-thin' : 'max-h-[var(--talk,15rem)] overflow-y-auto scrollbar-thin'}
       >
         {transcript ? (
           <Transcript

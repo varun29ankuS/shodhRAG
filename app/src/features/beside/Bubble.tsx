@@ -30,7 +30,7 @@ function Line({ id, text, asked }: { id: string; text: string; asked: boolean })
   const words = text.split(/\s+/).filter(Boolean);
   const step = Math.min(34, WORDS_MS / words.length);
   return (
-    <p dir="auto" className={cn('m-0 min-w-0 flex-1 text-body leading-[1.45] break-words [text-align:match-parent]', asked ? 'line-clamp-2 text-shodh-text-muted' : 'font-medium text-shodh-text')}>
+    <p dir="auto" className={cn('m-0 min-w-0 flex-1 text-body leading-[1.45] break-words [text-align:-webkit-match-parent]', asked ? 'line-clamp-2 text-shodh-text-muted' : 'font-medium text-shodh-text')}>
       <span id={id} className="sr-only">{text}</span>
       <span aria-hidden="true">
         {words.map((word, i) => (

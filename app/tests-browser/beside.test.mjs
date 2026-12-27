@@ -59,6 +59,17 @@ async function open(t, { view = 'tasks', context, ...arg } = {}) {
 const apart = (a, b) => a.x + a.w <= b.x + 0.5 || b.x + b.w <= a.x + 0.5 || a.y + a.h <= b.y + 0.5 || b.y + b.h <= a.y + 0.5;
 async function sound(at) {
   await at.settled();
+  // It may still walk, or its feet settle.
+  await at.page.evaluate(() => new Promise(resolve => {
+    const frame = document.querySelector('.beside-walker');
+    let [last, still] = [null, 0];
+    const look = () => {
+      still = frame.style.transform === last ? still + 1 : 0;
+      last = frame.style.transform;
+      if (still > 20) resolve(); else requestAnimationFrame(look);
+    };
+    look();
+  }));
   const { shodh, bubble, item, window: size } = await at.places();
   for (const box of [shodh, bubble]) assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.w <= size.w && box.y + box.h <= size.h, `out of the window: ${JSON.stringify(box)}`);
   assert.ok(apart(shodh, bubble), 'the bubble is on Shodh');

@@ -62,7 +62,7 @@
     "review_run_now": { "excluded": "Starting the review is the user's; the assistant reads the current one with `task_review`." },
     "review_settings_get": { "excluded": "Shows the daily review's model help in Settings → General; a user-only setting about spending." },
     "notice_settings_get": { "excluded": "Shows Settings → General's Notices; when Shodh speaks by itself is a user-only setting." },
-    "notice_settings_set": { "excluded": "What Shodh says by itself, and when it interrupts, is the user's decision." },
+    "notice_settings_set": { "excluded": "What Shodh says by itself, when it interrupts and how it comes, is the user's decision (AGENT_DENIED: notices)." },
     "personality_get": { "excluded": "Shows Settings → General's Personality; how Shodh talks to the user is a user-only setting." },
     "personality_set": { "excluded": "How Shodh talks to the user, and what it calls them, is the user's decision." },
     "open_location_settings": { "excluded": "Opens the operating system's location settings for the user to allow Shodh; changing system settings is the user's call about their computer." },

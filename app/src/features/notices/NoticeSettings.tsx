@@ -2,21 +2,28 @@
  * Settings → General → Notices: which things Shodh says by itself, and when. Only the user
  * changes these; the assistant has no tool for them.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { SwitchRow } from '../../components/PrivacySettings';
 import { onAppSettingsChanged } from '../../lib/appSettings';
 import { cn } from '../../lib/utils';
 import { tr } from '../../i18n/tr';
 import { noticesApi } from './api';
-import { prepChoices } from './model';
-import type { NoticePrefs, NoticeSettings as Settings } from './model';
+import { ARRIVALS, parseArrival, prepChoices } from './model';
+import type { Arrival, NoticePrefs, NoticeSettings as Settings } from './model';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-shodh-surface';
 const FIELD = 'h-8 rounded-lg border border-shodh-border bg-shodh-ground px-2 text-small text-shodh-text disabled:opacity-50';
 
+const ARRIVAL_LABEL: Record<Arrival, () => string> = {
+  walk: () => tr('settings.notices.arrivalWalk'),
+  appear: () => tr('settings.notices.arrivalAppear'),
+  wait: () => tr('settings.notices.arrivalWait'),
+};
+
 export default function NoticeSettings() {
+  const arrivalId = useId();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [unread, setUnread] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -93,6 +100,20 @@ export default function NoticeSettings() {
       )}
       {settings && prefs && (
         <>
+          <div className="flex items-center justify-between gap-6">
+            <label htmlFor={arrivalId} className="min-w-0 text-body font-semibold text-shodh-text">{tr('settings.notices.arrival')}</label>
+            <select
+              id={arrivalId}
+              value={prefs.arrival}
+              disabled={saving}
+              onChange={e => save({ arrival: parseArrival(e.target.value) })}
+              className={cn(FIELD, 'shrink-0', FOCUS_RING)}
+            >
+              {ARRIVALS.map(arrival => (
+                <option key={arrival} value={arrival}>{ARRIVAL_LABEL[arrival]()}</option>
+              ))}
+            </select>
+          </div>
           <SwitchRow
             label={tr('settings.notices.brief')}
             checked={prefs.brief}

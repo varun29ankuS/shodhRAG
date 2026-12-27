@@ -641,8 +641,27 @@ pub const DEFAULT_PREP_MINUTES: u32 = 15;
 /// The longest, in minutes.
 pub const MAX_PREP_MINUTES: u32 = 120;
 
-/// What Shodh says by itself ([`crate::notices`]): a switch for each kind, and the times.
-/// User-only ([`AGENT_DENIED`]).
+/// How Shodh comes when it has something to say (Settings → General → Notices). It changes
+/// nothing of what is said.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Arrival {
+    /// It walks to what it talks about.
+    #[default]
+    Walk,
+    /// It is there at once; nothing moves across the page.
+    Appear,
+    /// It stays in its corner until it is called.
+    Wait,
+}
+
+fn known_arrival<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arrival, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// What Shodh says by itself ([`crate::notices`]): a switch for each kind, the times, and how
+/// it comes. User-only ([`AGENT_DENIED`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NoticePrefs {
@@ -663,6 +682,10 @@ pub struct NoticePrefs {
     /// Automations Shodh suggested may use a model off this computer. Off: they run with
     /// one on it, whatever the automations' model is.
     pub cloud_model: bool,
+    /// How it comes with them. A value this version does not know reads as Walk, never as a
+    /// damaged settings file.
+    #[serde(deserialize_with = "known_arrival")]
+    pub arrival: Arrival,
 }
 
 impl Default for NoticePrefs {
@@ -677,6 +700,7 @@ impl Default for NoticePrefs {
             suggestions: true,
             unread: true,
             cloud_model: false,
+            arrival: Arrival::default(),
         }
     }
 }
@@ -1043,7 +1067,7 @@ pub const AGENT_DENIED: [(&str, &str); 39] = [
     ("use_gpu", "Whether search uses the graphics card is the user's call about their computer."),
     ("automations", "The model automations use decides whose daily quota they spend and who receives what they read; only the user chooses it."),
     ("review", "The daily review's model help spends a model call every day; only the user turns it on."),
-    ("notices", "What Shodh says by itself, and when it interrupts, is the user's decision."),
+    ("notices", "What Shodh says by itself, when it interrupts and how it comes, is the user's decision."),
     ("personality", "How Shodh talks to the user, and what it calls them, is the user's decision."),
     ("library_sharing", "Library sharing decides which other apps may read the user's documents; only the user may widen that."),
     ("screen", "Screen reading is the user's to turn on, off or point at apps; the agent may not change it."),
@@ -2251,6 +2275,44 @@ mod tests {
         assert!(denied_reason("notices").is_some());
         assert!(denied_reason("notices.brief").is_some());
         assert!(SettingKey::parse("notices").is_none());
+    }
+
+    #[test]
+    fn shodh_walks_over_unless_the_user_chose_otherwise() {
+        let read = |raw: &str| serde_json::from_str::<AppSettings>(raw).unwrap().notices;
+        assert_eq!(NoticePrefs::default().arrival, Arrival::Walk);
+        assert_eq!(
+            read(r#"{"notices": {"prep": false}}"#).arrival,
+            Arrival::Walk,
+            "a file from before the choice"
+        );
+        for (word, arrival) in [
+            ("walk", Arrival::Walk),
+            ("appear", Arrival::Appear),
+            ("wait", Arrival::Wait),
+        ] {
+            let prefs = NoticePrefs {
+                arrival,
+                ..NoticePrefs::default()
+            };
+            assert!(prefs.validate().is_ok());
+            let saved = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(saved["arrival"], word);
+            assert_eq!(serde_json::from_value::<NoticePrefs>(saved).unwrap(), prefs);
+        }
+        // What a later version wrote, or a hand: only the choice is lost.
+        for unknown in [r#""fly""#, "null", "3", r#"{"by": "air"}"#] {
+            let raw = format!(
+                r#"{{"seeded": true, "notices": {{"prep": false, "briefAt": "07:15", "arrival": {unknown}}}}}"#
+            );
+            let kept: AppSettings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(kept.notices.arrival, Arrival::Walk, "{unknown}");
+            assert!(kept.seeded && !kept.notices.prep, "{unknown}");
+            assert_eq!(kept.notices.brief_at, "07:15", "{unknown}");
+        }
+        assert!(denied_reason("notices.arrival").is_some());
+        assert!(SettingKey::parse("notices.arrival").is_none());
+        assert!(SettingKey::parse("arrival").is_none());
     }
 
     #[test]

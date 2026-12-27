@@ -1,7 +1,7 @@
 /** Notices: read from an Inbox item, put into words, and their settings. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evidenceLink, evidenceWords, lineUnder, noticeOf, noticeWords, parseNoticeSettings, prepChoices, suggestionForm, whenWords } from '../src/features/notices/model.ts';
+import { ARRIVALS, evidenceLink, evidenceWords, lineUnder, noticeOf, noticeWords, parseNoticeSettings, prepChoices, suggestionForm, whenWords } from '../src/features/notices/model.ts';
 import type { Evidence, NoticeFacts } from '../src/features/notices/model.ts';
 import { parseTarget } from '../src/features/agent/navigation.ts';
 import { formOf } from '../src/features/automations/model.ts';
@@ -109,12 +109,21 @@ test('evidence opens where it is, by a target the app knows', () => {
 });
 
 test('the settings are read whole, and an unusual time before a meeting stays a choice', () => {
-  const prefs = { brief: true, briefAt: '08:30', prep: true, prepMinutes: 15, clashes: true, mail: true, suggestions: true, unread: true, cloudModel: false };
+  const prefs = { brief: true, briefAt: '08:30', prep: true, prepMinutes: 15, clashes: true, mail: true, suggestions: true, unread: true, cloudModel: false, arrival: 'appear' };
   assert.deepEqual(parseNoticeSettings({ prefs, refused: 2 }), { prefs, refused: 2 });
   assert.equal(parseNoticeSettings({ prefs: { ...prefs, brief: 'yes' }, refused: 0 }), null);
   assert.equal(parseNoticeSettings(null), null);
   assert.deepEqual(prepChoices(15), [5, 10, 15, 30, 60]);
   assert.deepEqual(prepChoices(20), [5, 10, 15, 20, 30, 60]);
+});
+
+test('how Shodh comes is walking unless another known way was chosen', () => {
+  const prefs = { brief: true, briefAt: '08:30', prep: true, prepMinutes: 15, clashes: true, mail: true, suggestions: true, unread: true, cloudModel: false };
+  for (const arrival of ARRIVALS) assert.equal(parseNoticeSettings({ prefs: { ...prefs, arrival }, refused: 0 })?.prefs.arrival, arrival);
+  for (const arrival of [undefined, null, 'fly', 3]) {
+    // The other settings stay.
+    assert.deepEqual(parseNoticeSettings({ prefs: { ...prefs, prep: false, arrival }, refused: 0 })?.prefs, { ...prefs, prep: false, arrival: 'walk' });
+  }
 });
 
 test('facts of another shape are refused', () => {

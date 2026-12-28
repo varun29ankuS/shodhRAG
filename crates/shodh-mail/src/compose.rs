@@ -358,6 +358,17 @@ mod tests {
         }
     }
 
+    /// That the message says none of `hidden` and nothing about Bcc. Its own id is left out:
+    /// one random id in 170 has the letters "bcc" in it.
+    fn says_no_blind_copy(ready: &Ready, hidden: &[&str]) {
+        let sent = String::from_utf8(ready.bytes.clone()).unwrap();
+        assert_eq!(sent.matches(&ready.message_id).count(), 1);
+        let rest = sent.replace(&ready.message_id, "").to_ascii_lowercase();
+        for word in hidden.iter().chain(&["bcc"]) {
+            assert!(!rest.contains(&word.to_ascii_lowercase()), "{word}: {rest}");
+        }
+    }
+
     #[test]
     fn what_is_shown_is_read_from_the_bytes_that_are_sent() {
         let files = vec![
@@ -402,8 +413,8 @@ mod tests {
     #[test]
     fn bcc_and_this_computers_name_are_not_in_the_message() {
         let ready = build(&me(), &draft(), Vec::new()).unwrap();
+        says_no_blind_copy(&ready, &["hidden@example.net", "Secret"]);
         let text = String::from_utf8(ready.bytes).unwrap();
-        assert!(!text.contains("hidden@example.net") && !text.to_ascii_lowercase().contains("bcc"));
         assert!(text.contains("@example.com>"));
         assert!(!text.contains("localhost"));
     }
@@ -522,7 +533,7 @@ mod tests {
         };
         let ready = build(&from, &draft, Vec::new()).unwrap();
         let sent = String::from_utf8(ready.bytes.clone()).unwrap();
-        assert!(!sent.contains("meera") && !sent.to_ascii_lowercase().contains("bcc"));
+        says_no_blind_copy(&ready, &["meera", "dev"]);
         let kept = String::from_utf8(ready.for_drafts()).unwrap();
         assert_eq!(
             kept,

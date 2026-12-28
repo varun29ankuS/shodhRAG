@@ -158,3 +158,18 @@ test('it stands on no control while it can stand elsewhere, and before one rathe
   assert.equal(overlaps(bodyAt(other.feet), there), false);
   assert.deepEqual(placeBubble(item, size, area, false, [], [area]), free);
 });
+
+test('a place that will not do is passed over for the next, either way of reading, and only then is there none', () => {
+  const item = { x: 632, y: 388, w: 16, h: 24 };
+  for (const rtl of [false, true]) {
+    const first = placeBubble(item, BUBBLE, WINDOW, rtl)!;
+    const seen: Placement[] = [];
+    const next = placeBubble(item, BUBBLE, WINDOW, rtl, [], [], at => seen.push(at) > 1);
+    sound(item, WINDOW, next, 'next');
+    // It is asked about the places as they would be used.
+    assert.deepEqual(seen[0], first);
+    assert.deepEqual(seen[1], next);
+    assert.notDeepEqual(next, first);
+    assert.equal(placeBubble(item, BUBBLE, WINDOW, rtl, [], [], () => false), null);
+  }
+});

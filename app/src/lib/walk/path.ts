@@ -137,3 +137,8 @@ export const LEAP = 0.4;
 export function hopHeight(from: Spot, to: Spot): number {
   return Math.min(20 + Math.abs(to.y - from.y) * 0.12, Math.max(0, Math.min(from.y, to.y) - TALL - 2));
 }
+
+/** Whether it would walk through `box` on its way. */
+export function leadsThrough(way: Way, box: Spot & { w: number; h: number }): boolean {
+  return way.points.some(({ x, y }) => x + WIDE / 2 > box.x && x - WIDE / 2 < box.x + box.w && y > box.y && y - TALL < box.y + box.h);
+}

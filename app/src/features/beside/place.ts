@@ -93,7 +93,7 @@ function place(feet: readonly Point[], item: Box | null, bubble: Size, room: Box
     const body = bodyAt(spot);
     if (!free(body) || avoid.feet.some(other => overlaps(body, other))) continue;
     for (const { side, bubble: box } of bubbles(size, item ? union(item, body) : body, body, room)) {
-      if (!free(box)) continue;
+      if (!free(box) || !avoid.clear({ feet: spot, bubble: box, side })) continue;
       if (side !== 'beside') return { feet: spot, bubble: box, side };
       beside ??= { feet: spot, bubble: box, side };
     }
@@ -105,6 +105,8 @@ function place(feet: readonly Point[], item: Box | null, bubble: Size, room: Box
 interface Avoid {
   both: readonly Box[];
   feet: readonly Box[];
+  /** Whether a place will do otherwise. */
+  clear: (place: Placement) => boolean;
 }
 
 function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null, bubble: Size, area: Box, rtl: boolean, avoid: Avoid): Placement | null {
@@ -112,8 +114,9 @@ function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null
   if (!rtl) return place(feet(item, room), item, bubble, room, avoid);
   const flip = (box: Box) => mirrored(box, area);
   const flipped = item && flip(item);
-  const found = place(feet(flipped, room), flipped, bubble, room, { both: avoid.both.map(flip), feet: avoid.feet.map(flip) });
-  return found && { ...found, feet: { x: area.x * 2 + area.w - found.feet.x, y: found.feet.y }, bubble: flip(found.bubble) };
+  const flipPlace = (at: Placement): Placement => ({ ...at, feet: { x: area.x * 2 + area.w - at.feet.x, y: at.feet.y }, bubble: flip(at.bubble) });
+  const found = place(feet(flipped, room), flipped, bubble, room, { both: avoid.both.map(flip), feet: avoid.feet.map(flip), clear: at => avoid.clear(flipPlace(at)) });
+  return found && flipPlace(found);
 }
 
 /**
@@ -121,22 +124,24 @@ function placed(feet: (item: Box | null, room: Box) => Point[], item: Box | null
  * in the sidebar). `avoid` is what else it may not be on: the pointer, the focused field.
  * `controls` are what Shodh does not stand on if it can stand elsewhere, though its bubble, like any menu, may lie over them.
  *
+ * `clear` says no to a place that will not do for another reason: its way there leads behind the bubble.
+ *
  * Null when there is no such place, or the item is scrolled out of `area`. An item partly out
  * of it is taken for what is in sight.
  */
-export function placeBubble(item: Box, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = [], controls: readonly Box[] = []): Placement | null {
+export function placeBubble(item: Box, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = [], controls: readonly Box[] = [], clear: Avoid['clear'] = () => true): Placement | null {
   const [x, y] = [Math.max(item.x, area.x), Math.max(item.y, area.y)];
   const seen = { x, y, w: Math.min(right(item), right(area)) - x, h: Math.min(bottom(item), bottom(area)) - y };
   if (seen.w <= 0 || seen.h <= 0) return null;
-  const all = { both: avoid, feet: controls };
+  const all = { both: avoid, feet: controls, clear };
   return placed((at, room) => spots(at!, room), seen, bubble, area, rtl, all)
     ?? placed((at, room) => furtherSpots(at!, room), seen, bubble, area, rtl, all)
     // Controls everywhere: it stands before one, which can still be pressed, rather than not come.
-    ?? placed((at, room) => spots(at!, room), seen, bubble, area, rtl, { both: avoid, feet: [] });
+    ?? placed((at, room) => spots(at!, room), seen, bubble, area, rtl, { both: avoid, feet: [], clear });
 }
 
 /** The bubble of Shodh standing at `feet`, about no item: at home, in its corner. Null when there is no room. */
 export function placeAtHome(feet: Point, bubble: Size, area: Box, rtl: boolean, avoid: readonly Box[] = []): Placement | null {
   const spot = rtl ? { x: area.x * 2 + area.w - feet.x, y: feet.y } : feet;
-  return placed(() => [spot], null, bubble, area, rtl, { both: avoid, feet: [] });
+  return placed(() => [spot], null, bubble, area, rtl, { both: avoid, feet: [], clear: () => true });
 }

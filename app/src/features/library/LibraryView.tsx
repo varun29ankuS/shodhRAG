@@ -23,6 +23,7 @@ import { ConceptPage } from '../research/ConceptPage';
 import type { GraphPage } from '../research/graphTypes';
 import { useNavigationTarget } from '../agent/useNavigationTarget';
 import { agentItemKey, revealAgentItem } from '../../lib/agentHighlight';
+import { folderMark } from '../beside/marks';
 import { baseName } from './fileTree';
 import type { FileNode } from './fileTree';
 import { FileBrowser } from './FileBrowser';
@@ -300,7 +301,7 @@ export function LibraryView({
               </h2>
               <ul className="grid gap-3 grid-cols-[repeat(auto-fill,minmax(300px,1fr))]">
                 {group.sources.map(source => (
-                  <li key={source.id} className="ask-rise">
+                  <li key={source.id} data-agent-item={folderMark(source.path)} className="ask-rise rounded-xl">
                     <FolderCard
                       source={source}
                       focused={source.id === focusedSourceId}

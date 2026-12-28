@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
+import { getAppSettings, onAppSettingsChanged } from '../../lib/appSettings';
+import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
 import { speech } from '../voice/voice';
+import { mayDictate } from './dictationGate';
 
 /** Minimal typing for the Web Speech API (not in TypeScript's DOM lib). */
 interface SpeechRecognitionAlternativeLike {
@@ -41,14 +44,29 @@ function getRecognitionCtor(): SpeechRecognitionCtor | null {
 /**
  * Dictation into the composer. Results replace the text typed before
  * dictation started plus the current transcript, so interim results never
- * accumulate.
+ * accumulate. The sound goes to the web view's speech service, so not in Local-only mode
+ * (`dictationGate`).
  */
 export function useVoiceInput(getText: () => string, setText: (text: string) => void) {
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  /** The settings are being read: a second press waits for the first. */
+  const askingRef = useRef(false);
+  const goneRef = useRef(false);
   const supported = getRecognitionCtor() !== null;
 
-  useEffect(() => () => recognitionRef.current?.stop(), []);
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+      recognitionRef.current?.stop();
+    };
+  }, []);
+
+  // Turned on while it listens: it stops there.
+  useEffect(() => onAppSettingsChanged(settings => {
+    if (settings.policy.localOnly) recognitionRef.current?.stop();
+  }), []);
 
   // Dictating into the composer is typing: the assistant's moves wait (lib/navigationGate).
   useEffect(() => {
@@ -56,14 +74,16 @@ export function useVoiceInput(getText: () => string, setText: (text: string) => 
     return () => typingActivity.setDictating(false);
   }, [listening]);
 
-  const toggle = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      return;
-    }
+  const start = useCallback(async () => {
     const Ctor = getRecognitionCtor();
     if (!Ctor) {
       notify.warning('Voice input is not supported on this system');
+      return;
+    }
+    const may = await mayDictate(getAppSettings);
+    if (goneRef.current) return;
+    if (may !== 'yes') {
+      notify.warning(may === 'local-only' ? tr('ask.dictation.localOnly') : tr('ask.dictation.unknown'));
       return;
     }
     // The microphone would hear the voice, not the user.
@@ -102,6 +122,25 @@ export function useVoiceInput(getText: () => string, setText: (text: string) => 
     recognition.start();
     setListening(true);
   }, [getText, setText]);
+
+  const toggle = useCallback(() => {
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+    if (askingRef.current) return;
+    askingRef.current = true;
+    start()
+      .catch(error => {
+        console.error('Dictation did not start:', error);
+        recognitionRef.current = null;
+        setListening(false);
+        notify.error(tr('ask.dictation.notStarted'));
+      })
+      .finally(() => {
+        askingRef.current = false;
+      });
+  }, [start]);
 
   return { supported, listening, toggle };
 }

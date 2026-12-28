@@ -11,13 +11,16 @@ import { parseDockAction } from '../src/lib/dockProtocol.ts';
 import { source, withoutComments } from './moduleGraph.ts';
 
 /** A target that records every call, as `name(args)`. */
-function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean } = {}) {
+function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean; takesSteer?: boolean } = {}) {
   const calls: string[] = [];
   const target: DockTarget = {
     isStreaming: state.isStreaming ?? false,
     draft: state.draft ?? '',
     send: () => calls.push('send()'),
-    steer: text => calls.push(`steer(${text})`),
+    steer: text => {
+      calls.push(`steer(${text})`);
+      return state.takesSteer ?? true;
+    },
     cancel: () => calls.push('cancel()'),
     quiet: () => calls.push('quiet()'),
     approve: (id, allow, forConversation, reviewToken) => calls.push(`approve(${id},${allow},${forConversation},${reviewToken})`),
@@ -81,13 +84,19 @@ test('send steer cancel approve reach the session', () => {
   act({ kind: 'approve', id: 'step-4', allow: false, forConversation: true, reviewToken: 'rt-1' }, target);
   assert.deepEqual(calls, [
     'send()',
-    'setDraft()',
     'steer(go left)',
+    'setDraft()',
     'cancel()',
     'quiet()',
     'approve(step-3,true,undefined,undefined)',
     'approve(step-4,false,true,rt-1)',
   ]);
+});
+
+test('words the answer does not take yet stay in the draft', () => {
+  const { target, calls } = recording({ isStreaming: true, draft: 'go left', takesSteer: false });
+  act({ kind: 'steer' }, target);
+  assert.deepEqual(calls, ['steer(go left)']);
 });
 
 test('an action while nothing is streaming cannot steer', () => {

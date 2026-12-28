@@ -31,6 +31,8 @@ export function backend() {
 
   const conversation = { id: 'chat-1', title: 'Test chat', messages: [], createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z', pinned: false, agentMode: 'ask' };
   const commands = {
+    // No click on a system notification waits: otherwise a failure message covers the corner.
+    take_notification_open: () => null,
     initialize_rag: () => null,
     ui_state_get: () => null,
     ui_state_set: () => null,

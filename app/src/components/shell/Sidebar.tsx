@@ -26,6 +26,7 @@ import { useSidebar } from '../../contexts/SidebarContext';
 import { preloadView } from './views';
 import { useTheme } from '../../contexts/ThemeContext';
 import { cn } from '../../lib/utils';
+import { agentItemKey } from '../../lib/agentItem';
 import { VIEW_TABS, VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import type { Conversation } from '../../hooks/useConversations';
@@ -479,6 +480,7 @@ function NavButton({
       type="button"
       data-nav-item=""
       data-nav-view={view}
+      data-agent-item={agentItemKey('view', view)}
       onClick={() => onNavigate(view)}
       // About to open: fetch the view's code now, so it renders on the click.
       onPointerEnter={() => preloadView(view)}

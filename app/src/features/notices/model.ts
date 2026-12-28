@@ -220,6 +220,17 @@ export interface NoticePrefs {
   unread: boolean;
   /** Suggested automations may use a model off this computer. */
   cloudModel: boolean;
+  /** How Shodh comes when it has something to say. */
+  arrival: Arrival;
+}
+
+/** `app_settings.rs::Arrival`: it walks to the item, is there at once, or waits to be called. */
+export type Arrival = 'walk' | 'appear' | 'wait';
+export const ARRIVALS: readonly Arrival[] = ['walk', 'appear', 'wait'];
+
+/** A choice this build does not know, or none, reads as the default. */
+export function parseArrival(value: unknown): Arrival {
+  return ARRIVALS.find(a => a === value) ?? 'walk';
 }
 
 /** `notices/commands.rs::NoticeSettings`. */
@@ -243,5 +254,6 @@ export function parseNoticeSettings(value: unknown): NoticeSettings | null {
   const { brief, briefAt, prep, prepMinutes, clashes, mail, suggestions, unread, cloudModel } = value.prefs;
   const switches = [brief, prep, clashes, mail, suggestions, unread, cloudModel];
   if (!switches.every(on => typeof on === 'boolean') || typeof briefAt !== 'string' || typeof prepMinutes !== 'number') return null;
-  return { prefs: value.prefs as unknown as NoticePrefs, refused: count(value.refused) };
+  const prefs = { ...value.prefs, arrival: parseArrival(value.prefs.arrival) };
+  return { prefs: prefs as unknown as NoticePrefs, refused: count(value.refused) };
 }

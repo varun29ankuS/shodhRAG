@@ -1,19 +1,17 @@
-import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Bell, Check, ExternalLink, Inbox as InboxIcon, RotateCcw, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { notify } from '../../lib/notify';
-import { removeWithUndo, undoLast } from '../../lib/undoToast';
+import { undoLast } from '../../lib/undoToast';
 import { tr } from '../../i18n/tr';
 import { relativeTime } from '../../utils/time';
 import { InfoPopover } from '../../components/ui/InfoPopover';
-import { acceptSuggestion, errorText, rejectSuggestion } from '../memory/api';
-import { pendingRejections } from '../memory/rejecting';
-import { announceApproval } from './approvalBus';
-import { approvalGuard } from '../agent/approvalGuard';
+import { errorText } from '../memory/api';
 import type { ViewTab } from '../../lib/viewTabs';
-import { NOTIFICATION_OPEN_EVENT, followNotification, openLink } from './openLink';
+import { NOTIFICATION_OPEN_EVENT, followNotification } from './openLink';
+import { useInbox } from './useInbox';
 import {
   CHOICE_LABEL,
   EMPTY_COPY,
@@ -32,18 +30,13 @@ import {
   moveSelection,
   panelNav,
   panelState,
-  parseItems,
   pointerDownCloses,
-  requestGate,
   retryButton,
   tabItems,
 } from './model';
-import type { InboxChoice, InboxItem, InboxTab, PanelNav, PrimaryAction, RequestGate, SecondaryAction } from './model';
-import { repeatDecide, repeatGet, repeatSet } from '../tasks/repeatApi';
-import { whatsNewApi } from '../whatsNew/api';
-import { automationsApi, openNewAutomation } from '../automations/api';
-import { noticesApi } from '../notices/api';
-import { lineUnder, noticeOf, noticeWords, suggestionForm } from '../notices/model';
+import type { InboxItem, InboxTab, PanelNav } from './model';
+import { PRIMARY_LABEL, SECONDARY_LABEL } from './labels';
+import { lineUnder, noticeOf, noticeWords } from '../notices/model';
 import type { Notice } from '../notices/model';
 import { NoticeDetails } from '../notices/NoticeDetails';
 import { useWindowedList } from '../../hooks/useWindowedList';
@@ -60,24 +53,12 @@ const ACTION =
 
 const CLOSED_PANEL: PanelNav = { open: false, tab: 'attention' };
 
-const PRIMARY_LABEL: Record<PrimaryAction, () => string> = { approve: () => 'Approve', accept: () => 'Accept', install: () => 'Install', yes: () => tr('shell.notices.yes') };
-const SECONDARY_LABEL: Record<SecondaryAction, () => string> = { deny: () => 'Deny', dismiss: () => 'Dismiss', no: () => tr('shell.notices.no') };
-
 /** Opened from the command palette ("Inbox"). */
 export const OPEN_INBOX_EVENT = 'shodh:open-inbox';
 
 interface InboxButtonProps {
   onNavigate: (view: ViewTab) => void;
   onOpenConversation: (id: string) => void;
-}
-
-function str(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-/** The id a notice's item carries after its prefix (`notices/mod.rs::inbox_item`). */
-function noticeId(item: InboxItem): string {
-  return item.id.replace(/^notice:/, '');
 }
 
 function targetElement(target: EventTarget | null): Element | null {
@@ -88,19 +69,15 @@ function targetElement(target: EventTarget | null): Element | null {
  * The bell in the header and its Inbox, in two tabs: Attention (what waits on the
  * user, and what stays stopped until they fix it; the bell counts these) and Info
  * (everything else). J/K move, Enter opens, A approves or accepts, D denies or
- * dismisses, U undoes the last dismissal.
+ * dismisses, U undoes the last dismissal. The items and the answers are `useInbox`'s.
  */
 export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps) {
   const [{ open, tab }, nav] = useReducer(panelNav, CLOSED_PANEL);
-  const [items, setItems] = useState<InboxItem[]>([]);
+  const inbox = useInbox();
+  const { items: visible, loaded, loadError, busy, load } = inbox;
   const [retrying, setRetrying] = useState(false);
-  const gateRef = useRef<RequestGate>(requestGate());
   const sectionRef = useRef<HTMLElement>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const [selected, setSelected] = useState<Record<InboxTab, number>>({ attention: 0, info: 0 });
-  const [busy, setBusy] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -115,23 +92,6 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
   const tabsId = useId();
   const tabId = (t: InboxTab) => `${tabsId}-${t}`;
   const tabPanelId = `${tabsId}-panel`;
-
-  // Reads overlap (several change events at once): only the latest answer is applied.
-  const load = useCallback(async () => {
-    const gate = gateRef.current;
-    const ticket = gate.begin();
-    try {
-      const listed = parseItems(await invoke<unknown>('inbox_list'));
-      if (!gate.isLatest(ticket)) return;
-      setItems(listed);
-      setLoadError(null);
-      setLoaded(true);
-    } catch (err) {
-      if (!gate.isLatest(ticket)) return;
-      setLoadError(errorText(err));
-      setLoaded(true);
-    }
-  }, []);
 
   const retry = async () => {
     setRetrying(true);
@@ -187,17 +147,6 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     if (open) focusRowRef.current = true;
   }, [open]);
 
-  // Suggestions being rejected in Settings → Memory are hidden here too.
-  const rejecting = useSyncExternalStore(pendingRejections.subscribe, pendingRejections.get);
-  const visible = useMemo(
-    () =>
-      items.filter(i => {
-        if (hidden.has(i.id)) return false;
-        const suggestionId = i.kind === 'memory' ? str(i.data.suggestionId) : null;
-        return !(suggestionId && rejecting.has(suggestionId));
-      }),
-    [items, hidden, rejecting],
-  );
   const list = useMemo(() => tabItems(visible, tab), [visible, tab]);
   const infoHasItems = useMemo(() => tabItems(visible, 'info').length > 0, [visible]);
   const counts = inboxCounts({ loaded, error: loadError, items: visible });
@@ -249,142 +198,16 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
     }
   }, [open, current?.id]);
 
-  const hide = (id: string, on: boolean) =>
-    setHidden(prev => {
-      const next = new Set(prev);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
-
   const openItem = (item: InboxItem) => {
     if (!item.link) return;
     nav({ type: 'close' });
-    openLink(item.link, item.kind, { onNavigate, onOpenConversation });
-  };
-
-  const run = async (item: InboxItem, action: () => Promise<unknown>, failure: string) => {
-    setBusy(item.id);
-    try {
-      await action();
-      await load();
-    } catch (err) {
-      notify.error(failure, { description: errorText(err) });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  // Answer an approval, and let the chat that shows the step know.
-  const decide = (item: InboxItem, approved: boolean) => {
-    const sessionId = str(item.data.sessionId);
-    const stepId = str(item.data.stepId);
-    if (!sessionId || !stepId) return;
-    void run(item, async () => {
-      await invoke('agent_approve', { sessionId, stepId, approved });
-      announceApproval({ sessionId, stepId, approved });
-    }, approved ? 'The step was not approved' : 'The step was not denied');
-  };
-
-  const primary = (item: InboxItem) => {
-    const { primary: action } = actionsFor(item);
-    // The next item moves up under the pointer: a double click answers one.
-    if (action && !approvalGuard.answer(item.id, true)) return;
-    if (action === 'approve') {
-      decide(item, true);
-    } else if (action === 'accept') {
-      const id = str(item.data.suggestionId);
-      if (id) void run(item, () => acceptSuggestion(id), 'The suggestion was not accepted');
-    } else if (action === 'install') {
-      // The scan reader is installed with the search models: only its files are missing.
-      void run(item, () => invoke('install_search_models'), 'The scan reader was not installed');
-    } else if (action === 'yes') {
-      void run(item, () => noticesApi.accept(noticeId(item)), tr('shell.notices.notDone'));
-    }
+    inbox.open(item, { onNavigate, onOpenConversation });
   };
 
   // The suggestion in the automations' own editor; saving it there is the Yes.
   const change = (notice: Notice) => {
-    if (notice.facts.kind !== 'suggested_automation') return;
     nav({ type: 'close' });
-    openNewAutomation(suggestionForm(notice.id, notice.facts));
-  };
-
-  // Answer a repeating task's question, or resume one on hold (saving its repeat again).
-  const choose = (item: InboxItem, choice: InboxChoice) => {
-    const jobId = str(item.data.jobId);
-    const taskId = str(item.data.taskId);
-    if (choice === 'resume' && item.data.resume === 'paper_alert') {
-      if (!jobId) return;
-      void run(item, async () => {
-        await whatsNewApi.updateAlert(jobId, { enabled: true });
-      }, 'The alert was not resumed');
-      return;
-    }
-    if (choice === 'resume' && item.data.resume === 'automation') {
-      if (!jobId) return;
-      void run(item, async () => {
-        await automationsApi.resume(jobId);
-      }, 'The automation was not resumed');
-      return;
-    }
-    if (choice === 'resume' && item.data.resume === 'folder_watch') {
-      const sourceId = str(item.data.sourceId);
-      if (!sourceId) return;
-      void run(item, async () => {
-        await whatsNewApi.setFolderWatch(sourceId, true);
-      }, 'The folder was not resumed');
-      return;
-    }
-    if (choice === 'resume') {
-      if (!taskId) return;
-      void run(item, async () => {
-        const view = await repeatGet(taskId);
-        if (view) await repeatSet(taskId, view.schedule);
-      }, 'The repeat was not resumed');
-      return;
-    }
-    if (!jobId) return;
-    void run(item, () => repeatDecide(jobId, choice), 'The answer was not saved');
-  };
-
-  const secondary = (item: InboxItem) => {
-    const { secondary: action } = actionsFor(item);
-    if (action === 'deny') {
-      decide(item, false);
-      return;
-    }
-    if (action === null) return;
-    const suggestionId = item.kind === 'memory' ? str(item.data.suggestionId) : null;
-    // A dismissed suggestion is still pending until the undo window ends: Settings →
-    // Memory's batch accept leaves it out meanwhile (shared ids).
-    const notice = noticeOf(item);
-    const rejection = suggestionId ? pendingRejections.around(suggestionId, () => rejectSuggestion(suggestionId)) : null;
-    removeWithUndo({
-      message: item.kind === 'memory' ? 'Suggestion dismissed' : 'Removed from the Inbox',
-      description: notice ? noticeWords(notice.facts, Date.now()).title : item.title,
-      hide: () => {
-        hide(item.id, true);
-        rejection?.hide();
-      },
-      restore: () => {
-        hide(item.id, false);
-        rejection?.restore();
-      },
-      commit: async () => {
-        if (rejection) await rejection.commit();
-        else if (item.kind === 'notice') await noticesApi.dismiss(noticeId(item));
-        else {
-          await invoke('inbox_dismiss', { id: item.id });
-          // A result dismissed here was read here: its row says what it came to.
-          const automationId = item.kind === 'automation' ? str(item.data.jobId) : null;
-          if (automationId) noticesApi.opened(automationId);
-        }
-        await load();
-        hide(item.id, false);
-      },
-      onError: err => notify.error('It was not dismissed', { description: errorText(err) }),
-    });
+    inbox.change(notice);
   };
 
   const showTab = (next: InboxTab, focus: boolean) => {
@@ -422,10 +245,10 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
       setSelected(prev => ({ ...prev, [tab]: moveSelection(prev[tab], list.length, command === 'next' ? 1 : -1) }));
     } else if (command === 'undo') {
       if (!undoLast()) notify.info('Nothing to undo');
-    } else if (current && busy === null) {
+    } else if (current && busy.size === 0) {
       if (command === 'open') openItem(current);
-      else if (command === 'primary') primary(current);
-      else secondary(current);
+      else if (command === 'primary') inbox.primary(current);
+      else inbox.secondary(current);
     }
   };
 
@@ -567,7 +390,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                   const tone = STATUS_TONE[item.status];
                   const actions = actionsFor(item);
                   const isSelected = index === selected[tab];
-                  const disabled = busy === item.id;
+                  const disabled = busy.has(item.id);
                   // An item with one-click answers opens from its row: the answers need the width.
                   const showOpen = item.link !== null && !actions.choices;
                   const review = isReviewWaiting(item);
@@ -619,7 +442,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               type="button"
                               tabIndex={isSelected ? 0 : -1}
                               disabled={disabled}
-                              onClick={() => choose(item, choice)}
+                              onClick={() => inbox.choose(item, choice)}
                               className={cn(
                                 ACTION,
                                 i === 0
@@ -636,7 +459,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               type="button"
                               tabIndex={isSelected ? 0 : -1}
                               disabled={disabled}
-                              onClick={() => primary(item)}
+                              onClick={() => inbox.primary(item)}
                               className={cn(ACTION, 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover', FOCUS_RING)}
                             >
                               <Check className="w-3.5 h-3.5" aria-hidden="true" />
@@ -659,7 +482,7 @@ export function InboxButton({ onNavigate, onOpenConversation }: InboxButtonProps
                               type="button"
                               tabIndex={isSelected ? 0 : -1}
                               disabled={disabled}
-                              onClick={() => secondary(item)}
+                              onClick={() => inbox.secondary(item)}
                               className={cn(ACTION, 'border border-shodh-border text-shodh-text-secondary hover:bg-shodh-raised-2 hover:text-shodh-text', FOCUS_RING)}
                             >
                               <X className="w-3.5 h-3.5" aria-hidden="true" />

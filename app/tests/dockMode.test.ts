@@ -24,7 +24,7 @@ test('the dock never renders a side panel the page reflows around', () => {
     assert.doesNotMatch(source, /Pin as side panel/);
   }
   // Pill and chat are one box, fixed over the page.
-  assert.match(panel, /<AskBody\s[\s\S]*?face=\{pill\}\s+panel=\{panel\}\s+\/>/);
+  assert.match(panel, /<AskBody\s[\s\S]*?face=\{standing\}\s+panel=\{panel\}\s+\/>/);
   assert.equal(panel.match(/<AskBody\b/g)?.length, 1);
   assert.match(css, /\.ask-frame \{\s*position: fixed;/);
   // The in-page chat is the fixed one.

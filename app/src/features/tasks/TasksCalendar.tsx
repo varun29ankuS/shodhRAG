@@ -565,6 +565,7 @@ function DayCell({
       <button
         type="button"
         data-day={day.key}
+        data-agent-item={agentItemKey('day', day.key)}
         tabIndex={isSelected ? 0 : -1}
         onClick={onSelect}
         onDoubleClick={onAdd}

@@ -1,7 +1,8 @@
 /**
  * "Speak answers": which answer is spoken as it is written. Only one whose beginning was seen
  * in the open chat, never one found half written after a switch, and never again once the
- * user made it quiet. Pure (`app/tests/followAnswer.test.ts`).
+ * user made it quiet. An answer to words the user spoke is spoken whatever the setting says
+ * (`aloudFor`). Pure (`app/tests/followAnswer.test.ts`).
  */
 export interface FollowInput {
   /** The chat that is shown. */
@@ -12,6 +13,8 @@ export interface FollowInput {
   speaks: boolean;
   /** What is being said now. */
   sayingKey: string | null;
+  /** The user just talked into the answer while it was written: what it says from here on is new. */
+  again?: boolean;
 }
 
 export interface FollowState {
@@ -51,6 +54,9 @@ export function followAnswer(before: FollowState, input: FollowInput): { state: 
     // A new question: whatever was said before it stops.
     silence();
     if (input.speaks && answer.text.trim() === '') following = { key: answer.key, phase: 'waiting' };
+  } else if (input.again && input.speaks && answer?.status === 'live') {
+    silence();
+    following = { key: answer.key, phase: 'waiting' };
   }
 
   if (following) {
@@ -75,4 +81,33 @@ export function followAnswer(before: FollowState, input: FollowInput): { state: 
   }
 
   return { state: { conversationId, lastKey: answer?.key ?? before.lastKey, following }, acts };
+}
+
+/** The answer to words the user spoke. */
+export interface Aloud {
+  key: string;
+  /** What it had said before they were spoken. */
+  before: string;
+}
+
+export interface Spoken {
+  /** The words the user spoke that were sent last, until their answer is found. */
+  words: string | null;
+  /** The newest answer: its key, its question, what was said into it, and its text so far. */
+  answer: { key: string; live: boolean; question: string; steers: readonly string[]; text: string } | null;
+  /** The newest answer seen before. */
+  lastKey: string | null;
+}
+
+/** The answer to the words that were spoken, once it is there; `null`: not yet; `'other'`: something else was asked. */
+export function aloudFor({ words, answer, lastKey }: Spoken): Aloud | 'other' | null {
+  if (words === null || !answer || !answer.live) return null;
+  if (answer.key !== lastKey) return answer.question.trim() === words.trim() ? { key: answer.key, before: '' } : 'other';
+  // Into a running answer the words go with what they answer before them.
+  return answer.steers.some(steer => steer.trim().endsWith(words.trim())) ? { key: answer.key, before: answer.text } : null;
+}
+
+/** What an answer says after the user spoke into it. Rewritten meanwhile, it is all new. */
+export function saidSince(text: string, before: string): string {
+  return text.startsWith(before) ? text.slice(before.length) : text;
 }

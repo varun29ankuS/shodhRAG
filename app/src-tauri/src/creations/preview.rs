@@ -40,9 +40,8 @@
 //!   may still reach the internet that way. DNS look-ahead is off.
 //! - **No devices.** `Permissions-Policy` turns off the camera, microphone,
 //!   location, clipboard, payment and every other powerful feature
-//!   ([`PERMISSIONS_POLICY`]); on Windows the window also denies every
-//!   permission request, and the guard removes media capture (macOS's
-//!   webview would grant it without asking).
+//!   ([`PERMISSIONS_POLICY`]); the window also denies every permission
+//!   request, and the guard removes media capture.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -371,8 +370,8 @@ seal(window);})();"#
 
 /// A guard against WebRTC and media capture, the channels CSP and the
 /// webview do not close by themselves. Peer connections reach STUN and TURN
-/// servers outside what CSP governs, and on macOS the webview grants every
-/// camera and microphone request without asking. The script makes the
+/// servers outside what CSP governs, and media capture is refused by the
+/// window alone ([`super::preview_window`]). The script makes the
 /// WebRTC interfaces and `navigator.mediaDevices` / `getUserMedia`
 /// undefined and unchangeable on the page's window, and on every frame
 /// window the page reaches: a frame's window is guarded when it is read

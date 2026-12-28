@@ -1,146 +1,148 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
-import { getAppSettings, onAppSettingsChanged } from '../../lib/appSettings';
+import { announce } from '../../lib/announcer';
 import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
-import { speech } from '../voice/voice';
-import { mayDictate } from './dictationGate';
+import { answerAloud, openVoiceSettings } from '../voice/voice';
+import { goByThemselves, joined, keyInTake } from '../listen/box';
+import { CAN_LISTEN, takes, useTake } from '../listen/listen';
+import type { Listener, Phase, Trouble } from '../listen/take';
 
-/** Minimal typing for the Web Speech API (not in TypeScript's DOM lib). */
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
+export interface VoiceBox {
+  text: string;
+  setText: (text: string) => void;
+  /** The chat the words are for: they never go to another. */
+  chat: string | null;
+  /** Nothing can be sent now. */
+  blocked: boolean;
+  /** Something waits for the user's yes here: spoken words then stay in the box. */
+  asks: boolean;
+  /** Sends what is in the box, as its button does. */
+  send: () => void;
+  /** Where listening is offered when it is missing: at the box, or in Settings where the box is in another window. */
+  offer: 'here' | 'settings';
 }
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
-}
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-interface SpeechRecognitionErrorEventLike {
-  error: string;
-}
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onend: (() => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-function getRecognitionCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as {
-    SpeechRecognition?: SpeechRecognitionCtor;
-    webkitSpeechRecognition?: SpeechRecognitionCtor;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+export interface VoiceInput {
+  supported: boolean;
+  phase: Phase;
+  /** The microphone's button: talk, or that was all; later, drop it. */
+  toggle: () => void;
+  begin: () => void;
+  finish: () => void;
+  cancel: () => void;
+  /** Listening is missing, and the user asked for it. */
+  offers: boolean;
+  closeOffer: () => void;
 }
 
 /**
- * Dictation into the composer. Results replace the text typed before
- * dictation started plus the current transcript, so interim results never
- * accumulate. The sound goes to the web view's speech service, so not in Local-only mode
- * (`dictationGate`).
+ * Talking into a message box. The words appear in it when the user has finished, and are sent
+ * by themselves after a moment, unless Esc, typing or another chat comes first
+ * (`listen/take.ts`). They are never more than a message: no yes, and no press.
  */
-export function useVoiceInput(getText: () => string, setText: (text: string) => void) {
-  const [listening, setListening] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  /** The settings are being read: a second press waits for the first. */
-  const askingRef = useRef(false);
-  const goneRef = useRef(false);
-  const supported = getRecognitionCtor() !== null;
+export function useVoiceInput(box: VoiceBox): VoiceInput {
+  const live = useRef(box);
+  live.current = box;
+  const [offers, setOffers] = useState(false);
+  /** What the box holds while its words are about to go. */
+  const written = useRef<string | null>(null);
+  /** Something waited for a yes at some moment of this take, also if it is over by now. */
+  const asked = useRef(false);
 
-  useEffect(() => {
-    goneRef.current = false;
-    return () => {
-      goneRef.current = true;
-      recognitionRef.current?.stop();
-    };
-  }, []);
-
-  // Turned on while it listens: it stops there.
-  useEffect(() => onAppSettingsChanged(settings => {
-    if (settings.policy.localOnly) recognitionRef.current?.stop();
+  const listener = useMemo<Listener>(() => ({
+    words: words => {
+      const { text: before, setText, blocked, asks } = live.current;
+      const text = joined(before, words);
+      written.current = text;
+      setText(text);
+      // Also when the user sends them: they asked aloud.
+      answerAloud(text);
+      announce(words);
+      return goByThemselves({ before, blocked, asks: asks || asked.current });
+    },
+    send: () => {
+      const { text, blocked, asks, send } = live.current;
+      if (text !== written.current || !goByThemselves({ before: '', blocked, asks: asks || asked.current })) return;
+      send();
+    },
+    trouble: (trouble: Trouble) => {
+      if (trouble.kind === 'notInstalled') {
+        if (live.current.offer === 'here') setOffers(true);
+        else openVoiceSettings();
+      } else if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'));
+      else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'));
+      else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'));
+      else notify.error(trouble.why ?? tr('ask.listen.failed'));
+    },
   }), []);
 
-  // Dictating into the composer is typing: the assistant's moves wait (lib/navigationGate).
-  useEffect(() => {
-    typingActivity.setDictating(listening);
-    return () => typingActivity.setDictating(false);
-  }, [listening]);
+  const take = useTake();
+  const phase: Phase = take.listener === listener ? take.phase : 'idle';
+  const active = phase !== 'idle';
 
-  const start = useCallback(async () => {
-    const Ctor = getRecognitionCtor();
-    if (!Ctor) {
-      notify.warning('Voice input is not supported on this system');
-      return;
-    }
-    const may = await mayDictate(getAppSettings);
-    if (goneRef.current) return;
-    if (may !== 'yes') {
-      notify.warning(may === 'local-only' ? tr('ask.dictation.localOnly') : tr('ask.dictation.unknown'));
-      return;
-    }
-    // The microphone would hear the voice, not the user.
-    speech.quiet();
-    const recognition = new Ctor();
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.lang = navigator.language || 'en-US';
-
-    const before = getText();
-    const base = before + (before && !before.endsWith(' ') ? ' ' : '');
-
-    recognition.onresult = event => {
-      let finalText = '';
-      let interim = '';
-      for (let i = 0; i < event.results.length; i++) {
-        const result = event.results[i];
-        if (result.isFinal) finalText += result[0].transcript;
-        else interim += result[0].transcript;
-      }
-      setText(base + (finalText || interim));
-    };
-    recognition.onend = () => {
-      recognitionRef.current = null;
-      setListening(false);
-    };
-    recognition.onerror = event => {
-      recognitionRef.current = null;
-      setListening(false);
-      if (event.error !== 'aborted' && event.error !== 'no-speech') {
-        notify.error(`Voice input failed: ${event.error}`);
-      }
-    };
-
-    recognitionRef.current = recognition;
-    recognition.start();
-    setListening(true);
-  }, [getText, setText]);
-
+  const cancel = useCallback(() => {
+    if (takes.get().listener === listener) takes.cancel();
+  }, [listener]);
+  const begin = useCallback(() => {
+    if (!CAN_LISTEN) return;
+    setOffers(false);
+    written.current = null;
+    asked.current = false;
+    takes.begin(listener);
+  }, [listener]);
+  const finish = useCallback(() => {
+    if (takes.get().listener === listener) takes.finish();
+  }, [listener]);
   const toggle = useCallback(() => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-      return;
-    }
-    if (askingRef.current) return;
-    askingRef.current = true;
-    start()
-      .catch(error => {
-        console.error('Dictation did not start:', error);
-        recognitionRef.current = null;
-        setListening(false);
-        notify.error(tr('ask.dictation.notStarted'));
-      })
-      .finally(() => {
-        askingRef.current = false;
-      });
-  }, [start]);
+    const now = takes.get();
+    if (now.listener !== listener) begin();
+    else if (now.phase === 'listening') takes.finish();
+    else takes.cancel();
+  }, [listener, begin]);
 
-  return { supported, listening, toggle };
+  useEffect(() => {
+    if (active && box.asks) asked.current = true;
+  }, [active, box.asks]);
+
+  // Another chat, or no box any more.
+  useEffect(() => cancel, [cancel, box.chat]);
+
+  // Changed by anyone, here or in the floating chat: the words are being worked on.
+  useEffect(() => {
+    if (phase === 'sending' && box.text !== written.current) cancel();
+  }, [phase, box.text, cancel]);
+
+  // Talking to the box is typing in it: the assistant's moves wait (lib/navigationGate).
+  useEffect(() => {
+    if (!active) return undefined;
+    typingActivity.setDictating(true);
+    return () => typingActivity.setDictating(false);
+  }, [active]);
+
+  // First of all who hear a key: Esc here closes no bubble, denies no step and stops no answer.
+  useEffect(() => {
+    if (!active) return undefined;
+    const inField = (target: EventTarget | null) => target instanceof Element && target.closest('textarea, input, [contenteditable="true"]') !== null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const does = keyInTake(phase, { key: event.key, composing: event.isComposing, inBox: inField(event.target) });
+      if (does === 'ignore') return;
+      cancel();
+      if (does === 'edit') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (phase === 'sending' && inField(event.target)) cancel();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [active, phase, cancel]);
+
+  const closeOffer = useCallback(() => setOffers(false), []);
+  return { supported: CAN_LISTEN, phase, toggle, begin, finish, cancel, offers, closeOffer };
 }

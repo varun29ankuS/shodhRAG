@@ -74,7 +74,7 @@ function input(messages: ChatMessage[], extra: Partial<SnapshotInput> = {}): Sna
     sideRun: null,
     readOnlyConnector: null,
     draft: '',
-    dictating: false,
+    dictating: 'idle',
     voiceSupported: true,
     speaking: false,
     open: true,
@@ -110,6 +110,7 @@ test('every action round-trips', () => {
     { kind: 'draft', text: '' },
     { kind: 'dictate', on: true },
     { kind: 'dictate', on: false },
+    { kind: 'undictate' },
     { kind: 'open', open: true },
     { kind: 'open', open: false },
     { kind: 'openInAsk' },
@@ -237,14 +238,15 @@ test('a 200-step transcript fits the relay, newest activity kept', () => {
 });
 
 test('dictation state travels in the snapshot', () => {
-  const on = snapshotOf(input([message('user', 'q')], { dictating: true, draft: 'make the logo', voiceSupported: true }));
-  assert.equal(on.dictating, true);
+  const on = snapshotOf(input([message('user', 'q')], { dictating: 'listening', draft: 'make the logo', voiceSupported: true }));
+  assert.equal(on.dictating, 'listening');
   assert.equal(on.voiceSupported, true);
   assert.equal(on.draft, 'make the logo');
   const parsed = parseDockSnapshot(JSON.parse(JSON.stringify(on)));
-  assert.equal(parsed?.dictating, true);
-  const off = snapshotOf(input([], { dictating: false, voiceSupported: false }));
-  assert.equal(off.dictating, false);
+  assert.equal(parsed?.dictating, 'listening');
+  assert.equal(parseDockSnapshot({ ...JSON.parse(JSON.stringify(on)), dictating: true }), null);
+  const off = snapshotOf(input([], { dictating: 'idle', voiceSupported: false }));
+  assert.equal(off.dictating, 'idle');
   assert.equal(off.voiceSupported, false);
   assert.equal(off.lastUser, null);
   assert.equal(off.transcript, null);

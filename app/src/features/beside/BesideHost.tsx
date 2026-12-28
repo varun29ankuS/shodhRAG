@@ -13,14 +13,19 @@ import type { Manner, createWalker } from '../../lib/walk/walker';
 import { assistantState } from '../agent/assistantState';
 import { approvalGuard } from '../agent/approvalGuard';
 import type { AttachedContext } from '../ask/imageAttachments';
+import { useVoiceInput } from '../ask/useVoiceInput';
 import { onApprovalAnswered } from '../inbox/approvalBus';
 import { openLink } from '../inbox/openLink';
 import type { LinkHost } from '../inbox/openLink';
+import { takesYes } from '../inbox/model';
 import { useInbox } from '../inbox/useInbox';
+import { CAN_LISTEN, listeningStatus, refreshListeningStatus } from '../listen/listen';
+import { useHoldSpace } from '../listen/useHoldSpace';
+import { pendingApproval } from '../agent/reducer';
 import { noticesApi } from '../notices/api';
 import type { NoticePrefs } from '../notices/model';
 import { Bubble } from './Bubble';
-import { AT_HOME, course, keepsTime, paced } from './course';
+import { AT_HOME, course, keepsTime, paced, saidOf } from './course';
 import type { Course, Pace, Subject } from './course';
 import { TYPING_MS, busyNow, onceFree, typedAt, watchTyping } from './occupied';
 import { Stage } from './stage';
@@ -44,6 +49,12 @@ function storedLog(): VisitLog {
   }
 }
 
+/** What words said to it answer: what it says, until they are talking. */
+function answeringOf({ subject, talking }: Course): AttachedContext[] {
+  const said = saidOf(subject, subject?.kind === 'visit' ? subject.visit.line : tr('shell.beside.whichFolder'));
+  return said && !talking ? [{ origin: 'notice', text: said }] : [];
+}
+
 export interface BesideHostProps {
   createWalker: typeof createWalker;
   view: ViewTab;
@@ -53,8 +64,8 @@ export interface BesideHostProps {
   chatOpen: boolean;
   /** The Library is read, and has nothing in it. */
   emptyLibrary: boolean;
-  /** Another for each time the user calls it, by a press on Shodh or the shortcut. */
-  call: { seq: number; onShodh: boolean } | null;
+  /** Another for each time the user calls it, by a press on Shodh or the shortcut, or (`toTalk`) with Space. */
+  call: { seq: number; onShodh: boolean; toTalk: boolean } | null;
   host: LinkHost;
   /** The user closed the chat, and Shodh with it; it has something to say again. */
   onWake: (() => void) | null;
@@ -65,6 +76,8 @@ export interface BesideHostProps {
   onSay: (answering: readonly AttachedContext[], taken: () => void) => void;
   onOpenChat: () => void;
   onChooseFolder: () => void;
+  /** Space is held: it comes to listen. Null where it does not come. */
+  onTalk: (() => void) | null;
 }
 
 /**
@@ -95,6 +108,8 @@ export function BesideHost(props: BesideHostProps) {
   const pace = useRef<Pace>({ at: -Infinity, gaps: [] });
   /** The answer that was there when words were sent; null: the one there is belongs to the talk. */
   const [before, setBefore] = useState<{ runId: string | null } | null>(null);
+  /** The user talks to it. */
+  const talks = useRef(false);
   const live = useRef({ props, items, loaded, prefs, now });
   live.current = { props, items, loaded, prefs, now };
 
@@ -270,12 +285,13 @@ export function BesideHost(props: BesideHostProps) {
     answered.current = call.seq;
     const { now: about, items: all } = live.current;
     if (about.phase === 'open' && about.held) {
-      dispatch({ type: 'closed' });
+      if (!call.toTalk) dispatch({ type: 'closed' });
       return;
     }
     const moment = momentOf();
     const [waits] = moment.arrival === 'wait' ? toSay(all, moment) : [];
-    const subject: Subject | null = about.phase !== 'home' ? null : waits ? { kind: 'visit', visit: waits } : moment.arrival === 'wait' && asksFolder() ? { kind: 'folder' } : null;
+    // The user has something to say, and hears first what it had only on its way.
+    const subject: Subject | null = about.phase !== 'home' || call.toTalk ? null : waits ? { kind: 'visit', visit: waits } : moment.arrival === 'wait' && asksFolder() ? { kind: 'folder' } : null;
     if (subject?.kind === 'visit') remember(visitBegan(logRef.current!, subject.visit.item, moment.now));
     setBefore(null);
     // On its way it is called off to the user: not at the item, whatever stood there last.
@@ -293,7 +309,7 @@ export function BesideHost(props: BesideHostProps) {
   }, [view]);
 
   // Answered, withdrawn, or over: here, in the Inbox or in the chat.
-  const settle = useCallback(() => dispatch({ type: 'settled', busy: live.current.props.dock.snapshot.draft.trim() !== '' }), []);
+  const settle = useCallback(() => dispatch({ type: 'settled', busy: talks.current || live.current.props.dock.snapshot.draft.trim() !== '' }), []);
   useEffect(() => {
     const { subject } = live.current.now;
     if (subject?.kind === 'visit' && !stillStands(subject.visit, items, Date.now())) settle();
@@ -350,17 +366,6 @@ export function BesideHost(props: BesideHostProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [now.phase]);
 
-  // One look for one state.
-  const state = assistantState(snapshot.transcript, snapshot.speaking).kind;
-  const mood = state === 'thinking' ? 'think' : state === 'speaking' ? 'speak' : state === 'asks' || (now.phase === 'open' && now.subject !== null) ? 'asks' : 'idle';
-  useEffect(() => stageRef.current?.mood(mood), [mood]);
-
-  const reads = now.phase === 'open' && now.talking;
-  useEffect(() => {
-    onReading(reads);
-    if (reads) stageRef.current?.makeRoom();
-  }, [reads, onReading]);
-
   const say = (answering: AttachedContext[]) => {
     const { turn } = now;
     // A running answer is steered, and goes on; a question has an answer of its own.
@@ -371,6 +376,54 @@ export function BesideHost(props: BesideHostProps) {
       dispatch({ type: 'sent' });
     });
   };
+  const about = now.phase === 'home' ? last && { ...last, phase: 'home' as const } : now;
+  const answering = answeringOf(now);
+  const blocked = dock.blockedReason !== null || (snapshot.isStreaming && snapshot.transcript?.status !== 'running');
+  const item = now.subject?.kind === 'visit' ? now.subject.visit.item : null;
+  const voice = useVoiceInput({
+    text: snapshot.draft,
+    setText: text => dock.onAction({ kind: 'draft', text }),
+    chat: snapshot.conversationId,
+    blocked,
+    asks: (snapshot.transcript !== null && pendingApproval(snapshot.transcript) !== null) || (item !== null && !now.talking && takesYes(item)),
+    send: () => say(answering),
+    offer: 'here',
+  });
+  talks.current = voice.phase !== 'idle';
+
+  // It listens only with its bubble open.
+  const { cancel } = voice;
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && now.phase !== 'open') cancel();
+    wasOpen.current = now.phase === 'open';
+  }, [now.phase, cancel]);
+  // Space is asked at once whether it can be talked into.
+  useEffect(() => {
+    if (CAN_LISTEN) refreshListeningStatus().catch(error => console.error('What listens was not read:', error));
+  }, []);
+  useHoldSpace({
+    ready: () => CAN_LISTEN && props.onTalk !== null && !chatOpen && listeningStatus()?.installed === true && !busyNow(),
+    begin: () => {
+      if (now.phase === 'open') dispatch({ type: 'taken' });
+      else props.onTalk?.();
+      voice.begin();
+    },
+    end: voice.finish,
+    drop: voice.cancel,
+  });
+
+  // One look for one state.
+  const state = assistantState(snapshot.transcript, snapshot.speaking).kind;
+  const mood = voice.phase === 'hearing' ? 'think' : voice.phase !== 'idle' ? 'idle' : state === 'thinking' ? 'think' : state === 'speaking' ? 'speak' : state === 'asks' || (now.phase === 'open' && now.subject !== null) ? 'asks' : 'idle';
+  useEffect(() => stageRef.current?.mood(mood), [mood]);
+
+  const reads = now.phase === 'open' && now.talking;
+  useEffect(() => {
+    onReading(reads);
+    if (reads) stageRef.current?.makeRoom();
+  }, [reads, onReading]);
+
   const showMe = () => {
     if (now.subject?.kind !== 'visit' || !now.subject.visit.link) return;
     const { link, item } = now.subject.visit;
@@ -390,7 +443,6 @@ export function BesideHost(props: BesideHostProps) {
     if (sessionId) remember(saidHere(logRef.current!, `approval:${sessionId}:${stepId}`));
   }, [remember]);
 
-  const about = now.phase === 'home' ? last && { ...last, phase: 'home' as const } : now;
   return (
     <>
       <div ref={frameRef} className="beside-walker z-40" data-mail-home="" data-testid="beside-walker" aria-hidden="true" style={{ visibility: 'hidden' }}>
@@ -404,7 +456,9 @@ export function BesideHost(props: BesideHostProps) {
             inbox={inbox}
             dock={dock}
             boxRef={boxRef}
-            onSay={say}
+            blocked={blocked}
+            voice={voice}
+            onSay={() => say(answering)}
             begun={before === null || (snapshot.transcript !== null && snapshot.transcript.runId !== before.runId)}
             onTaken={() => dispatch({ type: 'taken' })}
             onClose={() => dispatch({ type: 'closed' })}

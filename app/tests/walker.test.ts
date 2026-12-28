@@ -300,3 +300,27 @@ test('it is loaded on its own: nothing but its own files, and only on demand', (
     }
   }
 });
+
+test('it says beforehand whether it would walk through a box, from rest and on its way', () => {
+  const s = stage();
+  const walker = createWalker(s.frame, s.canvas, HERE);
+  for (const [to, ticks] of [[THERE, 40], [{ x: 1000, y: 120 }, Infinity]] as const) {
+    const boxes = [];
+    for (let x = 0; x < 1200; x += 100) for (let y = 0; y < 800; y += 100) boxes.push({ x, y, w: 100, h: 100 });
+    const said = boxes.map(box => walker.wouldCross(to, box));
+    walker.go(to, 'walk', () => undefined);
+    const drawn = boxes.map(() => false);
+    let n = 0;
+    for (; n < ticks && s.tick(); n += 1) {
+      const at = feet(s);
+      // Well inside, for the bounce and the lean of its body.
+      boxes.forEach((box, i) => { drawn[i] ||= at.x + 20 > box.x && at.x - 20 < box.x + 100 && at.y - 10 > box.y && at.y - 32 < box.y + 100; });
+    }
+    assert.ok(drawn.includes(true) && said.includes(false));
+    boxes.forEach((box, i) => assert.ok(!drawn[i] || said[i], `it went through ${box.x},${box.y} and had not said so`));
+  }
+  assert.equal(walker.wouldCross({ x: 1000, y: 180 }, { x: 960, y: 100, w: 80, h: 80 }), false, 'a hop');
+  walker.dispose();
+  const calm = stage({ calm: true });
+  assert.equal(createWalker(calm.frame, calm.canvas, HERE).wouldCross(THERE, { x: 0, y: 0, w: 1280, h: 860 }), false, 'it does not walk');
+});

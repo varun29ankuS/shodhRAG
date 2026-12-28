@@ -45,6 +45,7 @@ import { UserText } from './UserText';
 import { useChatSession } from './ChatSessionContext';
 import { useDraft } from './useDraft';
 import { useVoiceInput } from './useVoiceInput';
+import { LevelMark } from '../listen/LevelMark';
 import { SpeakButton } from '../voice/SpeakButton';
 import { speech, speechKey } from '../voice/voice';
 import { useSendOptions } from './useSendOptions';
@@ -122,6 +123,7 @@ const ConversationFind = lazy(() => import('./ConversationFind').then(m => ({ de
 // What needs the user, on the start screen: loads once a new chat is on screen.
 const TodayBlock = lazy(() => import('./TodayBlock').then(m => ({ default: m.TodayBlock })));
 // A cited source's document, and its viewers, load when one is first opened.
+const ListenOffer = lazy(() => import('../listen/ListenOffer'));
 const SourcePreview = lazy(() => import('./SourcePreview').then(m => ({ default: m.SourcePreview })));
 const EnhancedArtifactPanel = lazy(() => import('../../components/EnhancedArtifactPanel').then(m => ({ default: m.EnhancedArtifactPanel })));
 
@@ -760,11 +762,6 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
 
   // Kept per conversation outside this view, which unmounts on every view switch.
   const [draft, setDraft] = useDraft(session.activeConversationId);
-  // Dictation into the draft (the composer shows the microphone it is given).
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
-  const getDraft = useCallback(() => draftRef.current, []);
-  const voice = useVoiceInput(getDraft, setDraft);
   // Text read from images, sent with the next question as the user's own context.
   const attachments = useImageAttachments(session.activeConversationId);
   // The file the next question is about ("Ask about this file"): its search limit.
@@ -1186,6 +1183,17 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
     composerRef.current?.focus();
   }, [draft, setDraft, isStreaming, steer]);
 
+  // Talking into the draft (the composer shows the microphone it is given).
+  const voice = useVoiceInput({
+    text: draft,
+    setText: setDraft,
+    chat: session.activeConversationId,
+    blocked: blockedReason !== null || (isStreaming && liveTranscript?.status !== 'running'),
+    asks: waitingStepId !== null,
+    send: isStreaming ? submitSteer : submit,
+    offer: 'here',
+  });
+
   const approveWaiting = useCallback(() => {
     if (waitingStepId) approve(waitingStepId, true);
   }, [approve, waitingStepId]);
@@ -1396,6 +1404,11 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const composer = (autoFocus: boolean) => (
     <SnippetDropZone onInsert={insertContext}>
       <ControlBar />
+      {voice.offers && (
+        <Suspense fallback={null}>
+          <div className="mb-2"><ListenOffer onClose={voice.closeOffer} /></div>
+        </Suspense>
+      )}
       <AgentComposer
         id="ask-composer"
         ref={composerRef}
@@ -1422,7 +1435,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         ) : sampleApproval ? (
           <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
         ) : <MailNotice conversationId={conversationId} />}
-        voice={voice}
+        voice={{ supported: voice.supported, phase: voice.phase, toggle: voice.toggle, mark: <LevelMark /> }}
         modeControl={(
           <ModePicker
             work={modes.work}

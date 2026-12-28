@@ -25,7 +25,8 @@ before(async () => {
   server = await createServer({ server: { port: 5199, strictPort: true }, logLevel: 'error' });
   await server.listen();
   url = server.resolvedUrls.local[0];
-  browser = await chromium.launch({ channel: 'chrome' });
+  // Its microphone, for a page that may use it, is a beep once a second.
+  browser = await chromium.launch({ channel: 'chrome', args: ['--use-fake-device-for-media-stream'] });
 });
 after(async () => {
   await browser?.close();
@@ -59,9 +60,9 @@ function startAt(at) {
 
 /**
  * Opens the app over its stand-in backend, with `extra` (run in the page after it, given
- * `arg`) for what a test adds. `context` is the browser context's options.
+ * `arg`) and then `more` (pairs of the same) for what a test adds. `context` is the browser context's options.
  */
-export async function openApp(t, { context: options = {}, extra, arg, at } = {}) {
+export async function openApp(t, { context: options = {}, extra, arg, more = [], at } = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, ...options });
   context.setDefaultTimeout(15_000);
   const page = await context.newPage();
@@ -71,6 +72,7 @@ export async function openApp(t, { context: options = {}, extra, arg, at } = {})
   if (at !== undefined) await page.addInitScript(startAt, at);
   await page.addInitScript(backend);
   if (extra) await page.addInitScript(extra, arg);
+  for (const [script, given] of more) await page.addInitScript(script, given);
   await page.goto(url);
   try {
     await page.getByText('Test chat', { exact: true }).first().waitFor();

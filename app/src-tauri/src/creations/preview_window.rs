@@ -15,9 +15,10 @@
 //!   is off its traffic goes to a dead proxy and WebRTC may use no direct
 //!   UDP, so nothing it sends leaves the computer, WebRTC included
 //!   ([`browser_args`]); on Linux its web engine gets the same dead proxy;
-//! - on Windows and Linux it denies every permission request (camera,
-//!   microphone, location and the rest), and on Windows it also reports a
-//!   crashed page; macOS's webview exposes neither, so there the page guard removes media capture and the
+//! - it denies every permission request (camera, microphone, location and
+//!   the rest; macOS's webview asks for the camera and the microphone only),
+//!   and on Windows it also reports a crashed page, which macOS's webview
+//!   does not expose. The page guard removes media capture as well, and the
 //!   preview's text says what remains ([`preview::GUARD_SCRIPT`]);
 //! - the WebRTC and media guard runs before every frame's own scripts;
 //! - devtools only in debug builds.
@@ -438,16 +439,14 @@ pub struct Opening<'a> {
     pub place: Place,
 }
 
-/// The locks of Linux's web engine (WebKitGTK), which takes no browser
-/// arguments: every permission request is denied, and while the internet
-/// switch is off all its traffic goes to [`DEAD_PROXY_URL`]. A preview is
-/// private, so the engine's proxy setting is its own and never the main
-/// window's.
+/// The lock of Linux's web engine (WebKitGTK), which takes no browser
+/// arguments: while the internet switch is off all its traffic goes to
+/// [`DEAD_PROXY_URL`]. A preview is private, so the engine's proxy setting is
+/// its own and never the main window's.
 #[cfg(target_os = "linux")]
 macro_rules! lock_linux {
     ($builder:expr, $opening:expr) => {{
-        let builder = $builder
-            .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny);
+        let builder = $builder;
         match Url::parse(DEAD_PROXY_URL) {
             Ok(closed) if !$opening.network => builder.proxy_url(closed),
             _ => builder,
@@ -477,6 +476,12 @@ macro_rules! locked {
         let on_download = (app.clone(), label.clone(), blocked);
         let on_load = (app.clone(), label, loaded);
         let builder = $builder;
+        // Windows: `lock_platform`. On macOS this alone keeps the microphone,
+        // which the app has a usage text for, from an agent-built page: without
+        // it the webview grants every request.
+        #[cfg(not(windows))]
+        let builder = builder
+            .on_permission_request(|_webview, _kind| tauri::webview::PermissionResponse::Deny);
         #[cfg(target_os = "linux")]
         let builder = lock_linux!(builder, opening);
         builder

@@ -85,9 +85,9 @@ export function backend() {
     },
     unregisterCallback: id => callbacks.delete(id),
     convertFileSrc: path => path,
-    invoke: async (command, args) => {
+    invoke: async (command, args, options) => {
       if (!Object.hasOwn(commands, command)) throw new Error(`not in this test: ${command}`);
-      return commands[command](args ?? {});
+      return commands[command](args ?? {}, options);
     },
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };

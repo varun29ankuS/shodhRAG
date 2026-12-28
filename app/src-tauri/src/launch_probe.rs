@@ -236,7 +236,7 @@ fn snapshot() -> serde_json::Value {
         "sideRunLabel": null,
         "readOnlyConnector": null,
         "draft": "",
-        "dictating": false,
+        "dictating": "idle",
         "voiceSupported": false,
         "speaking": false,
         "open": true,

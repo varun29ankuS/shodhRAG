@@ -123,7 +123,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     };
   }, []);
   /** The user's last call; one made before it is loaded is answered then. */
-  const [call, setCall] = useState<{ seq: number; onShodh: boolean } | null>(null);
+  const [call, setCall] = useState<{ seq: number; onShodh: boolean; toTalk: boolean } | null>(null);
   const [waiting, setWaiting] = useState(0);
   /** The answer is being read in the bubble. */
   const [reading, setReading] = useState(false);
@@ -145,8 +145,13 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
       return;
     }
     setDismissed(false);
-    setCall(last => ({ seq: (last?.seq ?? 0) + 1, onShodh }));
+    setCall(last => ({ seq: (last?.seq ?? 0) + 1, onShodh, toTalk: false }));
   }, [beside, expand]);
+  /** Space is held: it comes to listen, and is not sent back by it. */
+  const talkToShodh = useCallback(() => {
+    setDismissed(false);
+    setCall(last => ({ seq: (last?.seq ?? 0) + 1, onShodh: false, toTalk: true }));
+  }, []);
 
   // The agent opened another view, or an answer is running off Ask: bring the
   // dock back if it was closed, as a pill, so the page is not covered unasked.
@@ -234,8 +239,8 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     sideRun,
     readOnlyConnector: readOnlySource?.connector ?? null,
     draft,
-    dictating: false,
-    // The in-page chat offers no microphone (Ask does).
+    dictating: 'idle',
+    // The in-page chat offers no microphone (Ask and the bubble do).
     voiceSupported: false,
     speaking,
     open,
@@ -332,6 +337,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
           onSay={say}
           onOpenChat={expand}
           onChooseFolder={onAddFolder}
+          onTalk={offAsk && !guided ? talkToShodh : null}
         />
       )}
     </>

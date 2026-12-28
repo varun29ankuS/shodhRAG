@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FOLLOW_START, followAnswer, unfollow } from '../src/features/voice/followAnswer.ts';
+import { FOLLOW_START, aloudFor, followAnswer, saidSince, unfollow } from '../src/features/voice/followAnswer.ts';
 import type { FollowAct, FollowInput } from '../src/features/voice/followAnswer.ts';
 
 /** Runs the rule over what the page shows, with a voice that does as it is told. */
@@ -110,4 +110,26 @@ test('the first answer of a new chat is spoken, whether the chat opens before it
   const together = page({ conversationId: null });
   together.show({ conversationId: 'new', ...answer('r1', '') });
   assert.equal(together.show(answer('r1', 'One'))[0]?.kind, 'begin');
+});
+
+test('the answer to a spoken question is found, and no other', () => {
+  const answer = { key: 'r2', live: true, question: 'What is due?', steers: [], text: '' };
+  assert.deepEqual(aloudFor({ words: 'What is due?', answer, lastKey: 'r1' }), { key: 'r2', before: '' });
+  assert.equal(aloudFor({ words: null, answer, lastKey: 'r1' }), null);
+  assert.equal(aloudFor({ words: 'What is due?', answer: { ...answer, question: 'Typed instead' }, lastKey: 'r1' }), 'other');
+  // Not there yet: the answer on screen is an earlier one.
+  assert.equal(aloudFor({ words: 'What is due?', answer: { ...answer, key: 'r1' }, lastKey: 'r1' }), null);
+  assert.equal(aloudFor({ words: 'What is due?', answer: { ...answer, live: false }, lastKey: 'r1' }), null);
+});
+
+test('talked into, an answer is spoken from there on', () => {
+  const answer = { key: 'r1', live: true, question: 'What is due?', steers: ['> The hall\n\nOnly this week'], text: 'Three things.' };
+  assert.deepEqual(aloudFor({ words: 'Only this week', answer, lastKey: 'r1' }), { key: 'r1', before: 'Three things.' });
+  assert.equal(saidSince('Three things. This week, one.', 'Three things.'), ' This week, one.');
+  assert.equal(saidSince('This week, one.', 'Three things.'), 'This week, one.');
+
+  const p = page({ speaks: false });
+  p.show({ answer: { key: 'r1', text: 'Three things.', status: 'live' } });
+  assert.deepEqual(p.show({ speaks: true, again: true, answer: { key: 'r1', text: '', status: 'live' } }), []);
+  assert.deepEqual(p.show({ again: false, answer: { key: 'r1', text: ' This', status: 'live' } }), [{ kind: 'begin', key: 'r1', text: ' This', finished: false }]);
 });

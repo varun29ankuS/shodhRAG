@@ -21,9 +21,11 @@ const MAIN_ONLY = [
   'features/code/CodeReviewContext.tsx',
   'features/agent/useAgentSession.ts',
   'features/ask/useVoiceInput.ts',
+  'features/listen/listen.ts',
+  'features/listen/microphone.ts',
 ];
 
-const MAIN_ONLY_NAMES = /\bagent_event\b|\bAGENT_EVENT\b|\bgetUserMedia\b|\bwebkitSpeechRecognition\b|\bSpeechRecognition\b|\buseVoiceInput\b/;
+const MAIN_ONLY_NAMES = /\bagent_event\b|\bAGENT_EVENT\b|\bgetUserMedia\b|\bopenMicrophone\b|\bstart_listening\b|\bwebkitSpeechRecognition\b|\bSpeechRecognition\b|\buseVoiceInput\b/;
 
 test('the transcript tree imports none of the main-only providers', () => {
   const graph = moduleGraph(TRANSCRIPT_TREE);
@@ -76,6 +78,6 @@ test('Ask keeps its microphone; the composer only shows the dictation it is give
   assert.doesNotMatch(composer, /useVoiceInput/);
   assert.match(composer, /\{voice\?\.supported && \(/);
   const ask = source('features/ask/AskView.tsx');
-  assert.match(ask, /const voice = useVoiceInput\(getDraft, setDraft\);/);
-  assert.match(ask, /voice=\{voice\}/);
+  assert.match(ask, /const voice = useVoiceInput\(\{\s*text: draft,\s*setText: setDraft,/);
+  assert.match(ask, /voice=\{\{ supported: voice\.supported, phase: voice\.phase, toggle: voice\.toggle, mark: <LevelMark \/> \}\}/);
 });

@@ -17,6 +17,8 @@ import MemorySettings from '../MemorySettings';
 import AnswerCheckSettings from '../AnswerCheckSettings';
 import TableModelSettings from '../TableModelSettings';
 import VoiceSettings from '../../features/voice/VoiceSettings';
+import ListenSettings from '../../features/listen/ListenSettings';
+import { CAN_LISTEN } from '../../features/listen/listen';
 import EvidenceTableSettings from '../EvidenceTableSettings';
 import ScanReaderSettings from '../ScanReaderSettings';
 import ToolsSettings from '../ToolsSettings';
@@ -239,6 +241,7 @@ export default function SettingsView({
                   <BackgroundSettings />
                   <ReviewSettings />
                   <VoiceSettings />
+                  {CAN_LISTEN && <ListenSettings />}
                   <NoticeSettings />
                   <PersonalitySettings />
                   {screenReadable(THIS_PLATFORM) && <ScreenSettings />}

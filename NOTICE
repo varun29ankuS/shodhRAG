@@ -251,6 +251,16 @@ https://github.com/gradium-ai/xn-ptts, ptts 0.10.2; xn 0.2.16
 Licensed under the MIT License or the Apache License, Version 2.0; used here
 under Apache-2.0, unchanged. Compiled into the app.
 
+Parakeet TDT 0.6B v2 (nvidia/parakeet-tdt-0.6b-v2), as 8-bit ONNX files
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx, commit 13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45
+By NVIDIA, licensed under the Creative Commons Attribution 4.0 International
+License (https://creativecommons.org/licenses/by/4.0/), without warranties.
+Changed from NVIDIA's model by the second page's author: converted to ONNX
+and its weights reduced to 8 bits. Not part of the installer: Shodh downloads
+those files, unchanged, when the user asks for listening
+(crates/shodh-rag/src/listen/mod.rs). NVIDIA does not endorse Shodh.
+
 xn-gemm (matrix products for xn)
 https://crates.io/crates/xn-gemm, version 0.20.2, a fork of gemm
 Copyright (c) 2021 sarah

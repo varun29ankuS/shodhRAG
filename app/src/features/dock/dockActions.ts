@@ -24,7 +24,7 @@ export interface DockTarget {
   approve: (id: string, allow: boolean, forConversation?: boolean, reviewToken?: string) => void;
   setDraft: (text: string) => void;
   /** Main's dictation into the shared draft (main holds the microphone). */
-  dictation: { listening: boolean; toggle: () => void };
+  dictation: { listening: boolean; toggle: () => void; cancel: () => void };
   setOpen: (open: boolean) => void;
   openInAsk: () => void;
   close: () => void;
@@ -71,6 +71,9 @@ export function applyDockAction(action: DockAction, target: DockTarget): void {
       target.setDraft(action.text);
       target.typed();
       return;
+    case 'undictate':
+      target.dictation.cancel();
+      break;
     case 'dictate':
       if (action.on !== target.dictation.listening) target.dictation.toggle();
       return;

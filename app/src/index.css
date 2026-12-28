@@ -594,6 +594,22 @@
   animation: beside-word 220ms var(--ease-enter) both;
 }
 
+/* How loud the user is while Shodh listens (features/listen/LevelMark.tsx sets the heights). */
+.listen-level {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+}
+
+.listen-level > span {
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+  transition: transform 90ms linear;
+}
+
 /* What it speaks of. The attribute is one React never renders (`stage.ts` sets it). */
 [data-beside-item] {
   outline: 1.5px solid var(--c-accent-text);

@@ -33,6 +33,7 @@ mod mcp;
 mod mcp_commands;
 mod memory_commands;
 mod memory_learn;
+mod microphone;
 mod model_fallback;
 mod model_picker_commands;
 mod notices;
@@ -256,6 +257,8 @@ pub fn run() {
                 voice_commands::hush(webview.app_handle());
                 // Nor does it record any more.
                 listen_commands::stop(webview.app_handle());
+                #[cfg(windows)]
+                microphone::forget_answer(webview, payload.url());
                 if let Some(maps) = webview.app_handle().try_state::<code_map_commands::CodeMapState>() {
                     let released = maps.release_all();
                     if released > 0 {
@@ -301,11 +304,16 @@ pub fn run() {
             // a startup that never shows a window says which side it stopped on.
             tracing::info!("Creating the main window");
             for config in app.config().app.windows.iter() {
-                profile::webview_defaults(tauri::WebviewWindowBuilder::from_config(
+                let window = profile::webview_defaults(tauri::WebviewWindowBuilder::from_config(
                     app.handle(),
                     config,
                 )?)
+                .on_permission_request(microphone::answer)
                 .build()?;
+                #[cfg(windows)]
+                microphone::keep_no_answer(window.as_ref());
+                #[cfg(not(windows))]
+                drop(window);
             }
             tracing::info!("Main window created");
             let startup_stores::Stores {

@@ -1238,7 +1238,7 @@ export const en = {
   "ask.listen.noMicrophone": "No microphone",
   "ask.listen.nothing": "Didn’t hear you",
   "ask.listen.one": "Listening {listening} MB",
-  "ask.listen.opening": "One moment…",
+  "ask.listen.opening": "Opening the microphone…",
   "ask.listen.ready": "Ready to listen",
   "ask.listen.readyHint": "Press the microphone",
   "ask.listen.sending": "Sending… Esc stops",

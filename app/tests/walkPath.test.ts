@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TALL, alongWay, hopHeight, near, pace, sweep } from '../src/lib/walk/path.ts';
+import { TALL, alongWay, hopHeight, leadsThrough, near, pace, sweep } from '../src/lib/walk/path.ts';
 import type { Way } from '../src/lib/walk/path.ts';
 
 const ROOMS = [{ width: 1280, height: 860 }, { width: 420, height: 600 }, { width: 2560, height: 1400 }];
@@ -113,4 +113,13 @@ test('the next line or two is a hop, and none leaves the window', () => {
   assert.ok(!near({ x: 500, y: 300 }, { x: 640, y: 340 }));
   assert.ok(hopHeight({ x: 0, y: 300 }, { x: 0, y: 340 }) > 20);
   assert.ok(hopHeight({ x: 0, y: 50 }, { x: 0, y: 90 }) + TALL <= 50);
+});
+
+test('it says when its way leads through a box, and not when the box is aside or beside where it stands', () => {
+  const to = { x: 300, y: 300 };
+  const way = sweep({ x: 1200, y: 800 }, to, ROOMS[0], -1);
+  const middle = way.points[Math.floor(way.points.length / 2)];
+  assert.ok(leadsThrough(way, { x: middle.x - 40, y: middle.y - 60, w: 80, h: 80 }));
+  assert.ok(!leadsThrough(way, { x: 20, y: 600, w: 200, h: 200 }));
+  assert.ok(!leadsThrough(way, { x: to.x - 380, y: to.y - TALL, w: 340, h: 190 }));
 });

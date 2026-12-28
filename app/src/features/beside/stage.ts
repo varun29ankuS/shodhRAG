@@ -418,10 +418,15 @@ export class Stage {
     if (!at) return this.beside(feet, this.size());
     const item = { x: at.x - 8, y: at.y - 12, w: 16, h: 24 };
     const controls = this.controlsAt(item, document);
-    // With room for an answer if there is, so that it stays where it was called.
-    for (const more of [TALK_ROOM, 0]) {
-      const place = placeBubble(item, this.size(more), windowBox(), this.rtl, [], controls);
-      if (place) return this.asLarge(place);
+    // The bubble is open while it comes: it does not walk behind it if there is another way.
+    const inSight = (place: Placement) => !this.walker?.wouldCross(place.feet, this.asLarge(place).bubble);
+    const ways = this.parts.manner() === 'walk' ? [inSight, undefined] : [undefined];
+    for (const clear of ways) {
+      // With room for an answer if there is, so that it stays where it was called.
+      for (const more of [TALK_ROOM, 0]) {
+        const place = placeBubble(item, this.size(more), windowBox(), this.rtl, [], controls, clear);
+        if (place) return this.asLarge(place);
+      }
     }
     return this.beside(feet, this.size());
   }

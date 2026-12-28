@@ -8,7 +8,7 @@
  */
 import { Figure, lively } from './figure.ts';
 import type { Mood } from './figure.ts';
-import { CROUCH, LEAP, TALL, WIDE, alongWay, hopHeight, near, pace, sweep } from './path.ts';
+import { CROUCH, LEAP, TALL, WIDE, alongWay, hopHeight, leadsThrough, near, pace, sweep } from './path.ts';
 import type { Side, Spot, Way } from './path.ts';
 
 export { TALL, WIDE };
@@ -22,6 +22,8 @@ export interface Walker {
   keep(to: Spot): void;
   /** `level`, 0 to 1, is how loud it speaks now; without it, it keeps a rhythm of its own. */
   mood(mood: Mood, level?: () => number): void;
+  /** Whether going to `to` now, on foot, would lead it through `box`. A hop is over at once and does not count. */
+  wouldCross(to: Spot, box: Spot & { w: number; h: number }): boolean;
   readonly moving: boolean;
   dispose(): void;
 }
@@ -214,22 +216,23 @@ export function createWalker(frame: HTMLElement, canvas: HTMLCanvasElement, at: 
     if (there) arrive();
   };
 
+  /** From where it is, the way it goes, to `to`. */
+  const tripTo = (to: Spot, moving: { heading: Spot; speed: number } | undefined): Trip =>
+    moving === undefined && near(spot, to)
+      ? { kind: 'hop', clock: 0, high: hopHeight(spot, to), part: 0 }
+      : { kind: 'sweep', way: sweep(spot, to, { width: window.innerWidth, height: window.innerHeight }, home(), moving), s: 0 };
+  const underWay = () => (speed > 40 ? { heading, speed } : undefined);
+
   const go: Walker['go'] = (to, manner, done) => {
     if (disposed) {
       done(false);
       return;
     }
     const older = errand;
-    const moving = speed > 40 ? { heading, speed } : undefined;
+    const moving = underWay();
     goal = { x: to.x, y: to.y };
     open = home();
-    const sweeps = moving !== undefined || !near(spot, goal);
-    const mine: Errand = {
-      done,
-      trip: sweeps
-        ? { kind: 'sweep', way: sweep(spot, goal, { width: window.innerWidth, height: window.innerHeight }, open, moving), s: 0 }
-        : { kind: 'hop', clock: 0, high: hopHeight(spot, goal), part: 0 },
-    };
+    const mine: Errand = { done, trip: tripTo(goal, moving) };
     errand = mine;
     if (!moving) speed = 0;
     older?.done(false);
@@ -297,6 +300,11 @@ export function createWalker(frame: HTMLElement, canvas: HTMLCanvasElement, at: 
       mood = next;
       if (!still()) wake();
       else if (!errand) settle();
+    },
+    wouldCross(to, box) {
+      if (disposed || still()) return false;
+      const trip = tripTo(to, underWay());
+      return trip.kind === 'sweep' && leadsThrough(trip.way, box);
     },
     get moving() {
       return errand !== null;

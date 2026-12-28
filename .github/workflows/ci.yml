@@ -1426,11 +1426,49 @@ jobs:
         working-directory: app
         run: npm test
 
-      # The app in the runner's own Chrome, with a stand-in for its backend: a click
-      # or a key answers one approval, never the next one.
-      - name: Approvals in a browser
+  # The app in the runner's own Chrome, with a stand-in for its backend: approvals, answers,
+  # visits, talking and the rest of app/tests-browser. One at a time within a part, as they
+  # measure time; Node deals the files out to the parts, each to exactly one.
+  browser:
+    name: Browser tests (${{ matrix.part }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15  # the longest part: about 7 minutes
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # npm's download cache, saved by master only (in the frontend job).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Locate the npm cache
+        id: npm-cache-dir
+        shell: bash
+        run: echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the npm cache
+        id: npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.npm-cache-dir.outputs.dir }}
+          key: npm-${{ runner.os }}-${{ hashFiles('app/package-lock.json') }}
+
+      - name: Install dependencies
         working-directory: app
-        run: npm run test:browser
+        run: npm ci
+
+      - name: Browser tests
+        working-directory: app
+        env:
+          PART: ${{ matrix.part }}
+        run: node --test --test-concurrency=1 --test-shard="${PART}/3" "tests-browser/*.test.mjs"
 
   # Memory and startup budget of the release build, on a fresh profile with
   # the search models installed (they load only when used).
@@ -3250,7 +3288,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, lint, scripts, fmt, check, test, test-app, test-app-docs, app-models, macos, macos-models, macos-app, linux, linux-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, footprint, release-builds, android]
+    needs: [changes, lint, scripts, fmt, check, test, test-app, test-app-docs, app-models, macos, macos-models, macos-app, linux, linux-app, upgrade, eval-retrieval, eval-retrieval-int8, eval-recall, frontend, browser, footprint, release-builds, android]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

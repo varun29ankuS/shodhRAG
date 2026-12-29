@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { tr } from '../../i18n/tr';
+import { ApprovalGroup, FailedApprovals } from '../agent/ApprovalGroup';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
 import { passageHits } from '../agent/citations';
 import { isLive, pendingApproval } from '../agent/reducer';
 import { Transcript } from '../agent/Transcript';
 import { Spinner } from '../agent/StepLine';
+import { useAsked } from '../agent/useAsked';
 import type { DockModel } from '../../components/shell/DockPanel';
 
 /** Closer than this to its end, the answer is followed as it is written. */
@@ -26,15 +28,23 @@ export function Talk({ dock, begun, onOpenChat, onAsked }: TalkProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
   const hits = useMemo(() => passageHits(transcript?.passages ?? []), [transcript?.passages]);
+  const asked = useAsked(transcript);
+  const listed = asked.items;
   const waiting = transcript && isLive(transcript) ? pendingApproval(transcript) : null;
   useLayoutEffect(() => {
     const box = scrollerRef.current;
     if (box && follows.current) box.scrollTop = box.scrollHeight;
   }, [transcript]);
-  const waitingId = waiting?.id ?? null;
+  // Each once, as it comes before the user.
+  const told = useRef(new Set<string>());
+  const before = listed.length > 0 ? listed.map(step => step.id).join(' ') : waiting?.id ?? '';
   useEffect(() => {
-    if (waitingId) onAsked(waitingId);
-  }, [waitingId, onAsked]);
+    for (const id of before.split(' ')) {
+      if (id === '' || told.current.has(id)) continue;
+      told.current.add(id);
+      onAsked(id);
+    }
+  }, [before, onAsked]);
   const decide = (id: string, allow: boolean, forConversation?: boolean, reviewToken?: string) => onAction({
     kind: 'approve',
     id,
@@ -44,7 +54,8 @@ export function Talk({ dock, begun, onOpenChat, onAsked }: TalkProps) {
   });
   return (
     <>
-      <div
+      {/* A list names each step in full itself. */}
+      {listed.length === 0 && <div
         ref={scrollerRef}
         role="log"
         aria-label={tr('shell.dockPanel.latestExchange')}
@@ -68,8 +79,12 @@ export function Talk({ dock, begun, onOpenChat, onAsked }: TalkProps) {
         ) : (
           <p className="m-0 flex items-center gap-2 text-small text-shodh-text-muted"><Spinner />{tr('ask.state.thinking')}</p>
         )}
-      </div>
-      {waiting?.approval && (
+      </div>}
+      {listed.length > 0 ? (
+        <div className="max-h-[45vh] overflow-y-auto scrollbar-thin">
+          <ApprovalGroup items={listed} onRemove={id => decide(id, false)} onDecide={(ids, allow) => onAction({ kind: 'approveAll', ids, allow })} compact />
+        </div>
+      ) : waiting?.approval ? (
         <div className="max-h-64 overflow-y-auto scrollbar-thin">
           <ApprovalPrompt
             key={waiting.id}
@@ -79,6 +94,8 @@ export function Talk({ dock, begun, onOpenChat, onAsked }: TalkProps) {
             plain
           />
         </div>
+      ) : asked.failed.length > 0 && (
+        <FailedApprovals steps={asked.failed} onDismiss={asked.dismissFailed} />
       )}
     </>
   );

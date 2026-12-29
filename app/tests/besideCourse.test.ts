@@ -138,3 +138,31 @@ test('a computer that misses more than one frame in a hundred does not walk, for
   assert.equal(paced(walk(200, 3), [16.7], 2000).gaps.length, 201);
   assert.equal(paced(walk(200, 3), Array(400).fill(8), 2000).gaps.length, 300);
 });
+
+const near = run(going, { type: 'arrived', turn: going.turn, clear: true, near: true });
+
+test("come for an approval of the answer being written, it stays near while that goes on, over the page's changes", () => {
+  assert.deepEqual([near.phase, near.subject, near.talking, near.near, near.held], ['open', null, true, true, false]);
+  assert.equal(near.turn, going.turn, 'it does not set out again');
+  // Answered, another asked, a page opened by the assistant: it stands where it stood.
+  assert.equal(run(near, { type: 'settled', busy: false }), near);
+  assert.equal(run(near, setOut('b')), near);
+  assert.equal(run(near, { type: 'pageChanged', at: { view: 'tasks', now: 0 } }), near);
+  assert.equal(run(near, { type: 'pageChanged', at: { view: 'ask', now: 0 } }).phase, 'home');
+  assert.equal(run(near, { type: 'closed' }).phase, 'home');
+});
+
+test('the answer over, it goes home, but not from under words being typed or an answer to them', () => {
+  assert.equal(run(near, { type: 'ended', busy: false }).phase, 'home');
+  assert.equal(run(near, { type: 'taken' }, { type: 'ended', busy: false }).phase, 'home', 'a press on the list is no wish to go on');
+  const typing = run(near, { type: 'ended', busy: true });
+  assert.deepEqual([typing.phase, typing.held, typing.near], ['open', true, false]);
+  const said = run(near, { type: 'sent' });
+  assert.equal(run(said, { type: 'ended', busy: false }), said);
+  assert.equal(run(open, { type: 'ended', busy: false }), open, 'come for something else');
+});
+
+test('called on its way to such an approval, it shows the answer with all it asks', () => {
+  const called = run(going, { type: 'called', subject: null, talking: true, own: true });
+  assert.deepEqual([called.subject, called.talking, called.held], [null, true, true]);
+});

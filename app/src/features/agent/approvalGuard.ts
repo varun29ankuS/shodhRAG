@@ -36,6 +36,21 @@ export class ApprovalGuard {
     this.answeredAt = now;
     return true;
   }
+
+  /**
+   * The same for one answer to all of `ids`. A yes counts for all of them or for none: with
+   * one among them that only just came, the list is not the one the person read.
+   */
+  answerAll(ids: readonly string[], approved: boolean): boolean {
+    const now = this.now();
+    if (approved) {
+      const since = Math.max(this.answeredAt, ...ids.map(id => this.askedAt.get(id) ?? Number.NEGATIVE_INFINITY));
+      if (now - since < APPROVAL_SETTLE_MS) return false;
+    }
+    for (const id of ids) this.askedAt.delete(id);
+    this.answeredAt = now;
+    return true;
+  }
 }
 
 /** One for the window: its chat, side chats and Inbox can each put a prompt under the pointer. */

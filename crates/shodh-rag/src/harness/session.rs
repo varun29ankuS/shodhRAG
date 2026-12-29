@@ -1353,6 +1353,8 @@ impl Inner {
             label: approval.label.clone(),
             tier: approval.tier,
             preview: approval.preview.clone(),
+            // Commands and file edits: always one click each.
+            together: false,
         });
         let decision = self.approvals.wait(&request.tool_call_id).await;
         let token_back = self.approvals.take_review_token(&request.tool_call_id);

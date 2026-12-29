@@ -113,6 +113,8 @@ export type DockAction =
   /** Stop reading the answer aloud. */
   | { kind: 'quiet' }
   | { kind: 'approve'; id: string; allow: boolean; forConversation?: boolean; reviewToken?: string }
+  /** One answer to several approvals of the answer, each named (`approvalList.ts`). */
+  | { kind: 'approveAll'; ids: string[]; allow: boolean }
   | { kind: 'draft'; text: string }
   | { kind: 'dictate'; on: boolean }
   /** Drop what is being dictated (Esc): words that are there stay, and are not sent. */
@@ -146,7 +148,7 @@ export type RuntimeOp = typeof RUNTIME_OPS[number];
 type Kind = DockAction['kind'];
 
 interface Field {
-  type: 'string' | 'boolean';
+  type: 'string' | 'boolean' | 'strings';
   optional?: true;
 }
 
@@ -157,6 +159,7 @@ const ACTION_FIELDS: Record<Kind, Record<string, Field>> = {
   cancel: {},
   quiet: {},
   approve: { id: { type: 'string' }, allow: { type: 'boolean' }, forConversation: { type: 'boolean', optional: true }, reviewToken: { type: 'string', optional: true } },
+  approveAll: { ids: { type: 'strings' }, allow: { type: 'boolean' } },
   draft: { text: { type: 'string' } },
   dictate: { on: { type: 'boolean' } },
   undictate: {},
@@ -178,6 +181,9 @@ const ACTION_FIELDS: Record<Kind, Record<string, Field>> = {
 /** An approval, review token or command id: 1 to 128 printable ASCII characters, no spaces. */
 const ID = /^[\x21-\x7e]{1,128}$/;
 
+/** The most approvals one answer may name. */
+export const MAX_APPROVALS = 100;
+
 /** The longest code block the dock may send for review (characters). */
 export const MAX_REVIEW_CHARS = 200000;
 /** The longest web address the dock may send. */
@@ -197,6 +203,10 @@ function isWebAddress(text: string): boolean {
   }
 }
 
+function isOf(type: Field['type'], value: unknown): boolean {
+  return type === 'strings' ? Array.isArray(value) && value.every(item => typeof item === 'string') : typeof value === type;
+}
+
 /** The dock's action, or null for anything that is not exactly one of `DockAction`. */
 export function parseDockAction(value: unknown): DockAction | null {
   if (!isRecord(value) || typeof value.kind !== 'string') return null;
@@ -205,7 +215,7 @@ export function parseDockAction(value: unknown): DockAction | null {
   const fields = ACTION_FIELDS[kind];
   for (const key of Object.keys(value)) {
     if (key === 'kind') continue;
-    if (!Object.prototype.hasOwnProperty.call(fields, key) || typeof value[key] !== fields[key].type) return null;
+    if (!Object.prototype.hasOwnProperty.call(fields, key) || !isOf(fields[key].type, value[key])) return null;
   }
   for (const [key, field] of Object.entries(fields)) {
     if (!field.optional && !Object.prototype.hasOwnProperty.call(value, key)) return null;
@@ -218,6 +228,11 @@ export function parseDockAction(value: unknown): DockAction | null {
       if (!ID.test(value.id as string)) return null;
       if (value.reviewToken !== undefined && !ID.test(value.reviewToken as string)) return null;
       break;
+    case 'approveAll': {
+      const ids = value.ids as string[];
+      if (ids.length === 0 || ids.length > MAX_APPROVALS || new Set(ids).size !== ids.length || !ids.every(id => ID.test(id))) return null;
+      break;
+    }
     case 'runtime':
       if (!(RUNTIME_OPS as readonly string[]).includes(value.op as string)) return null;
       break;

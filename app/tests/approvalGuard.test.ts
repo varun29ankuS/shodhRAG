@@ -39,6 +39,44 @@ test('a no always counts, and the prompt after it waits too', () => {
   assert.equal(guard.answer('b', false), true);
 });
 
+test('one yes to a list counts for all of it, or for none when one only just came', () => {
+  const { clock, guard } = clocked();
+  guard.asked('a');
+  guard.asked('b');
+  clock.now += APPROVAL_SETTLE_MS;
+  guard.asked('late');
+  assert.equal(guard.answerAll(['a', 'b', 'late'], true), false, 'nobody read the third');
+  assert.equal(guard.answerAll(['a', 'b'], true), true, 'the ones on screen when it was pressed');
+  clock.now += 200;
+  assert.equal(guard.answerAll(['late'], true), false, 'the second click');
+  assert.equal(guard.answer('late', true), false, 'also on a prompt of its own');
+  clock.now += APPROVAL_SETTLE_MS;
+  assert.equal(guard.answerAll(['late'], true), true, 'a click of its own');
+});
+
+test('a no to a list always counts, and what comes after it waits', () => {
+  const { clock, guard } = clocked();
+  guard.asked('a');
+  guard.asked('b');
+  guard.asked('mail');
+  assert.equal(guard.answerAll(['a', 'b'], false), true);
+  clock.now += 100;
+  assert.equal(guard.answer('mail', true), false);
+});
+
+test('taking one from a list starts the wait for the list that is left', () => {
+  const { clock, guard } = clocked();
+  guard.asked('a');
+  guard.asked('b');
+  guard.asked('c');
+  clock.now += 5_000;
+  assert.equal(guard.answer('a', false), true);
+  clock.now += 100;
+  assert.equal(guard.answerAll(['b', 'c'], true), false);
+  clock.now += APPROVAL_SETTLE_MS;
+  assert.equal(guard.answerAll(['b', 'c'], true), true);
+});
+
 test('a prompt this window did not see arrive can be answered', () => {
   const { guard } = clocked();
   assert.equal(guard.answer('from-the-inbox', true), true);

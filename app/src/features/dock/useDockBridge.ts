@@ -53,7 +53,7 @@ interface DockBridgeOptions {
 
 export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions): void {
   const session = useChatSession();
-  const { messages, isStreaming, navigation, steer, cancel, approve, setRuntimeInstalled, streamingConversationId, sideRun } = session;
+  const { messages, isStreaming, navigation, steer, cancel, approve, approveAll, setRuntimeInstalled, streamingConversationId, sideRun } = session;
   const conversationId = session.activeConversationId;
   const [draft, setDraft] = useDraft(conversationId);
   const draftRef = useRef(draft);
@@ -143,6 +143,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     cancel,
     quiet: () => speech.quiet(),
     approve,
+    approveAll,
     setDraft,
     dictation: { listening: voice.phase !== 'idle', toggle: voice.toggle, cancel: voice.cancel },
     setOpen,

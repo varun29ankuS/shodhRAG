@@ -45,7 +45,8 @@ export function StatusLine({ transcript, fallbackModel, compact = false, sendKey
   const step = currentStep(transcript);
 
   let hint: string | null = null;
-  if (approval) hint = approval.tier === 'write' ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny` : 'Esc to deny';
+  // One that may be in a list is not promised Enter, which answers no list; its own prompt names it.
+  if (approval) hint = approval.tier === 'write' && approval.approval?.together !== true ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny` : 'Esc to deny';
   else if (transcript.interrupting) hint = 'Interrupting…';
   else if (live) hint = 'Esc to interrupt';
 

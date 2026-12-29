@@ -70,7 +70,7 @@ const CODE_DIFF = 'codeDiff';
 const SHOWN_BY_DIFF = ['replace', 'with', 'content'];
 
 /** The preview as label/value rows (without `changes`); non-object previews become one row. */
-function previewRows(preview: unknown): Array<[string, string]> {
+export function previewRows(preview: unknown): Array<[string, string]> {
   if (isRecord(preview)) {
     return Object.entries(preview)
       // Shown as their own blocks: field changes, an instruction diff and a code diff.

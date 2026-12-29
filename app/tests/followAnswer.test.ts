@@ -133,3 +133,19 @@ test('talked into, an answer is spoken from there on', () => {
   assert.deepEqual(p.show({ speaks: true, again: true, answer: { key: 'r1', text: '', status: 'live' } }), []);
   assert.deepEqual(p.show({ again: false, answer: { key: 'r1', text: ' This', status: 'live' } }), [{ kind: 'begin', key: 'r1', text: ' This', finished: false }]);
 });
+
+test('a line about the work opens the answer’s own turn, and the answer goes on in it', () => {
+  const line = { text: 'Reading files.', asks: false };
+  const p = page();
+  p.show(answer('r1', ''));
+  assert.deepEqual(p.show({ line }), [{ kind: 'begin', key: 'r1', text: '', finished: false }, { kind: 'line', key: 'r1', line }]);
+  assert.deepEqual(p.show({ line }).at(-1), { kind: 'line', key: 'r1', line });
+  assert.deepEqual(p.show({ line: null, ...answer('r1', 'One') }), [{ kind: 'update', key: 'r1', text: 'One', finished: false }]);
+  // Told to stop talking: no line of that answer, and no word.
+  p.show({ sayingKey: null });
+  assert.deepEqual(p.show({ line }), []);
+  assert.deepEqual(p.show({ line: null, ...answer('r1', 'One. Two.', 'done') }), []);
+  const off = page({ speaks: false });
+  off.show(answer('r1', ''));
+  assert.deepEqual(off.show({ line }), [], 'an answer that is not spoken has no lines');
+});

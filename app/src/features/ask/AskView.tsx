@@ -1079,15 +1079,17 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const waitingStepId = waitingStep?.id ?? null;
   const sampleApproval = useSampleApproval();
 
-  // Esc makes the voice quiet, and denies a pending approval or else interrupts the running
-  // answer.
+  // Esc makes the voice quiet; when none is heard, it denies a pending approval or else
+  // interrupts the running answer.
   // The source preview handles Esc first (capture phase) and marks it handled.
   useEffect(() => {
     if (!isStreaming) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
+      const heard = speech.get().phase === 'speaking';
       speech.quiet();
+      if (heard) return;
       if (waitingStepId) approve(waitingStepId, false);
       else cancel();
     };

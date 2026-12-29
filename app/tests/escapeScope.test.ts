@@ -102,5 +102,6 @@ test('Esc makes the voice quiet, and only that, unless an answer is written or t
     voiceEscape({ key: 'Escape', handled: false, speaking: true, elsewhere: false, live: false, ...over });
   assert.equal(voice(), 'quiet-and-take');
   assert.equal(voice({ live: true }), 'quiet', 'the same key stops the answer');
+  assert.equal(voice({ live: true, heard: true }), 'quiet-and-take', 'heard, it is what the key is for');
   for (const over of [{ key: 'Enter' }, { handled: true }, { speaking: false }, { elsewhere: true }]) assert.equal(voice(over), 'ignore');
 });

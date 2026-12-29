@@ -4,6 +4,9 @@
  * so a long answer never queues up and going quiet loses nothing. A sentence that failed ends
  * the turn; nothing is tried again by itself.
  *
+ * While an answer has no words yet, short lines about the work are said in its turn (`line`):
+ * one at a time, and the answer's own words always come first.
+ *
  * Pure: the engine, the sound and the clock are ports (`app/tests/speech.test.ts`).
  */
 import { spokenSentences } from './spokenText.ts';
@@ -62,13 +65,29 @@ interface Running extends Turn {
   read: { text: string; finished: boolean } | null;
   /** The sentence being made. */
   utterance: Utterance | null;
+  /** A line that waits to be said. */
+  line: Line | null;
+  /** A sentence or a line was asked of the engine and is not whole yet. */
+  making: boolean;
 }
+
+/** What is said while the answer has no words yet. */
+export interface Line {
+  text: string;
+  /** It tells the user that something waits for them: said also while the answer is held. */
+  asks: boolean;
+}
+
+/** Why no further sentence begins: the assistant waits for a decision, or the user talks. */
+export type Hold = 'asks' | 'microphone';
 
 /** The next sentence is made when less than this is left to hear (seconds). */
 const AHEAD_S = 4;
 const POLL_MS = 100;
 /** How often a growing answer is read again: reading a long one takes some milliseconds. */
 const READ_MS = 250;
+/** A line is made when no more than this is left to hear, so that it is still true (seconds). */
+const LINE_AHEAD_S = 0.2;
 
 const IDLE: SpeechState = { key: null, phase: 'idle' };
 
@@ -87,7 +106,7 @@ export function stillToSay(all: readonly string[], said: readonly string[]): str
 export class Speech {
   private readonly ports: SpeechPorts;
   private turn: Running | null = null;
-  private held = false;
+  private readonly holds = new Set<Hold>();
   private state: SpeechState = IDLE;
   private readonly listeners = new Set<() => void>();
 
@@ -105,7 +124,7 @@ export class Speech {
   /** Say `turn`, instead of whatever is said now. */
   begin(turn: Turn): void {
     this.quiet();
-    const running: Running = { ...turn, said: [], queue: [], read: null, utterance: null };
+    const running: Running = { ...turn, said: [], queue: [], read: null, utterance: null, line: null, making: false };
     this.turn = running;
     this.show({ key: turn.key, phase: 'preparing' });
     void this.run(running);
@@ -124,9 +143,28 @@ export class Speech {
     turn.finished = finished;
   }
 
-  /** Begin no further sentence while `on` (the assistant waits for the user's decision). */
-  hold(on: boolean): void {
-    this.held = on;
+  /** Say `line` in the turn of the answer `key`, in place of one that still waits. */
+  line(key: string, line: Line): void {
+    const { turn } = this;
+    if (turn?.key === key && !turn.finished) turn.line = line;
+  }
+
+  /** Whether a line for the answer `key` would be said at once; one that `asks`, at the next moment. */
+  free(key: string, asks = false): boolean {
+    if (this.holds.has('microphone')) return false;
+    const { turn } = this;
+    if (!turn) return true;
+    if (turn.key !== key || turn.finished || turn.line !== null) return false;
+    return asks || (!turn.making && turn.queue.length === 0 && this.ports.player.ahead() <= LINE_AHEAD_S);
+  }
+
+  /**
+   * Begin no further sentence while `on`. For the microphone, one that is made and not heard
+   * yet waits too: it is made again when the user has finished.
+   */
+  hold(on: boolean, why: Hold = 'asks'): void {
+    if (on) this.holds.add(why);
+    else this.holds.delete(why);
   }
 
   quiet(): void {
@@ -153,40 +191,72 @@ export class Speech {
     return turn.queue[0] ?? null;
   }
 
+  /** What is said next: a line that asks for the user, the answer, and else a line. */
+  private next(turn: Running): { text: string; line: boolean } | null {
+    if (this.holds.has('microphone')) return null;
+    const { line } = turn;
+    if (line?.asks) {
+      turn.line = null;
+      return { text: line.text, line: true };
+    }
+    if (this.holds.size > 0) return null;
+    const sentence = this.nextSentence(turn);
+    if (sentence !== null || turn.finished) turn.line = null;
+    if (sentence !== null) return { text: sentence, line: false };
+    if (!line || turn.finished || this.ports.player.ahead() > LINE_AHEAD_S) return null;
+    turn.line = null;
+    return { text: line.text, line: true };
+  }
+
   private async run(turn: Running): Promise<void> {
     const { player, wait } = this.ports;
     const over = () => this.turn !== turn;
     try {
       if (!(await player.open())) throw new NoSoundError('No sound output');
       while (!over()) {
-        const sentence = this.held ? null : this.nextSentence(turn);
-        if (sentence === null) {
+        const next = this.next(turn);
+        const held = this.holds.size > 0;
+        if (next === null) {
           const left = player.ahead();
-          if (turn.finished && !this.held && left <= 0) break;
+          if (turn.finished && !held && left <= 0) break;
           if (left <= 0) this.show({ key: turn.key, phase: 'preparing' });
-          await wait(turn.finished || this.held ? POLL_MS : READ_MS);
+          await wait(turn.finished || held ? POLL_MS : READ_MS);
           continue;
         }
-        if (player.ahead() > AHEAD_S) {
-          await wait(POLL_MS);
-          continue;
+        if (!next.line) {
+          if (player.ahead() > AHEAD_S) {
+            await wait(POLL_MS);
+            continue;
+          }
+          turn.queue.shift();
+          turn.said.push(next.text);
         }
-        turn.queue.shift();
-        turn.said.push(sentence);
-        const utterance = await this.ports.say(sentence, turn.voice);
+        turn.making = true;
+        const utterance = await this.ports.say(next.text, turn.voice);
         if (over()) {
           utterance.stop();
           return;
         }
         turn.utterance = utterance;
-        for (;;) {
+        for (let heard = false; ; heard = true) {
           const sound = await utterance.next();
           if (over()) return;
           if (sound === null) break;
+          if (!heard && this.holds.has('microphone')) {
+            utterance.stop();
+            // A line is outdated by then; a sentence is said later.
+            if (!next.line) {
+              turn.said.pop();
+              turn.queue = [];
+              turn.read = null;
+            }
+            break;
+          }
           player.push(sound);
           this.show({ key: turn.key, phase: 'speaking' });
         }
         turn.utterance = null;
+        turn.making = false;
       }
       if (over()) return;
       this.turn = null;

@@ -2,18 +2,22 @@ import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { onAppSettingsChanged } from '../../lib/appSettings';
 import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/escapeScope';
-import { answerText, isLive, pendingApproval } from '../agent/reducer';
+import { answerText, isLive } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
 import { useChatSession } from '../ask/ChatSessionContext';
 import { useTake } from '../listen/listen';
 import { FOLLOW_START, aloudFor, followAnswer, saidSince, unfollow } from './followAnswer';
 import type { Aloud, FollowInput } from './followAnswer';
+import { NOTHING_TOLD, narrate, waitingFor } from './narration';
+import type { Line } from './speech';
 import {
   VOICE_CHANGED_EVENT, VOICE_QUIET_EVENT, refreshVoiceStatus, speech, speechKey, spokenAnswered, spokenWords, useSpeech, useVoiceStatus,
 } from './voice';
 
 /** A clock that jumped this much means that the computer slept. */
 const SLEPT_MS = 10_000;
+/** How often it is asked whether there is something to say about the work. */
+const NARRATE_MS = 250;
 
 function statusOf(transcript: TranscriptState): 'live' | 'stopping' | 'done' | 'stopped' {
   if (isLive(transcript)) return transcript.interrupting ? 'stopping' : 'live';
@@ -35,7 +39,7 @@ const steersOf = (transcript: TranscriptState) => transcript.blocks.flatMap(bloc
 
 /**
  * Runs the voice in the main window: speaks the open chat's new answers when the user wants
- * that or asked aloud, and makes it quiet when the user turns to something else, presses Esc, or is gone.
+ * that or asked aloud, with a word about the work until they come, and makes it quiet when the user turns to something else, presses Esc, or is gone.
  */
 export function VoiceHost(): null {
   const { messages, activeConversationId } = useChatSession();
@@ -49,11 +53,11 @@ export function VoiceHost(): null {
   const transcript = last?.role === 'assistant' ? last.transcript ?? null : null;
   const answerKey = last && transcript ? speechKey(last) : null;
   const live = transcript !== null && isLive(transcript);
-  const asks = live && transcript !== null && pendingApproval(transcript) !== null;
+  const asks = live && transcript !== null && waitingFor(transcript) !== null;
 
   const question = messages[messages.length - 2]?.content ?? '';
 
-  useEffect(() => {
+  const step = (line: Line | null) => {
     const text = transcript ? answerText(transcript) : '';
     const asked = aloudFor({
       words: spokenWords(),
@@ -70,22 +74,42 @@ export function VoiceHost(): null {
       conversationId: activeConversationId,
       answer: transcript && answerKey ? { key: answerKey, status: statusOf(transcript), text: saidSince(text, aloud?.before ?? '') } : null,
       speaks: visible && status !== null && status.installed && (status.speakAnswers || aloud !== null),
-      sayingKey,
+      sayingKey: speech.get().key,
       again: asked !== null && asked !== 'other',
+      line,
     };
     const { state, acts } = followAnswer(follow.current, input);
     follow.current = state;
     for (const act of acts) {
       if (act.kind === 'quiet') speech.quiet();
       else if (act.kind === 'begin') speech.begin({ key: act.key, text: act.text, finished: act.finished, voice: status?.voice ?? 'priya' });
+      else if (act.kind === 'line') speech.line(act.key, act.line);
       else speech.update(act.key, act.text, act.finished);
     }
-  }, [activeConversationId, transcript, answerKey, live, question, visible, status, sayingKey]);
+  };
+  const latest = useRef({ step, transcript });
+  latest.current = { step, transcript };
+  useEffect(() => latest.current.step(null), [activeConversationId, transcript, answerKey, live, question, visible, status, sayingKey]);
 
   // While it waits for the user's decision, nothing new is said over the question; nor into the
   // microphone while the user talks.
   const talks = useTake().phase !== 'idle';
-  useEffect(() => speech.hold(asks || talks), [asks, talks]);
+  useEffect(() => speech.hold(asks), [asks]);
+  useEffect(() => speech.hold(talks, 'microphone'), [talks]);
+
+  // What it does, while the answer it will speak has no words yet.
+  const told = useRef(NOTHING_TOLD);
+  useEffect(() => {
+    if (!live || answerKey === null) return undefined;
+    const timer = window.setInterval(() => {
+      const { transcript: now, step: go } = latest.current;
+      if (!now || follow.current.following?.key !== answerKey || !speech.free(answerKey, asks)) return;
+      const next = narrate(told.current, now, Date.now(), Math.random);
+      told.current = next.told;
+      if (next.line) go(next.line);
+    }, NARRATE_MS);
+    return () => window.clearInterval(timer);
+  }, [live, answerKey, asks]);
 
   // Never in the background.
   useEffect(() => {
@@ -131,6 +155,7 @@ export function VoiceHost(): null {
         key: e.key,
         handled: e.defaultPrevented,
         speaking: true,
+        heard: speech.get().phase === 'speaking',
         elsewhere: target?.closest(ESC_LOCAL_SELECTOR) != null || insideOtherDialog(target, null),
         live,
       });

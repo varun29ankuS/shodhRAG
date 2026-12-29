@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { FIELD, LATER, WAIT, openApp } from './harness.mjs';
+import { FIELD, LATER, WAIT, openApp, readToEnd } from './harness.mjs';
 import { besideBackend } from './besideBackend.mjs';
 
 /** In the page, after `besideBackend`: an answer that asks for several things at once. */
@@ -87,13 +87,9 @@ async function open(t, { context, theme = 'dark' } = {}) {
     /** Reads the list to its end, and gives the time a yes needs. */
     async read(name) {
       await card.waitFor();
-      const more = at.button('Show more');
       await page.waitForTimeout(LATER);
-      for (let i = 0; i < 20 && await more.count() > 0; i += 1) {
-        await more.click();
-        await page.waitForTimeout(100);
-      }
-      await at.button(name).waitFor();
+      // Under the list are its answers (`ANSWERS_PX`, features/agent/ApprovalGroup.tsx).
+      await readToEnd({ more: at.button('Show more'), yes: at.button(name), end: card.locator('> [aria-hidden]'), under: 46 });
       await page.waitForTimeout(LATER);
     },
     /** To another page than Ask, with Shodh in its corner. */

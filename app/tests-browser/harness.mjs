@@ -83,6 +83,29 @@ export async function openApp(t, { context: options = {}, extra, arg, more = [],
   return { page, problems };
 }
 
+/**
+ * Presses `more` until `end`, the mark under the text, is in view, `under` pixels of its
+ * scroll being covered; `yes` then stands in its place, and not before. What a press led to is
+ * read off the page: the button changes a frame or more after the scroll, so to count it says
+ * nothing, and a click on what it was waits for a button that is gone.
+ */
+export async function readToEnd({ more, yes, end, under = 0 }) {
+  const look = () => end.evaluate((mark, covered) => {
+    let scroll = mark.parentElement;
+    while (!/auto|scroll/.test(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
+    return { inView: mark.getBoundingClientRect().top <= scroll.getBoundingClientRect().bottom - covered, top: scroll.scrollTop };
+  }, under);
+  let now = await look();
+  while (!now.inView) {
+    assert.equal(await yes.count(), 0, 'a yes before the end was on screen');
+    const { top } = now;
+    await more.click();
+    now = await look();
+    assert.ok(now.top > top, '"Show more" showed no more');
+  }
+  await yes.waitFor();
+}
+
 /** Opens the app, asks a question, and leaves its answer waiting at the first of `prompts`. */
 export async function waitingAt(t, prompts, { touch = false, long = false } = {}) {
   const context = await browser.newContext({ viewport: { width: 1200, height: 1300 }, hasTouch: touch });

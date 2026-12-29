@@ -288,15 +288,16 @@ impl Transcript {
             "approval_requested" => {
                 if let Some(step) = step_mut(s, action) {
                     step.insert("status".into(), json!("awaiting_approval"));
-                    step.insert(
-                        "approval".into(),
-                        json!({
-                            "label": field(action, "label"),
-                            "tier": field(action, "tier"),
-                            "preview": field(action, "preview"),
-                            "decision": "pending",
-                        }),
-                    );
+                    let mut approval = json!({
+                        "label": field(action, "label"),
+                        "tier": field(action, "tier"),
+                        "preview": field(action, "preview"),
+                        "decision": "pending",
+                    });
+                    if action.get("together") == Some(&json!(true)) {
+                        approval["together"] = json!(true);
+                    }
+                    step.insert("approval".into(), approval);
                 }
             }
             "step_finished" => step_finished(s, action),

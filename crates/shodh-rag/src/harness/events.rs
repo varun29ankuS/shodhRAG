@@ -507,6 +507,11 @@ pub enum AgentEvent {
         label: String,
         tier: RiskTier,
         preview: serde_json::Value,
+        /// Whether the app may list this call with others of its run under one button
+        /// ([`super::tools::together`]). Decided by the registry and never part of
+        /// `preview`, which can hold the model's own arguments; left out when it may not.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        together: bool,
     },
     PlanUpdated {
         run_id: String,
@@ -741,9 +746,12 @@ mod tests {
                     label: "Creating task".into(),
                     tier: RiskTier::Write,
                     preview: json!({"title": "Pay invoice"}),
+                    together: true,
                 },
                 "approval_requested",
-                vec!["runId", "stepId", "tool", "label", "tier", "preview"],
+                vec![
+                    "runId", "stepId", "tool", "label", "tier", "preview", "together",
+                ],
             ),
             (
                 AgentEvent::PlanUpdated {

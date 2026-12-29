@@ -181,7 +181,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   ];
 
   // Keyboard inside the chat: Esc denies a pending approval or interrupts the answer; with
-  // nothing running, Esc minimises it. While an answer is read aloud it goes quiet first. It does not hold focus: Tab moves in and out freely.
+  // nothing running, Esc minimises it. While something is heard, Esc only makes it quiet. It does not hold focus: Tab moves in and out freely.
   const onPanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
@@ -191,12 +191,13 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       return;
     }
     onAction({ kind: 'quiet' });
+    if (snapshot.speaking) return;
     if (live) {
       if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
       else onAction({ kind: 'cancel' });
       return;
     }
-    if (!snapshot.speaking) onAction({ kind: 'open', open: false });
+    if (!snapshot.saying) onAction({ kind: 'open', open: false });
   };
 
   const decide = (stepId: string, approved: boolean, forConversation?: boolean, reviewToken?: string) => {
@@ -228,6 +229,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       voice={snapshot.voiceSupported
         ? { supported: true, phase: snapshot.dictating, toggle: () => onAction({ kind: 'dictate', on: snapshot.dictating === 'idle' }) }
         : undefined}
+      talking={{ on: snapshot.saying, stop: () => onAction({ kind: 'quiet' }), esc: snapshot.speaking || !live }}
       modeControl={(
         <ModePicker
           work={snapshot.work}

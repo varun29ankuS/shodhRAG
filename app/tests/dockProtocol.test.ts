@@ -77,6 +77,7 @@ function input(messages: ChatMessage[], extra: Partial<SnapshotInput> = {}): Sna
     dictating: 'idle',
     voiceSupported: true,
     speaking: false,
+    saying: false,
     open: true,
     unread: 0,
     theme: 'dark',

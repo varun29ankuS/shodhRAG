@@ -5,6 +5,7 @@ import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/es
 import { answerText, isLive } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
 import { useChatSession } from '../ask/ChatSessionContext';
+import { useConversing } from '../listen/conversing';
 import { useTake } from '../listen/listen';
 import { FOLLOW_START, aloudFor, followAnswer, saidSince, unfollow } from './followAnswer';
 import type { Aloud, FollowInput } from './followAnswer';
@@ -46,6 +47,8 @@ export function VoiceHost(): null {
   const status = useVoiceStatus();
   const { key: sayingKey } = useSpeech();
   const visible = useVisible();
+  /** The user talks with Shodh: every answer is spoken. */
+  const conversing = useConversing() !== null;
   const follow = useRef(FOLLOW_START);
   const aloudRef = useRef<Aloud | null>(null);
 
@@ -73,7 +76,7 @@ export function VoiceHost(): null {
     const input: FollowInput = {
       conversationId: activeConversationId,
       answer: transcript && answerKey ? { key: answerKey, status: statusOf(transcript), text: saidSince(text, aloud?.before ?? '') } : null,
-      speaks: visible && status !== null && status.installed && (status.speakAnswers || aloud !== null),
+      speaks: visible && status !== null && status.installed && (status.speakAnswers || conversing || aloud !== null),
       sayingKey: speech.get().key,
       again: asked !== null && asked !== 'other',
       line,
@@ -89,7 +92,18 @@ export function VoiceHost(): null {
   };
   const latest = useRef({ step, transcript });
   latest.current = { step, transcript };
-  useEffect(() => latest.current.step(null), [activeConversationId, transcript, answerKey, live, question, visible, status, sayingKey]);
+  useEffect(() => latest.current.step(null), [activeConversationId, transcript, answerKey, live, question, visible, status, conversing, sayingKey]);
+
+  // A conversation is over at once: what it asked for is not said later.
+  useEffect(() => {
+    if (!conversing) return undefined;
+    return () => {
+      follow.current = unfollow(follow.current);
+      aloudRef.current = null;
+      spokenAnswered();
+      speech.quiet();
+    };
+  }, [conversing]);
 
   // While it waits for the user's decision, nothing new is said over the question; nor into the
   // microphone while the user talks.

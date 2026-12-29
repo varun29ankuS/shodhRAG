@@ -167,14 +167,14 @@ export class Speech {
     else this.holds.delete(why);
   }
 
-  quiet(): void {
+  readonly quiet = (): void => {
     const { turn } = this;
     if (!turn) return;
     this.turn = null;
     this.ports.player.stop();
     turn.utterance?.stop();
     this.show(IDLE);
-  }
+  };
 
   private show(next: SpeechState): void {
     if (next.key === this.state.key && next.phase === this.state.phase) return;

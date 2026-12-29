@@ -56,6 +56,8 @@ export interface DockSnapshot {
   voiceSupported: boolean;
   /** An answer is being read aloud (main plays the sound). */
   speaking: boolean;
+  /** It is being read aloud, also where nothing is heard for a moment: it can be made quiet. */
+  saying: boolean;
   /** The chat is open (the panel), not minimised (the pill). */
   open: boolean;
   /** New activity while minimised. */
@@ -309,6 +311,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     && PHASES.includes(s.dictating as Phase)
     && typeof s.voiceSupported === 'boolean'
     && typeof s.speaking === 'boolean'
+    && typeof s.saying === 'boolean'
     && typeof s.open === 'boolean'
     && typeof s.unread === 'number' && Number.isFinite(s.unread) && s.unread >= 0
     && (s.theme === 'light' || s.theme === 'dark')
@@ -335,6 +338,7 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     dictating: s.dictating as Phase,
     voiceSupported: s.voiceSupported as boolean,
     speaking: s.speaking as boolean,
+    saying: s.saying as boolean,
     open: s.open as boolean,
     unread: s.unread as number,
     theme: s.theme as 'light' | 'dark',
@@ -365,6 +369,7 @@ export interface SnapshotInput {
   dictating: Phase;
   voiceSupported: boolean;
   speaking: boolean;
+  saying: boolean;
   open: boolean;
   unread: number;
   theme: 'light' | 'dark';
@@ -463,6 +468,7 @@ export function snapshotOf(input: SnapshotInput, relay = true): DockSnapshot {
     dictating: input.dictating,
     voiceSupported: input.voiceSupported,
     speaking: input.speaking,
+    saying: input.saying,
     open: input.open,
     unread: input.unread,
     theme: input.theme,

@@ -173,7 +173,9 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
   const modes = useConversationModes();
   const { model: modelLabel } = useDockModel(visible && messages.length > 0);
   const { sendKey } = useSendKey();
-  const speaking = useSpeech().phase === 'speaking';
+  const voiced = useSpeech();
+  const speaking = voiced.phase === 'speaking';
+  const saying = voiced.key !== null;
   // Each visit starts minimised; an expand or collapse made on another view
   // does not carry over.
   const open = override !== null && override.tab === activeTab && override.open;
@@ -243,6 +245,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     // The in-page chat offers no microphone (Ask and the bubble do).
     voiceSupported: false,
     speaking,
+    saying,
     open,
     unread,
     theme,
@@ -252,7 +255,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, speaking, saying, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   const onAction = (action: DockAction) => {
     switch (action.kind) {

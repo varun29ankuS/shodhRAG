@@ -10,6 +10,7 @@ import { PRIMARY_LABEL, SECONDARY_LABEL } from '../inbox/labels';
 import { actionsFor } from '../inbox/model';
 import ListenOffer from '../listen/ListenOffer';
 import { takeWords } from '../listen/takeWords';
+import { StopTalking } from '../voice/StopTalking';
 import type { Course } from './course';
 import { ReadThrough } from './ReadThrough';
 import { ReplyBox } from './ReplyBox';
@@ -72,7 +73,7 @@ export interface BubbleProps {
 
 /**
  * What Shodh says, the answers to it, and a box to type in. The answers are the Inbox's own; a
- * yes waits until all that it is about was on screen. Esc closes it and answers nothing.
+ * yes waits until all that it is about was on screen. Esc makes a voice quiet, or closes it, and answers nothing.
  */
 export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, onSay, begun, onTaken, onClose, onNotNow, onKeepStill, onShowMe, onChooseFolder, onOpenChat, onAsked }: BubbleProps) {
   const { subject, talking } = course;
@@ -144,7 +145,8 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.nativeEvent.stopImmediatePropagation();
-        onClose();
+        if (snapshot.saying) onAction({ kind: 'quiet' });
+        else onClose();
       }}
       className="beside-card flex flex-col gap-2.5 overflow-y-auto scrollbar-thin rounded-2xl border border-shodh-border-strong bg-shodh-surface p-3.5"
     >
@@ -201,8 +203,9 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
           />,
         )}
         <div className="flex items-center justify-between gap-2">
-          <p role="status" className="m-0 min-w-0 truncate text-caption text-shodh-text-muted">{heard}</p>
-          <button type="button" onClick={onOpenChat} className={cn('shrink-0 h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
+          <p role="status" className="m-0 min-w-0 truncate text-caption text-shodh-text-muted empty:hidden">{heard}</p>
+          {heard === null && snapshot.saying && <StopTalking stop={() => onAction({ kind: 'quiet' })} esc />}
+          <button type="button" onClick={onOpenChat} className={cn('ms-auto shrink-0 h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
             {tr('shell.beside.openChat')}
           </button>
         </div>

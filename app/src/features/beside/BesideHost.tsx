@@ -360,6 +360,8 @@ export function BesideHost(props: BesideHostProps) {
     if (now.phase !== 'open') return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || insideOtherDialog<HTMLElement>(event.target instanceof HTMLElement ? event.target : null, bubbleRef.current)) return;
+      // The key makes the voice quiet (`VoiceHost`), and nothing else.
+      if (live.current.props.dock.snapshot.saying) return;
       dispatch({ type: 'closed' });
     };
     window.addEventListener('keydown', onKey);

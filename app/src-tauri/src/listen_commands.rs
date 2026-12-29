@@ -528,13 +528,20 @@ pub struct Listening {
     pub most_bytes: usize,
 }
 
-/// Begins a take; the one before ends, and Shodh stops speaking (the microphone would hear
-/// it). The model loads meanwhile. Refused with [`NOT_INSTALLED`], [`LOW_MEMORY`] or
+/// Whether Shodh stops speaking for a take, as the microphone would hear it. In a conversation
+/// that goes on (`goes_on`) it may speak: the page then feeds nothing of what is heard.
+fn quiets(goes_on: Option<bool>) -> bool {
+    !goes_on.unwrap_or(false)
+}
+
+/// Begins a take; the one before ends, and Shodh stops speaking unless a conversation goes on
+/// ([`quiets`]). The model loads meanwhile. Refused with [`NOT_INSTALLED`], [`LOW_MEMORY`] or
 /// [`IN_BACKGROUND`].
 #[tauri::command]
 pub async fn start_listening(
     app: AppHandle,
     state: State<'_, ListenState>,
+    goes_on: Option<bool>,
 ) -> Result<Listening, String> {
     if crate::voice_commands::in_background(&app) {
         return Err(IN_BACKGROUND.to_string());
@@ -547,7 +554,9 @@ pub async fn start_listening(
             .await
             .map_err(|e| format!("Listening could not start: {e}"))??;
     }
-    crate::voice_commands::hush(&app);
+    if quiets(goes_on) {
+        crate::voice_commands::hush(&app);
+    }
     let id = state.takes.begin();
     let engine = state.engine.clone();
     let loading = Loading::begin(&state.loading);
@@ -735,6 +744,13 @@ mod tests {
             last = Some(fed);
         }
         last.unwrap()
+    }
+
+    #[test]
+    fn a_take_makes_shodh_quiet_unless_a_conversation_goes_on() {
+        assert!(quiets(None));
+        assert!(quiets(Some(false)));
+        assert!(!quiets(Some(true)));
     }
 
     #[test]

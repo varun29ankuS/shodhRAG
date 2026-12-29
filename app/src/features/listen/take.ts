@@ -106,7 +106,8 @@ const UNSAID: readonly string[] = ['listening_in_background', 'listening_take_ov
 /** The engine's other codes are not for the user; its sentences are. */
 const SENTENCE = /^[A-Z].*[.!]$/s;
 
-function troubleOf(error: unknown): Trouble | null {
+/** What to tell the user of an error, or null when nobody waits to hear of it. */
+export function troubleOf(error: unknown): Trouble | null {
   if (error instanceof MicrophoneError) return error.kind === 'failed' ? { kind: 'failed', why: null } : { kind: error.kind };
   const said = String(error);
   if (said === NOT_INSTALLED) return { kind: 'notInstalled' };

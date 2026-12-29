@@ -80,7 +80,9 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
   const modes = useConversationModes();
   const { model: modelLabel, choose: chooseModel } = useDockModel(active);
   const { sendKey } = useSendKey();
-  const speaking = useSpeech().phase === 'speaking';
+  const voiced = useSpeech();
+  const speaking = voiced.phase === 'speaking';
+  const saying = voiced.key !== null;
   // The layer shows while the assistant builds the page the user is watching: open at first.
   const [open, setOpen] = useState(true);
   const [unreadBase, setUnreadBase] = useState<number | null>(null);
@@ -112,6 +114,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     dictating: voice.phase,
     voiceSupported: voice.supported,
     speaking,
+    saying,
     open,
     unread,
     theme,
@@ -121,7 +124,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.phase, voice.supported, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.phase, voice.supported, speaking, saying, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   // At most one publish a frame, the latest snapshot.
   useEffect(() => {

@@ -47,7 +47,7 @@ import { useDraft } from './useDraft';
 import { useVoiceInput } from './useVoiceInput';
 import { LevelMark } from '../listen/LevelMark';
 import { SpeakButton } from '../voice/SpeakButton';
-import { speech, speechKey } from '../voice/voice';
+import { speech, speechKey, useSpeech } from '../voice/voice';
 import { useSendOptions } from './useSendOptions';
 import { AttachmentChips, FileRefChip, useChatFileScope, useImageAttachments } from './AttachmentChips';
 import type { ConversationFile } from './fileQuestion';
@@ -1185,6 +1185,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
     composerRef.current?.focus();
   }, [draft, setDraft, isStreaming, steer]);
 
+  const { key: sayingKey, phase: saying } = useSpeech();
   // Talking into the draft (the composer shows the microphone it is given).
   const voice = useVoiceInput({
     text: draft,
@@ -1438,6 +1439,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
           <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
         ) : <MailNotice conversationId={conversationId} />}
         voice={{ supported: voice.supported, phase: voice.phase, toggle: voice.toggle, mark: <LevelMark /> }}
+        talking={{ on: sayingKey !== null, stop: speech.quiet, esc: saying === 'speaking' || !isStreaming }}
         modeControl={(
           <ModePicker
             work={modes.work}

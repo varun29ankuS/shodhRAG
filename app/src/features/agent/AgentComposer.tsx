@@ -8,6 +8,8 @@ import type { SendKey } from '../../lib/sendKey';
 import { tr } from '../../i18n/tr';
 import type { Phase } from '../listen/take';
 import { takeWords } from '../listen/takeWords';
+import { StopTalking } from '../voice/StopTalking';
+import type { Talking } from '../voice/StopTalking';
 import { COMPOSER_ICON_CONTROL, COMPOSER_ROW_CLASS, COMPOSER_TEST_IDS } from './composerRow';
 
 /** The engine grows the field with its content (no per-keystroke measuring). */
@@ -81,6 +83,8 @@ interface AgentComposerProps {
    * the microphone is this window's.
    */
   voice?: { supported: boolean; phase: Phase; toggle: () => void; mark?: React.ReactNode };
+  /** Shodh says something: one press makes it quiet. */
+  talking?: Talking;
   /**
    * Which key sends (Settings → General): Enter, with Shift+Enter for a new line; or
    * Ctrl+Enter (⌘ on a Mac), with Enter for a new line. It also steers and approves.
@@ -122,6 +126,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     runningPlaceholder,
     onCycleMode,
     voice,
+    talking,
     sendKey = DEFAULT_SEND_KEY,
     approvalDock,
   },
@@ -241,6 +246,11 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
       )}
       {phase !== 'idle' && (
         <p role="status" className={cn('m-0 text-caption text-shodh-text-muted', compact ? 'px-3 pt-2' : 'px-4.5 pt-3')}>{takeWords(phase)}</p>
+      )}
+      {phase === 'idle' && talking?.on && (
+        <div className={cn('flex', compact ? 'px-2 pt-2' : 'px-3.5 pt-3')}>
+          <StopTalking stop={talking.stop} esc={talking.esc} />
+        </div>
       )}
       {attachments}
       <label htmlFor={inputId} className="sr-only">

@@ -239,6 +239,7 @@ fn snapshot() -> serde_json::Value {
         "dictating": "idle",
         "voiceSupported": false,
         "speaking": false,
+        "saying": false,
         "open": true,
         "unread": 0,
         "theme": "dark",

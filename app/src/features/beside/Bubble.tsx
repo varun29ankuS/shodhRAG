@@ -118,6 +118,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
   };
   const showMe = visit?.link && standing !== 'item';
   const heard = takeWords(voice.phase);
+  const hush = () => onAction({ kind: 'quiet' });
 
   return (
     <div
@@ -145,7 +146,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
         event.preventDefault();
         event.nativeEvent.stopImmediatePropagation();
-        if (snapshot.saying) onAction({ kind: 'quiet' });
+        if (snapshot.saying) hush();
         else onClose();
       }}
       className="beside-card flex flex-col gap-2.5 overflow-y-auto scrollbar-thin rounded-2xl border border-shodh-border-strong bg-shodh-surface p-3.5"
@@ -204,7 +205,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
         )}
         <div className="flex items-center justify-between gap-2">
           <p role="status" className="m-0 min-w-0 truncate text-caption text-shodh-text-muted empty:hidden">{heard}</p>
-          {heard === null && snapshot.saying && <StopTalking stop={() => onAction({ kind: 'quiet' })} esc />}
+          {heard === null && snapshot.saying && <StopTalking stop={hush} esc />}
           <button type="button" onClick={onOpenChat} className={cn('ms-auto shrink-0 h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
             {tr('shell.beside.openChat')}
           </button>

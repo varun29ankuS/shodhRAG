@@ -1,5 +1,5 @@
 import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { ArrowUp, CornerDownRight, ImagePlus, Mic, X, Square } from 'lucide-react';
+import { ArrowUp, AudioLines, CornerDownRight, ImagePlus, Mic, X, Square } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { pasteDecision } from '../ask/imageNotice';
 import { IS_MAC_PLATFORM, matchesShortcut, shortcutText, withShortcut } from '../../lib/shortcuts';
@@ -83,6 +83,11 @@ interface AgentComposerProps {
    * the microphone is this window's.
    */
   voice?: { supported: boolean; phase: Phase; toggle: () => void; mark?: React.ReactNode };
+  /**
+   * Talking with Shodh without a press, where Ask runs it (`useConversation`): its button
+   * stands just before Send. `view`: what it is doing, shown above the text while it is on.
+   */
+  conversation?: { supported: boolean; on: boolean; toggle: () => void; view: React.ReactNode };
   /** Shodh says something: one press makes it quiet. */
   talking?: Talking;
   /**
@@ -96,7 +101,7 @@ interface AgentComposerProps {
 
 /**
  * Message input: the text on top, and under it one row of controls, all one height, that
- * never wraps: `[+] [mic] [Mode] [Model] … [Send]`, Send pinned at the far right. Ask and
+ * never wraps: `[+] [mic] [Mode] [Model] … [Conversation] [Send]`, Send pinned at the far right. Ask and
  * the floating chat both render it. Idle: Enter sends. While an answer runs: Enter steers
  * it, Esc interrupts it (handled by the hosting view), and with an approval pending an
  * empty Enter approves. Shift+Enter inserts a newline.
@@ -126,6 +131,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     runningPlaceholder,
     onCycleMode,
     voice,
+    conversation,
     talking,
     sendKey = DEFAULT_SEND_KEY,
     approvalDock,
@@ -155,6 +161,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
   const phase = voice?.phase ?? 'idle';
   const listens = phase === 'opening' || phase === 'listening';
   const talks = phase === 'idle' ? tr('ask.listen.talk') : phase === 'listening' ? tr('ask.listen.done') : tr('ask.listen.cancel');
+  const converses = conversation?.on ? tr('ask.talk.stop') : tr('ask.talk.start');
   const canSend = hasText && !running && blockedReason === null;
   const canSteerNow = hasText && running && canSteer;
 
@@ -247,7 +254,8 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
       {phase !== 'idle' && (
         <p role="status" className={cn('m-0 text-caption text-shodh-text-muted', compact ? 'px-3 pt-2' : 'px-4.5 pt-3')}>{takeWords(phase)}</p>
       )}
-      {phase === 'idle' && talking?.on && (
+      {conversation?.on && conversation.view}
+      {phase === 'idle' && !conversation?.on && talking?.on && (
         <div className={cn('flex', compact ? 'px-2 pt-2' : 'px-3.5 pt-3')}>
           <StopTalking stop={talking.stop} esc={talking.esc} />
         </div>
@@ -275,7 +283,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
       />
       <div
         data-testid={COMPOSER_TEST_IDS.row}
-        className={cn(COMPOSER_ROW_CLASS, 'box-content', compact ? 'px-2 pt-1 pb-2' : 'px-2.5 pt-1.5 pb-2.5')}
+        className={cn(COMPOSER_ROW_CLASS, 'composer-controls box-content', compact ? 'px-2 pt-1 pb-2' : 'px-2.5 pt-1.5 pb-2.5')}
       >
         {onPickImage && (
           <button
@@ -321,6 +329,27 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
               className={roundButton}
             >
               <CornerDownRight className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" />
+            </button>
+          )}
+          {conversation?.supported && (
+            <button
+              type="button"
+              onClick={conversation.toggle}
+              aria-pressed={conversation.on}
+              aria-label={converses}
+              title={converses}
+              data-conversation=""
+              data-testid={COMPOSER_TEST_IDS.converse}
+              className={cn(
+                COMPOSER_ICON_CONTROL,
+                'shrink-0 rounded-full inline-flex items-center justify-center transition-colors duration-micro',
+                conversation.on
+                  ? 'bg-shodh-accent-soft text-shodh-accent-text ring-1 ring-inset ring-current hover:bg-shodh-raised'
+                  : 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover',
+                FOCUS_RING,
+              )}
+            >
+              {conversation.on ? <X className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" /> : <AudioLines className="w-4 h-4" strokeWidth={2.2} aria-hidden="true" />}
             </button>
           )}
           {running ? (

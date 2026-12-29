@@ -12,8 +12,7 @@
  *
  * Pure (`app/tests/narration.test.ts`).
  */
-import { tr, trCount } from '../../i18n/tr.ts';
-import type { MessageKey } from '../../i18n/tr.ts';
+import { tr } from '../../i18n/tr.ts';
 import { awaitingRetry, isLive, notAnswerBlocks, pendingApproval } from '../agent/reducer.ts';
 import type { TranscriptState, TranscriptStep } from '../agent/reducer';
 import type { Line } from './speech';
@@ -30,45 +29,48 @@ export const ASKED_AGAIN_MS = 10_000;
 type View = 'artifacts' | 'library' | 'workspaces' | 'connectors' | 'tasks' | 'automations' | 'activity' | 'settings' | 'calendar';
 
 /** The views' lines. Rust's `navigate.rs::VIEWS`, but for the chat itself. */
-const VIEW_LINES: Readonly<Record<View, MessageKey>> = {
-  artifacts: 'ask.aloud.openArtifacts',
-  library: 'ask.aloud.openLibrary',
-  workspaces: 'ask.aloud.openWorkspaces',
-  connectors: 'ask.aloud.openConnectors',
-  tasks: 'ask.aloud.openTasks',
-  automations: 'ask.aloud.openAutomations',
-  activity: 'ask.aloud.openActivity',
-  settings: 'ask.aloud.openSettings',
-  calendar: 'ask.aloud.openCalendar',
+const VIEW_LINES: Readonly<Record<View, () => string>> = {
+  artifacts: () => tr('ask.aloud.openArtifacts'),
+  library: () => tr('ask.aloud.openLibrary'),
+  workspaces: () => tr('ask.aloud.openWorkspaces'),
+  connectors: () => tr('ask.aloud.openConnectors'),
+  tasks: () => tr('ask.aloud.openTasks'),
+  automations: () => tr('ask.aloud.openAutomations'),
+  activity: () => tr('ask.aloud.openActivity'),
+  settings: () => tr('ask.aloud.openSettings'),
+  calendar: () => tr('ask.aloud.openCalendar'),
 };
 
 /** Kinds of work with one line, whatever the number of steps. */
 const ONE_LINE = {
-  documents: 'ask.aloud.documents',
-  openDocument: 'ask.aloud.openDocument',
-  files: 'ask.aloud.files',
-  changeFiles: 'ask.aloud.changeFiles',
-  code: 'ask.aloud.code',
-  command: 'ask.aloud.command',
-  web: 'ask.aloud.web',
-  papers: 'ask.aloud.papers',
-  mail: 'ask.aloud.mail',
-  draft: 'ask.aloud.draft',
-  computer: 'ask.aloud.computer',
-  chats: 'ask.aloud.chats',
-  tasks: 'ask.aloud.tasks',
-  checkTasks: 'ask.aloud.checkTasks',
-  calendar: 'ask.aloud.calendar',
-  checkCalendar: 'ask.aloud.checkCalendar',
-  automations: 'ask.aloud.automations',
-  workspaces: 'ask.aloud.workspaces',
-  library: 'ask.aloud.library',
-  settings: 'ask.aloud.settings',
-  other: 'ask.aloud.other',
-} as const satisfies Record<string, MessageKey>;
+  documents: () => tr('ask.aloud.documents'),
+  openDocument: () => tr('ask.aloud.openDocument'),
+  files: () => tr('ask.aloud.files'),
+  changeFiles: () => tr('ask.aloud.changeFiles'),
+  code: () => tr('ask.aloud.code'),
+  command: () => tr('ask.aloud.command'),
+  web: () => tr('ask.aloud.web'),
+  papers: () => tr('ask.aloud.papers'),
+  mail: () => tr('ask.aloud.mail'),
+  draft: () => tr('ask.aloud.draft'),
+  computer: () => tr('ask.aloud.computer'),
+  chats: () => tr('ask.aloud.chats'),
+  tasks: () => tr('ask.aloud.tasks'),
+  checkTasks: () => tr('ask.aloud.checkTasks'),
+  calendar: () => tr('ask.aloud.calendar'),
+  checkCalendar: () => tr('ask.aloud.checkCalendar'),
+  automations: () => tr('ask.aloud.automations'),
+  workspaces: () => tr('ask.aloud.workspaces'),
+  library: () => tr('ask.aloud.library'),
+  settings: () => tr('ask.aloud.settings'),
+  other: () => tr('ask.aloud.other'),
+};
 
-/** Kinds that count what they add: `ask.aloud.addTask.one`, `.other`. */
-const COUNTED = { addTask: 'ask.aloud.addTask', addEvent: 'ask.aloud.addEvent' } as const;
+/** Kinds that say how many are added. */
+const COUNTED = {
+  addTask: (count: number) => (count === 1 ? tr('ask.aloud.addTask') : tr('ask.aloud.addTasks', { count })),
+  addEvent: (count: number) => (count === 1 ? tr('ask.aloud.addEvent') : tr('ask.aloud.addEvents', { count })),
+};
 
 type Kind = keyof typeof ONE_LINE | keyof typeof COUNTED | `open:${View}`;
 
@@ -120,12 +122,17 @@ function kindOf({ tool, args }: Pick<TranscriptStep, 'tool' | 'args'>): Kind | n
 }
 
 function wordsFor(kind: Kind, count: number): string {
-  if (kind.startsWith('open:')) return tr(VIEW_LINES[kind.slice('open:'.length) as View]);
-  if (kind === 'addTask' || kind === 'addEvent') return trCount(COUNTED[kind], count);
-  return tr(ONE_LINE[kind as keyof typeof ONE_LINE]);
+  if (kind.startsWith('open:')) return VIEW_LINES[kind.slice('open:'.length) as View]();
+  if (kind === 'addTask' || kind === 'addEvent') return COUNTED[kind](count);
+  return ONE_LINE[kind as keyof typeof ONE_LINE]();
 }
 
-const ACKNOWLEDGED: readonly MessageKey[] = ['ask.aloud.onIt', 'ask.aloud.letMeSee', 'ask.aloud.oneMoment', 'ask.aloud.sure'];
+const ACKNOWLEDGED: readonly (() => string)[] = [
+  () => tr('ask.aloud.onIt'),
+  () => tr('ask.aloud.letMeSee'),
+  () => tr('ask.aloud.oneMoment'),
+  () => tr('ask.aloud.sure'),
+];
 
 /** What waits for the user's yes, by a name of its own. The voice asks nowhere else about approvals. */
 export function waitingFor(transcript: TranscriptState): string | null {
@@ -224,7 +231,7 @@ export function narrate(before: Told, transcript: TranscriptState, now: number, 
   if (!told.any && !busy && now - transcript.startedAtMs >= ACKNOWLEDGE_MS) {
     const others = ACKNOWLEDGED.map((_, i) => i).filter(i => i !== told.acknowledged);
     const acknowledged = others[Math.min(others.length - 1, Math.floor(random() * others.length))];
-    return say(tr(ACKNOWLEDGED[acknowledged]), { acknowledged });
+    return say(ACKNOWLEDGED[acknowledged](), { acknowledged });
   }
   return nothing;
 }

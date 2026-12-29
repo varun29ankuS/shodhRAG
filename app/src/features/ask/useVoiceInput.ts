@@ -37,6 +37,14 @@ export interface VoiceInput {
   closeOffer: () => void;
 }
 
+/** What went wrong with the microphone or the engine, in a line. */
+export function tellTrouble(trouble: Exclude<Trouble, { kind: 'notInstalled' }>): void {
+  if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'));
+  else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'));
+  else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'));
+  else notify.error(trouble.why ?? tr('ask.listen.failed'));
+}
+
 /**
  * Talking into a message box. The words appear in it when the user has finished, and are sent
  * by themselves after a moment, unless Esc, typing or another chat comes first
@@ -71,10 +79,7 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
       if (trouble.kind === 'notInstalled') {
         if (live.current.offer === 'here') setOffers(true);
         else openVoiceSettings();
-      } else if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'));
-      else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'));
-      else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'));
-      else notify.error(trouble.why ?? tr('ask.listen.failed'));
+      } else tellTrouble(trouble);
     },
   }), []);
 

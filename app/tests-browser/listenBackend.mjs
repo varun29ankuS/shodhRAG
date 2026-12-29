@@ -4,7 +4,7 @@
  * In the page, after `besideBackend`: `window.ear` holds what the page did with the microphone
  * and with the engine, and the words it hears next.
  */
-export function listenBackend({ platform = 'Win32', installed = true, voice = true, speakAnswers = false, slow = false } = {}) {
+export function listenBackend({ platform = 'Win32', installed = true, voice = true, speakAnswers = false, slow = false, tone = false, sentenceSeconds = 1 } = {}) {
   const { shodh } = window;
   const { commands, emit } = shodh;
   Object.defineProperty(Navigator.prototype, 'platform', { get: () => platform });
@@ -20,6 +20,8 @@ export function listenBackend({ platform = 'Win32', installed = true, voice = tr
     listening: status(installed, 646_000_000),
     voice: { ...status(voice, 65_000_000), speakAnswers, voice: 'priya' },
     said: [],
+    /** What Shodh says is heard as a tone, not as silence; and how long a sentence takes. */
+    tone, sentenceSeconds,
     emit,
   };
   window.ear = ear;
@@ -41,14 +43,16 @@ export function listenBackend({ platform = 'Win32', installed = true, voice = tr
   let over = true;
   const note = (name, args) => ear.calls.push([name, args]);
   commands.listening_status = () => ({ ...ear.listening });
-  commands.start_listening = () => {
-    note('start_listening');
+  commands.start_listening = ({ goesOn }) => {
+    note('start_listening', { goesOn });
     if (!ear.listening.installed) throw 'listening_not_installed';
     if (ear.refuse) throw ear.refuse;
     take += 1;
     over = false;
-    // As Rust's `voice_commands::hush`: Shodh stops talking.
-    emit('voice-quiet', null);
+    // As Rust's `voice_commands::hush`: Shodh stops talking, unless a conversation goes on.
+    if (!goesOn) emit('voice-quiet', null);
+    // A take begins silent, whatever the one before was.
+    else if (ear.after) ear.state = ear.after;
     Object.assign(ear.heard, { samples: 0 });
     return { id: take, sampleRate: 16000, longestSeconds: 60, mostBytes: 128000 };
   };
@@ -69,6 +73,8 @@ export function listenBackend({ platform = 'Win32', installed = true, voice = tr
     if (ear.wait) await new Promise(done => { ear.hearNow = done; });
     if (over) return { outcome: 'cancelled' };
     over = true;
+    // Said and over: the next take of a conversation begins silent.
+    if (ear.after) ear.state = ear.after;
     return ear.words ? { outcome: 'words', words: ear.words } : { outcome: 'nothing' };
   };
   commands.cancel_listening = ({ id }) => { note('cancel_listening', { id }); if (id === take) over = true; return null; };
@@ -106,8 +112,8 @@ export function listenBackend({ platform = 'Win32', installed = true, voice = tr
   let sentence = 0;
   commands.voice_status = () => ({ ...ear.voice });
   commands.start_speech = ({ text }) => { ear.said.push(text); return { id: ++sentence, left: 2 }; };
-  // Each sentence is a second of silence.
+  // Each sentence is a second of silence, or of a tone where it is to be seen.
   const given = new Set();
-  commands.next_speech = ({ id }) => { if (given.has(id)) return new ArrayBuffer(0); given.add(id); return new Float32Array(24000).buffer; };
+  commands.next_speech = ({ id }) => { if (given.has(id)) return new ArrayBuffer(0); given.add(id); return Float32Array.from({ length: 24000 * ear.sentenceSeconds }, (_, i) => (ear.tone ? 0.3 * Math.sin(i / 20) : 0)).buffer; };
   commands.stop_speech = ({ id }) => { note('stop_speech', { id }); return null; };
 }

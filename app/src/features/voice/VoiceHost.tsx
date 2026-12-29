@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { onAppSettingsChanged } from '../../lib/appSettings';
+import { typingActivity } from '../../lib/navigationGate';
 import { ESC_LOCAL_SELECTOR, insideOtherDialog, voiceEscape } from '../../lib/escapeScope';
 import { answerText, isLive } from '../agent/reducer';
 import type { TranscriptState } from '../agent/reducer';
@@ -118,7 +119,7 @@ export function VoiceHost(): null {
     const timer = window.setInterval(() => {
       const { transcript: now, step: go } = latest.current;
       if (!now || follow.current.following?.key !== answerKey || !speech.free(answerKey, asks)) return;
-      const next = narrate(told.current, now, Date.now(), Math.random);
+      const next = narrate(told.current, now, Date.now(), Math.random, !typingActivity.isTyping(document.activeElement as HTMLElement | null, Date.now()));
       told.current = next.told;
       if (next.line) go(next.line);
     }, NARRATE_MS);

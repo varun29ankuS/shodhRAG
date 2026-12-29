@@ -38,9 +38,8 @@ async function open(t, { context = {}, allowed = true, theme = 'dark', ...ear } 
       await page.waitForFunction(n => window.ear.calls.filter(c => c[0] === 'finish_listening').length > n, before);
     },
     sent: (n, name = 'agent_send') => page.waitForFunction(([count, call]) => window.beside.calls.filter(c => c[0] === call).length >= count, [n, name]),
-    /** By the keyboard: a notice may lie over the button. */
     async start() {
-      await at.button.press('Enter');
+      await at.button.click();
       await at.doing('listening');
     },
     step: (stepId, tool, args = {}) => page.evaluate(step => window.shodh.agent({ type: 'step_started', parentStepId: null, label: 'C:\\Secret\\plan.pdf', tier: 'read', atMs: Date.now(), ...step }), { stepId, tool, args }),
@@ -171,6 +170,24 @@ test('a noise and a long silence during an answer leave it spoken', async t => {
   assert.deepEqual(at.problems, []);
 });
 
+test('a page Shodh opens waits for the user, who is not told that it opens', async t => {
+  const at = await open(t);
+  await at.start();
+  await at.say(QUESTION);
+  await at.sent(1);
+  await at.doing('thinking');
+  await at.step('v1', 'open_view', { view: 'tasks' });
+  await at.page.evaluate(() => window.shodh.agent({ type: 'navigated', view: 'tasks', focus: null, target: null, label: null }));
+  await at.page.getByRole('button', { name: 'Go there' }).waitFor();
+  await at.done('v1');
+  await at.page.waitForTimeout(1_500);
+  assert.equal((await at.said()).some(line => line.includes('Opening')), false);
+  await at.button.click();
+  await at.wave.waitFor({ state: 'detached' });
+  await at.page.waitForTimeout(2_000);
+  assert.ok(await at.field.isVisible(), 'it does not go there by itself afterwards either');
+});
+
 test('while Shodh thinks, more words go into the answer', async t => {
   const at = await open(t);
   await at.start();
@@ -242,11 +259,15 @@ test('whatever ends it closes the microphone, sends nothing and leaves the answe
     },
   };
   for (const [way, leave] of Object.entries(ways)) {
-    await at.set({ feedFails: null, state: 'waiting' });
+    await at.set({ feedFails: null, state: 'waiting', after: 'waiting' });
     await at.field.fill('');
     await at.start();
-    // With words in the box that are about to go.
-    if (way !== 'an error of the engine') await at.say(QUESTION);
+    // With words in the box that are about to go, once the user has stopped talking.
+    if (way !== 'an error of the engine') {
+      await at.set({ after: 'talking' });
+      await at.say(QUESTION);
+      await at.page.waitForFunction(([field, words]) => document.querySelector(field).value === words, [FIELD, QUESTION]);
+    }
     await leave();
     await at.dark(way);
   }
@@ -297,6 +318,9 @@ test('a spoken yes approves nothing, and typed words do not go by themselves', a
   await at.page.waitForTimeout(3_000);
   assert.equal(await at.field.inputValue(), 'Yes, approve it.');
   for (const command of ['agent_approve', 'agent_steer']) assert.deepEqual(await at.calls(command), [], command);
+  await at.page.getByRole('button', { name: 'Approve', exact: true }).click();
+  await at.sent(1, 'agent_approve');
+  assert.deepEqual((await at.calls('agent_approve')).map(c => c.approved), [true], 'a click does');
   await at.button.click();
 
   const typed = await open(t);
@@ -353,7 +377,10 @@ test('with reduced motion the wave stands still; else it moves by its transform 
     const looks = () => at.page.evaluate(async () => {
       const bars = [...document.querySelectorAll('.talk-wave > span > span')];
       const seen = new Set();
-      for (let i = 0; i < 25; i += 1) {
+      const { dataset } = document.querySelector('[data-testid="conversation-wave"]');
+      const state = dataset.doing;
+      // Until it does something else: Shodh may say a word while it thinks.
+      for (let i = 0; i < 50 && dataset.doing === state; i += 1) {
         seen.add(bars.map(bar => bar.getAttribute('style')).join());
         await new Promise(done => setTimeout(done, 30));
       }
@@ -385,7 +412,6 @@ test('Shodh says what it does while it works, and then the answer', async t => {
   await at.page.waitForTimeout(200);
   await at.step('s1', 'search_documents', { query: 'my divorce' });
   await at.heard('Looking through your documents.');
-  assert.equal(await at.page.evaluate(() => window.beside.calls.some(c => c[0] === 'never')), false);
   await at.shot('narration-stop-dark');
   await at.done('s1');
   for (const id of ['t1', 't2', 't3']) await at.step(id, 'create_task', { title: 'Call Asha' });

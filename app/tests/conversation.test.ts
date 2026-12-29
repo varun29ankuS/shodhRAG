@@ -408,6 +408,24 @@ test('silence is nothing to tell; a word across two silent takes is whole; after
   assert.equal(at.doing(), null);
 });
 
+test('words left in the box do not end it while an answer is still written', async () => {
+  const at = setup();
+  await at.begin();
+  await at.say(0, 1);
+  await at.silence(2.4);
+  assert.deepEqual(at.sent, ['One']);
+  at.set({ busy: true });
+  await at.say(1, 1);
+  await at.silence(1.2);
+  at.talk.edit();
+  assert.equal(at.doing(), 'waits');
+  await at.silence(ENDS_AFTER_S + 10);
+  assert.deepEqual(at.over, []);
+  at.set({ busy: false });
+  await at.silence(ENDS_AFTER_S + 1);
+  assert.deepEqual(at.over, ['silence']);
+});
+
 test('a take that is full goes on in the next one', async () => {
   const at = setup();
   await at.begin();

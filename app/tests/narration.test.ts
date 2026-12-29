@@ -211,6 +211,15 @@ test('a view that opens is named, only by Shodh’s own names', () => {
   for (const args of [{ view: 'ask' }, { view: 'C:\\Secret' }, { view: 'toString' }, { view: 7 }, null, 'tasks']) assert.equal(opens(args), null, JSON.stringify(args));
 });
 
+test('a view that waits for the user is not said to open', () => {
+  let state = initialTranscript('run-1', 0);
+  const add = (action: object) => { state = reduceTranscript(state, { runId: 'run-1', ...action } as TranscriptAction); };
+  add({ type: 'run_started', sessionId: 's', model: 'm', warning: null, atMs: 0 });
+  add({ type: 'step_started', stepId: 's1', parentStepId: null, tool: 'open_view', label: '', args: { view: 'tasks' }, tier: 'read', atMs: 0 });
+  assert.equal(narrate(NOTHING_TOLD, state, 100, () => 0, false).line, null);
+  assert.equal(narrate(NOTHING_TOLD, state, 100, () => 0, true).line?.text, 'Opening your tasks.');
+});
+
 test('nothing private is ever said, and a tool nobody knows gets a general line', () => {
   const secret = { query: 'my salary', path: 'C:\\Secret\\plan.pdf', title: 'Call 98765', url: 'https://a.example/x?id=1', command: 'curl', to: 'asha@example.com', view: 'https://b.example' };
   const tools = [

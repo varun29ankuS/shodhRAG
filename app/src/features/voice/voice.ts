@@ -4,12 +4,12 @@
  */
 import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { notify } from '../../lib/notify';
+import { CLEAR_OF_BOX, notify } from '../../lib/notify';
 import { OneShot } from '../../lib/oneShot';
 import { tr } from '../../i18n/tr';
 import { requestSettingsSection } from '../memory/navigation';
 import type { ChatMessage } from '../ask/types';
-import { endConversation } from '../listen/conversing';
+import { conversationTalk, endConversation } from '../listen/conversing';
 import { SoundPlayer } from './player';
 import { NoSoundError, Speech, samplesOf } from './speech';
 import type { SpeechState, VoiceId } from './speech';
@@ -107,14 +107,15 @@ export const speech: Speech = new Speech({
   wait: ms => new Promise(done => window.setTimeout(done, ms)),
   failed: error => {
     // An answer that cannot be heard is no conversation.
+    const position = conversationTalk() ? CLEAR_OF_BOX : undefined;
     endConversation();
     // Quiet is what is wanted there.
     if (String(error) === IN_BACKGROUND) return;
     console.error('Speaking failed:', error);
     if (String(error) === NOT_INSTALLED) {
       refreshVoiceStatus().catch(e => console.error('The voice was not read:', e));
-      notify.error(tr('ask.voice.notInstalled'));
-    } else notify.error(error instanceof NoSoundError ? tr('ask.voice.noSound') : tr('ask.voice.couldNotSpeak'));
+      notify.error(tr('ask.voice.notInstalled'), { position });
+    } else notify.error(error instanceof NoSoundError ? tr('ask.voice.noSound') : tr('ask.voice.couldNotSpeak'), { position });
   },
 });
 

@@ -182,9 +182,10 @@ export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, w
 
 /**
  * What to say now, when nothing else is being said. `random` (0 to 1) picks among lines that
- * mean the same.
+ * mean the same. `moves`: a view that is opened comes on screen; else it waits for the user
+ * (`lib/navigationGate.ts`), and nobody is told that it opens.
  */
-export function narrate(before: Told, transcript: TranscriptState, now: number, random: () => number): { told: Told; line: Line | null } {
+export function narrate(before: Told, transcript: TranscriptState, now: number, random: () => number, moves = true): { told: Told; line: Line | null } {
   const told: Told = before.runId === transcript.runId ? before : { ...NOTHING_TOLD, runId: transcript.runId, acknowledged: before.acknowledged };
   const nothing = { told, line: null };
   if (!isLive(transcript) || transcript.interrupting) return nothing;
@@ -214,9 +215,10 @@ export function narrate(before: Told, transcript: TranscriptState, now: number, 
     const opens = current.kind.startsWith('open:');
     // Several quick ones are never seen running, each for itself. A view that opens is on
     // screen at once, and the user sees it change.
+    const held = !moves && (opens || current.kind === 'openDocument');
     const going = newest.status === 'running' || ((opens || current.steps.length > 1) && newest.status === 'done' && now - newest.startedAtMs < WORTH_MS);
     const known = told.work !== null && told.work.kind === current.kind && now - told.work.at < SAME_KIND_MS;
-    if (going && !known && (opens || now - current.steps[0].startedAtMs >= WORTH_MS)) {
+    if (going && !held && !known && (opens || now - current.steps[0].startedAtMs >= WORTH_MS)) {
       const line = wordsFor(current.kind, current.steps.filter(step => step.status !== 'failed' && step.status !== 'retried').length);
       const previous = stretches.find(s => s.steps[0].id === told.work?.first);
       const lead = broken.length > 0 ? tr('ask.aloud.failed')

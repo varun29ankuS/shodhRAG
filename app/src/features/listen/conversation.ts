@@ -216,7 +216,9 @@ export class Conversation implements Talk {
     for (const hear of [...this.levels]) hear(level);
     this.follow(samples.length);
     this.refresh();
-    if (this.doing() === 'thinking' || this.userTalks()) this.idle = 0;
+    // Also with words left in the box: an answer that is still written is not cut off.
+    const { busy, asks } = this.partner.read();
+    if ((busy && !asks) || this.doing() === 'thinking' || this.userTalks()) this.idle = 0;
     else this.idle += samples.length;
     if (this.idle >= this.samples(ENDS_AFTER_S)) this.finish('silence');
     else void this.work();

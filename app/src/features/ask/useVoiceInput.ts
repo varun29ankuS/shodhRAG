@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
+import type { CLEAR_OF_BOX } from '../../lib/notify';
 import { announce } from '../../lib/announcer';
 import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
@@ -38,11 +39,11 @@ export interface VoiceInput {
 }
 
 /** What went wrong with the microphone or the engine, in a line. */
-export function tellTrouble(trouble: Exclude<Trouble, { kind: 'notInstalled' }>): void {
-  if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'));
-  else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'));
-  else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'));
-  else notify.error(trouble.why ?? tr('ask.listen.failed'));
+export function tellTrouble(trouble: Exclude<Trouble, { kind: 'notInstalled' }>, position?: typeof CLEAR_OF_BOX): void {
+  if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'), { position });
+  else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'), { position });
+  else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'), { position });
+  else notify.error(trouble.why ?? tr('ask.listen.failed'), { position });
 }
 
 /**

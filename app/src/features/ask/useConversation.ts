@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { notify } from '../../lib/notify';
+import { CLEAR_OF_BOX, notify } from '../../lib/notify';
 import { announce } from '../../lib/announcer';
 import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
@@ -49,9 +49,9 @@ export function useConversation(box: ConversationBox): ConversationInput {
 
   const tell = useCallback((trouble: Trouble | 'silence' | null) => {
     held.current = null;
-    if (trouble === 'silence') notify.info(tr('ask.talk.ended'));
+    if (trouble === 'silence') notify.info(tr('ask.talk.ended'), { position: CLEAR_OF_BOX });
     else if (trouble?.kind === 'notInstalled') setOffers(true);
-    else if (trouble) tellTrouble(trouble);
+    else if (trouble) tellTrouble(trouble, CLEAR_OF_BOX);
   }, []);
 
   const partner = useMemo<Partner>(() => ({

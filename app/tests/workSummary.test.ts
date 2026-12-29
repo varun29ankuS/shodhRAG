@@ -212,6 +212,27 @@ test('the line says what the work was: searched sources, read files, edits, comm
   );
 });
 
+test('only what was done is counted, and only files are called files', () => {
+  const approval = (decision: 'pending' | 'approved' | 'denied') => ({ label: '', tier: 'write' as const, preview: {}, decision });
+  const steps = {
+    s1: { ...step('s1', 'create_task', 'Add task'), approval: approval('approved') },
+    s2: { ...step('s2', 'create_automation', 'Save the automation'), approval: approval('approved') },
+    s3: { ...step('s3', 'create_task', 'Add task', 'failed'), approval: approval('denied') },
+    s4: { ...step('s4', 'run_command', 'Running tests', 'failed'), approval: approval('denied') },
+    s5: step('s5', 'edit_file', 'Editing b.ts', 'failed'),
+    s6: step('s6', 'list_tasks', 'Listing tasks'),
+    s7: step('s7', 'open_document', 'Opening lease.pdf'),
+  };
+  const blocks: TranscriptState['blocks'] = Object.keys(steps).map(stepId => ({ kind: 'step', stepId }));
+  const done = workFold(transcript({ status: 'completed', durationMs: 3_000, blocks: [...blocks, { kind: 'text', id: 't1', text: 'Done.' }], steps }));
+  assert.equal(done?.label, 'Read 1 file · made 2 changes · 4 steps · 3 s');
+  const waiting = {
+    s1: { ...step('s1', 'create_task', 'Add task', 'awaiting_approval'), approval: approval('pending') },
+    s2: { ...step('s2', 'run_command', 'Running tests', 'awaiting_approval'), approval: approval('pending') },
+  };
+  assert.match(workFold(transcript({ status: 'running', blocks: blocks.slice(0, 2), steps: waiting }))?.label ?? '', /^Waiting for you: [^·]*$/);
+});
+
 test('a running answer folds its steps into one live line that leads with the current step', () => {
   const blocks: TranscriptState['blocks'] = [
     { kind: 'step', stepId: 's1' },
@@ -229,7 +250,7 @@ test('a running answer folds its steps into one live line that leads with the cu
     blocks,
     steps: { s1: step('s1', 'search_documents', 'Searching'), s2: step('s2', 'edit_file', 'Editing notes.md', 'awaiting_approval') },
   }));
-  assert.equal(waiting?.label, 'Waiting for you: Editing notes.md · 1 search · edited 1 file');
+  assert.equal(waiting?.label, 'Waiting for you: Editing notes.md · 1 search');
   // The text after the last step is the answer being written: it stays open.
   const writing = workFold(transcript({
     status: 'running',

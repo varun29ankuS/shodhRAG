@@ -11,7 +11,7 @@ use support::{FakeTally, Manners, ANAND, COMPANY, COMPANY_ID, OTHER, OTHER_ID};
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::audit::{AuditLog, AuditQuery, AuditScope};
+use crate::audit::{AuditEventType, AuditLog, AuditQuery, AuditRecord, AuditScope};
 use crate::harness::profile::AgentProfile;
 use crate::harness::tools::{ApprovalGate, DispatchOutcome, ToolAudit, ToolCall, ToolRegistry};
 
@@ -435,7 +435,13 @@ async fn the_audit_log_has_no_name_and_no_figure() {
         .await;
     chat.server.change(|m| m.open.clear());
     assert!(!chat.call(TALLY_STOCK, json!({})).await.ok);
+    // A blocking append is queued behind the submitted events.
+    chat.log
+        .append(AuditRecord::new(AuditEventType::Question, json!({})))
+        .unwrap();
     let rows = chat.log.query(&AuditQuery::default()).unwrap();
+    let calls = rows.iter().filter(|r| r.event_type == "tool_call").count();
+    assert_eq!(calls, 4, "every call is in the log before it is searched");
     let text: String = rows.iter().map(|r| format!("{r:?}\n")).collect();
     assert!(text.contains("tally_balances") && text.contains("2026-07-31"));
     assert!(text.contains("over_days"));

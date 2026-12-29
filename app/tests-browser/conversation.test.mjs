@@ -625,36 +625,39 @@ test('it needs what listens and what speaks, and offers what is missing', async 
 });
 
 test('with reduced motion the wave stands still; else it moves by its transform alone', async t => {
-  for (const reducedMotion of ['no-preference', 'reduce']) {
-    const at = await open(t, { tone: true, sentenceSeconds: 4, context: { reducedMotion } });
-    const looks = () => at.page.evaluate(async () => {
-      const bars = [...document.querySelectorAll('.talk-wave > span > span')];
-      const seen = new Set();
-      const { dataset } = document.querySelector('[data-testid="conversation-wave"]');
-      const state = dataset.doing;
-      // Until it does something else: Shodh may say a word while it thinks.
-      for (let i = 0; i < 50 && dataset.doing === state; i += 1) {
-        seen.add(bars.map(bar => bar.getAttribute('style')).join());
-        await new Promise(done => setTimeout(done, 30));
-      }
-      return [...seen];
-    });
-    const check = async state => {
+  const at = await open(t, { tone: true, sentenceSeconds: 3 });
+  const looks = () => at.page.evaluate(async () => {
+    const bars = [...document.querySelectorAll('.talk-wave > span > span')];
+    const seen = new Set();
+    const { dataset } = document.querySelector('[data-testid="conversation-wave"]');
+    const state = dataset.doing;
+    // Until it does something else: Shodh may say a word while it thinks.
+    for (let i = 0; i < 50 && dataset.doing === state; i += 1) {
+      seen.add(bars.map(bar => bar.getAttribute('style')).join());
+      await new Promise(done => setTimeout(done, 30));
+    }
+    return [...seen];
+  });
+  const check = async state => {
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+      await at.page.emulateMedia({ reducedMotion });
+      // Shodh may say a word while it thinks.
+      await at.doing(state);
       const seen = await looks();
       if (reducedMotion === 'reduce') assert.equal(seen.length, 1, state);
       else assert.ok(seen.length > 5, `${state}: ${seen.length}`);
       assert.match(seen[0], /^transform: scaleY\([\d.]+\);(,transform: scaleY\([\d.]+\);)+$/, state);
-    };
-    await at.start();
-    await check('listening');
-    await at.say(QUESTION);
-    await at.sent(1);
-    await at.doing('thinking');
-    await check('thinking');
-    await at.tell('Two things are due. ');
-    await at.doing('speaking');
-    await check('speaking');
-  }
+    }
+  };
+  await at.start();
+  await check('listening');
+  await at.say(QUESTION);
+  await at.sent(1);
+  await at.doing('thinking');
+  await check('thinking');
+  await at.tell('Two things are due. The hall is one. ');
+  await at.doing('speaking');
+  await check('speaking');
 });
 
 test('Shodh says what it does while it works, and then the answer', async t => {

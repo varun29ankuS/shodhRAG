@@ -24,6 +24,7 @@ function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & {
     cancel: () => calls.push('cancel()'),
     quiet: () => calls.push('quiet()'),
     approve: (id, allow, forConversation, reviewToken) => calls.push(`approve(${id},${allow},${forConversation},${reviewToken})`),
+    approveAll: (ids, allow) => calls.push(`approveAll(${ids.join(' ')},${allow})`),
     setDraft: text => calls.push(`setDraft(${text})`),
     dictation: {
       listening: state.listening ?? false,
@@ -85,6 +86,7 @@ test('send steer cancel approve reach the session', () => {
   act({ kind: 'cancel' }, target);
   act({ kind: 'quiet' }, target);
   act({ kind: 'approve', id: 'step-3', allow: true }, target);
+  act({ kind: 'approveAll', ids: ['step-5', 'step-6'], allow: true }, target);
   act({ kind: 'approve', id: 'step-4', allow: false, forConversation: true, reviewToken: 'rt-1' }, target);
   assert.deepEqual(calls, [
     'send()',
@@ -93,6 +95,7 @@ test('send steer cancel approve reach the session', () => {
     'cancel()',
     'quiet()',
     'approve(step-3,true,undefined,undefined)',
+    'approveAll(step-5 step-6,true)',
     'approve(step-4,false,true,rt-1)',
   ]);
 });

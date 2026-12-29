@@ -84,7 +84,7 @@ interface ConversationDockProps {
  */
 export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLibrary, onAddFolder, host }: ConversationDockProps) {
   const session = useChatSession();
-  const { messages, isStreaming, navigation, steer, cancel, approve, setRuntimeInstalled, streamingConversationId, sideRun } = session;
+  const { messages, isStreaming, navigation, steer, cancel, approve, approveAll, setRuntimeInstalled, streamingConversationId, sideRun } = session;
   const { theme } = useTheme();
   const runtime = useRuntimeSetup();
   /** Expanded or collapsed on a view; only applies while that view stays open. */
@@ -261,6 +261,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
       case 'cancel': cancel(); break;
       case 'quiet': speech.quiet(); break;
       case 'approve': approve(action.id, action.allow, action.forConversation, action.reviewToken); break;
+      case 'approveAll': approveAll(action.ids, action.allow); break;
       case 'draft': setDraft(action.text); break;
       case 'open':
         if (action.open) expand();

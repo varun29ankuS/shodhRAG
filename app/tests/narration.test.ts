@@ -211,6 +211,16 @@ test('a view that opens is named, only by Shodh’s own names', () => {
   for (const args of [{ view: 'ask' }, { view: 'C:\\Secret' }, { view: 'toString' }, { view: 7 }, null, 'tasks']) assert.equal(opens(args), null, JSON.stringify(args));
 });
 
+test('words added to an answer are acknowledged after a silence of their own', () => {
+  const a = answer();
+  a.add({ type: 'text_delta', delta: 'Two things are due.' });
+  assert.equal(a.say(5_000), null);
+  a.add({ type: 'local_steer', id: 'x1', text: 'Only the hall.' });
+  assert.equal(a.say(9_000), null, 'the answer may come at once');
+  assert.equal(a.say(10_000), null);
+  assert.equal(a.say(10_600), 'I’m on it.');
+});
+
 test('a view that waits for the user is not said to open', () => {
   let state = initialTranscript('run-1', 0);
   const add = (action: object) => { state = reduceTranscript(state, { runId: 'run-1', ...action } as TranscriptAction); };

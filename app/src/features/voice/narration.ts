@@ -170,6 +170,8 @@ export interface Told {
   acknowledged: number;
   /** Something was said about this answer. */
   any: boolean;
+  /** How often the user said more into it, and when that was last seen. */
+  added: { count: number; at: number } | null;
   /** The work said last, by its first step, and when. */
   work: { kind: Kind; first: string; at: number } | null;
   /** The approval that was said last, and when. */
@@ -178,7 +180,7 @@ export interface Told {
   failures: readonly string[];
 }
 
-export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, work: null, asked: null, failures: [] };
+export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, added: null, work: null, asked: null, failures: [] };
 
 /**
  * What to say now, when nothing else is being said. `random` (0 to 1) picks among lines that
@@ -186,7 +188,9 @@ export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, w
  * (`lib/navigationGate.ts`), and nobody is told that it opens.
  */
 export function narrate(before: Told, transcript: TranscriptState, now: number, random: () => number, moves = true): { told: Told; line: Line | null } {
-  const told: Told = before.runId === transcript.runId ? before : { ...NOTHING_TOLD, runId: transcript.runId, acknowledged: before.acknowledged };
+  const same: Told = before.runId === transcript.runId ? before : { ...NOTHING_TOLD, runId: transcript.runId, acknowledged: before.acknowledged };
+  const count = transcript.blocks.filter(block => block.kind === 'steer').length;
+  const told: Told = count === (same.added?.count ?? 0) ? same : { ...same, added: { count, at: now } };
   const nothing = { told, line: null };
   if (!isLive(transcript) || transcript.interrupting) return nothing;
 
@@ -230,7 +234,7 @@ export function narrate(before: Told, transcript: TranscriptState, now: number, 
   if (broken.length > 0) return say(tr('ask.aloud.failed'), failures);
 
   const busy = current?.steps.some(step => step.status === 'running') ?? false;
-  if (!told.any && !busy && now - transcript.startedAtMs >= ACKNOWLEDGE_MS) {
+  if (!told.any && !busy && now - (told.added?.at ?? transcript.startedAtMs) >= ACKNOWLEDGE_MS) {
     const others = ACKNOWLEDGED.map((_, i) => i).filter(i => i !== told.acknowledged);
     const acknowledged = others[Math.min(others.length - 1, Math.floor(random() * others.length))];
     return say(ACKNOWLEDGED[acknowledged](), { acknowledged });

@@ -4,11 +4,12 @@
  */
 import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { notify } from '../../lib/notify';
+import { CLEAR_OF_BOX, notify } from '../../lib/notify';
 import { OneShot } from '../../lib/oneShot';
 import { tr } from '../../i18n/tr';
 import { requestSettingsSection } from '../memory/navigation';
 import type { ChatMessage } from '../ask/types';
+import { conversationTalk, endConversation } from '../listen/conversing';
 import { SoundPlayer } from './player';
 import { NoSoundError, Speech, samplesOf } from './speech';
 import type { SpeechState, VoiceId } from './speech';
@@ -52,6 +53,8 @@ export async function refreshVoiceStatus(): Promise<void> {
   if (mine === reading) setStatus(next);
 }
 
+export const voiceStatus = (): VoiceStatus | null => status;
+
 /** Null until it was read. */
 export function useVoiceStatus(): VoiceStatus | null {
   return useSyncExternalStore(
@@ -59,7 +62,7 @@ export function useVoiceStatus(): VoiceStatus | null {
       statusListeners.add(listener);
       return () => { statusListeners.delete(listener); };
     },
-    () => status,
+    voiceStatus,
   );
 }
 
@@ -80,6 +83,11 @@ export const setVoicePreferences = (speakAnswers: boolean, voice: VoiceId) =>
 /** The start before: the backend may run two at once in either order, and the last one wins. */
 let starting: Promise<unknown> = Promise.resolve();
 
+const player = new SoundPlayer(SAMPLE_RATE, () => speech.quiet());
+
+/** Fills `into` with the sound that is heard now. False when there is none. */
+export const voiceSound = (into: Float32Array<ArrayBuffer>): boolean => player.heard(into);
+
 export const speech: Speech = new Speech({
   say: async (text, voice) => {
     const started = starting.then(() => invoke<{ id: number }>('start_speech', { text, voice }));
@@ -95,16 +103,19 @@ export const speech: Speech = new Speech({
       },
     };
   },
-  player: new SoundPlayer(SAMPLE_RATE, () => speech.quiet()),
+  player,
   wait: ms => new Promise(done => window.setTimeout(done, ms)),
   failed: error => {
+    // An answer that cannot be heard is no conversation.
+    const position = conversationTalk() ? CLEAR_OF_BOX : undefined;
+    endConversation();
     // Quiet is what is wanted there.
     if (String(error) === IN_BACKGROUND) return;
     console.error('Speaking failed:', error);
     if (String(error) === NOT_INSTALLED) {
       refreshVoiceStatus().catch(e => console.error('The voice was not read:', e));
-      notify.error(tr('ask.voice.notInstalled'));
-    } else notify.error(error instanceof NoSoundError ? tr('ask.voice.noSound') : tr('ask.voice.couldNotSpeak'));
+      notify.error(tr('ask.voice.notInstalled'), { position });
+    } else notify.error(error instanceof NoSoundError ? tr('ask.voice.noSound') : tr('ask.voice.couldNotSpeak'), { position });
   },
 });
 

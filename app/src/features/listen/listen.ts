@@ -8,8 +8,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { THIS_PLATFORM } from '../../lib/startupText';
 import { speech } from '../voice/voice';
+import { endConversation } from './conversing';
 import { Takes } from './take';
-import type { Begun, Feeding, Outcome, TakeState } from './take';
+import type { Begun, Feeding, Outcome, TakePorts, TakeState } from './take';
 
 /** Rust's `LISTENING_PROGRESS_EVENT`, `LISTENING_CHANGED_EVENT` and `LISTENING_STOPPED_EVENT`. */
 export const LISTENING_PROGRESS_EVENT = 'listening-progress';
@@ -73,27 +74,34 @@ export const removeListening = () => settle(invoke<ListeningStatus>('remove_list
 
 let watching = false;
 
+/** Nothing is heard any more, by a take or by a conversation. */
+function leave(): void {
+  takes.cancel();
+  endConversation();
+}
+
 /** Closes the microphone when the window goes away, whoever notices first. Once, for good. */
 function watch(): void {
   if (watching) return;
   watching = true;
   const heard = [
-    listen(LISTENING_STOPPED_EVENT, () => takes.cancel()),
+    listen(LISTENING_STOPPED_EVENT, leave),
     listen(LISTENING_CHANGED_EVENT, () => {
       refreshListeningStatus().catch(error => console.error('What listens was not read:', error));
     }),
   ];
   for (const one of heard) one.catch(error => console.error('Listening is not followed:', error));
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) takes.cancel();
+    if (document.hidden) leave();
   });
-  window.addEventListener('pagehide', () => takes.cancel());
+  window.addEventListener('pagehide', leave);
 }
 
-export const takes: Takes = new Takes({
-  start: () => {
+/** The engine and the microphone. `goesOn`: the next take of a conversation, in which Shodh may be speaking. */
+export const ear: Omit<TakePorts, 'start' | 'quiet' | 'after'> & { start: (goesOn: boolean) => Promise<Begun> } = {
+  start: goesOn => {
     watch();
-    return invoke<Begun>('start_listening');
+    return invoke<Begun>('start_listening', { goesOn });
   },
   feed: (id, at, samples) => invoke<Feeding>('feed_listening', new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength), {
     headers: { 'listening-take': String(id), 'listening-at': String(at) },
@@ -103,6 +111,11 @@ export const takes: Takes = new Takes({
     invoke<void>('cancel_listening', { id }).catch(error => console.error('What was heard was not dropped:', error));
   },
   open: async (sampleRate, events, over) => (await import('./microphone')).openMicrophone(sampleRate, events, over),
+};
+
+export const takes: Takes = new Takes({
+  ...ear,
+  start: () => ear.start(false),
   quiet: () => speech.quiet(),
   after: (ms, run) => {
     const timer = window.setTimeout(run, ms);

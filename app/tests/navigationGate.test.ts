@@ -18,6 +18,7 @@ import {
   goThere,
   heldNavigationText,
   holdsDraft,
+  inConversation,
   initialCoalescer,
   initialGate,
   isEditable,
@@ -85,6 +86,26 @@ test("don't yank while typing: a draft, dictation or recent input holds; an empt
   const other = createTypingTracker();
   other.note({ tagName: 'INPUT', type: 'range' }, 1_000);
   assert.equal(other.isTyping(search, 1_100), false);
+});
+
+test('what was said is no draft, until the user types or it is over', () => {
+  const tracker = createTypingTracker();
+  const box = { tagName: 'TEXTAREA', value: 'Open my calendar' };
+  assert.equal(tracker.isTyping(box, 1_000), true);
+  tracker.setSpoken('Open my calendar');
+  assert.equal(tracker.isTyping(box, 1_000), false);
+  assert.equal(tracker.isTyping({ ...box, value: 'Open my calendar and' }, 1_000), true, 'they added to it');
+  assert.equal(tracker.isTyping(draft, 1_000), true, 'another field');
+  tracker.note(box, 1_000);
+  assert.equal(tracker.isTyping(box, 1_100), true, 'typed a moment ago');
+  tracker.setSpoken(null);
+  assert.equal(tracker.isTyping(box, 60_000), true);
+});
+
+test('in a conversation the moves of its own chat go, and those of another wait', () => {
+  assert.equal(inConversation({ held: null, from: 'c1' }), 'asEver');
+  assert.equal(inConversation({ held: 'c1', from: 'c1' }), 'go');
+  assert.equal(inConversation({ held: 'c1', from: 'c2' }), 'wait');
 });
 
 test('a burst of moves becomes one move to the last target, counted', () => {

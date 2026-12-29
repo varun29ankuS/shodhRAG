@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { notify } from '../../lib/notify';
+import type { CLEAR_OF_BOX } from '../../lib/notify';
 import { announce } from '../../lib/announcer';
 import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
 import { answerAloud, openVoiceSettings } from '../voice/voice';
 import { goByThemselves, joined, keyInTake } from '../listen/box';
+import { endConversation, offerConversation } from '../listen/conversing';
 import { CAN_LISTEN, takes, useTake } from '../listen/listen';
 import type { Listener, Phase, Trouble } from '../listen/take';
 
@@ -34,6 +36,14 @@ export interface VoiceInput {
   /** Listening is missing, and the user asked for it. */
   offers: boolean;
   closeOffer: () => void;
+}
+
+/** What went wrong with the microphone or the engine, in a line. */
+export function tellTrouble(trouble: Exclude<Trouble, { kind: 'notInstalled' }>, position?: typeof CLEAR_OF_BOX): void {
+  if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'), { position });
+  else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'), { position });
+  else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'), { position });
+  else notify.error(trouble.why ?? tr('ask.listen.failed'), { position });
 }
 
 /**
@@ -70,10 +80,7 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
       if (trouble.kind === 'notInstalled') {
         if (live.current.offer === 'here') setOffers(true);
         else openVoiceSettings();
-      } else if (trouble.kind === 'nothing') notify.info(tr('ask.listen.nothing'));
-      else if (trouble.kind === 'denied') notify.warning(tr('ask.listen.denied'));
-      else if (trouble.kind === 'noMicrophone') notify.warning(tr('ask.listen.noMicrophone'));
-      else notify.error(trouble.why ?? tr('ask.listen.failed'));
+      } else tellTrouble(trouble);
     },
   }), []);
 
@@ -89,6 +96,8 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
     setOffers(false);
     written.current = null;
     asked.current = false;
+    endConversation();
+    offerConversation(false);
     takes.begin(listener);
   }, [listener]);
   const finish = useCallback(() => {

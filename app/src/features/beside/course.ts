@@ -19,6 +19,11 @@ export interface Course {
   held: boolean;
   /** Words were sent from this bubble: it shows the answer. */
   talking: boolean;
+  /**
+   * It came by itself for an approval of the answer being written, and stays near while that
+   * goes on: what else the answer asks is asked here, with no visit of its own.
+   */
+  near: boolean;
   /** "Show me" was pressed: it waits for the item to be drawn, on whatever page that is. */
   seeks: boolean;
   /** The very first visit, which offers to keep still. */
@@ -30,14 +35,19 @@ export interface Course {
 export type CourseEvent =
   | { type: 'setOut'; subject: Subject; first: boolean }
   /** It stands there. `clear`: it may speak: what it is about still is, and nobody is busy. */
-  | { type: 'arrived'; turn: number; clear: boolean }
-  /** Called: with what it had been counting, if anything. `talking`: an answer is being written. */
-  | { type: 'called'; subject: Subject | null; talking: boolean }
+  | { type: 'arrived'; turn: number; clear: boolean; near?: boolean }
+  /**
+   * Called: with what it had been counting, if anything. `talking`: an answer is being written.
+   * `own`: what it was on its way with is that answer's, which shows it.
+   */
+  | { type: 'called'; subject: Subject | null; talking: boolean; own?: boolean }
   | { type: 'taken' }
   /** Its item went from the page, or out of sight, or leaves it no place. */
   | { type: 'lost'; turn: number }
   /** What it is about was answered, or is over. `busy`: there are words in the box. */
   | { type: 'settled'; busy: boolean }
+  /** The answer it stayed near is over, or something elsewhere needs the user. `busy` as above. */
+  | { type: 'ended'; busy: boolean }
   | { type: 'pageChanged'; at: Pick<Moment, 'view' | 'now'> }
   | { type: 'showMe' }
   /** "Keep still" was chosen. */
@@ -45,7 +55,7 @@ export type CourseEvent =
   | { type: 'sent' }
   | { type: 'closed' };
 
-export const AT_HOME: Course = { phase: 'home', subject: null, held: false, talking: false, seeks: false, first: false, turn: 0 };
+export const AT_HOME: Course = { phase: 'home', subject: null, held: false, talking: false, near: false, seeks: false, first: false, turn: 0 };
 
 const home = (course: Course): Course => (course.phase === 'home' ? course : { ...AT_HOME, turn: course.turn + 1 });
 
@@ -57,9 +67,12 @@ export function course(now: Course, event: CourseEvent): Course {
       return { ...AT_HOME, phase: 'going', subject: event.subject, first: event.first, turn: now.turn + 1 };
     case 'arrived':
       if (now.phase !== 'going' || event.turn !== now.turn) return now;
-      return event.clear ? { ...now, phase: 'open', seeks: false } : home(now);
+      if (!event.clear) return home(now);
+      return event.near
+        ? { ...now, phase: 'open', seeks: false, subject: null, talking: true, near: true }
+        : { ...now, phase: 'open', seeks: false };
     case 'called': {
-      const subject = now.phase === 'going' ? now.subject : event.subject;
+      const subject = now.phase !== 'going' ? event.subject : event.own ? null : now.subject;
       if (now.phase === 'open') return now.held ? now : { ...now, held: true, talking: event.talking && now.subject === null };
       // Called on its way, it says at the user's hand what it was coming to say.
       return { ...AT_HOME, phase: 'open', held: true, talking: event.talking && subject === null, subject, first: now.first, turn: now.turn + 1 };
@@ -74,6 +87,9 @@ export function course(now: Course, event: CourseEvent): Course {
       // Nothing is taken from under the user's hands: an answer being read, words being typed.
       if (now.phase === 'open' && (now.talking || (now.held && event.busy))) return { ...now, subject: null };
       return home(now);
+    case 'ended':
+      if (!now.near) return now;
+      return event.busy ? { ...now, near: false, held: true } : home(now);
     case 'showMe':
       if (now.phase !== 'open' || now.subject?.kind !== 'visit') return now;
       return { ...now, phase: 'going', seeks: true, held: false, talking: false, turn: now.turn + 1 };
@@ -83,11 +99,11 @@ export function course(now: Course, event: CourseEvent): Course {
       if (now.seeks && now.subject?.kind === 'visit') {
         return { ...now, subject: { kind: 'visit', visit: seenFrom(now.subject.visit, event.at) }, turn: now.turn + 1 };
       }
-      return now.held ? now : home(now);
+      return now.held || now.near ? now : home(now);
     case 'stilled':
       return now.first ? { ...now, first: false } : now;
     case 'sent':
-      return now.phase === 'open' ? { ...now, held: true, talking: true } : now;
+      return now.phase === 'open' ? { ...now, held: true, talking: true, near: false } : now;
     case 'closed':
       return home(now);
   }

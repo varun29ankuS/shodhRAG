@@ -40,6 +40,8 @@ export interface StepApproval {
   tier: RiskTier;
   preview: unknown;
   decision: ApprovalDecision;
+  /** It may be approved in one list with others (`approvalList.ts`). */
+  together?: true;
 }
 
 export interface TranscriptStep {
@@ -654,7 +656,7 @@ export function reduceTranscript(state: TranscriptState, action: TranscriptActio
       return updateStep(state, action.stepId, s => ({
         ...s,
         status: 'awaiting_approval',
-        approval: { label: action.label, tier: action.tier, preview: action.preview, decision: 'pending' },
+        approval: { label: action.label, tier: action.tier, preview: action.preview, decision: 'pending', ...(action.together === true ? { together: true as const } : {}) },
       }));
 
     case 'step_finished': {

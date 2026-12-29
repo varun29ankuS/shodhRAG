@@ -24,9 +24,9 @@ const download = new Download({
 
 /**
  * Offered when the user first presses the microphone: what listens and, if it is missing, what
- * answers aloud, with their sizes. Nothing is downloaded before "Download".
+ * answers aloud, with their sizes. A conversation (`conversation`) needs both. Nothing is downloaded before "Download".
  */
-export default function ListenOffer({ onClose }: { onClose: () => void }) {
+export default function ListenOffer({ conversation = false, onClose }: { conversation?: boolean; onClose: () => void }) {
   const listening = useListeningStatus();
   const voice = useVoiceStatus();
   const { part, parts, problem } = useSyncExternalStore(download.subscribe, download.get);
@@ -58,13 +58,13 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
   }
   const running = part !== null || listening.installing;
   // While it runs, what was asked for; else what is missing.
-  const wanted: Part[] = parts.length > 0 && running ? [...parts] : ['listening', ...(voice && !voice.installed ? ['voice' as const] : [])];
+  const wanted: Part[] = parts.length > 0 && running ? [...parts] : [...(conversation && listening.installed ? [] : ['listening' as const]), ...(voice && !voice.installed ? ['voice' as const] : [])];
   const sizes = wanted.flatMap(one => {
     const status = one === 'voice' ? voice : listening;
     return status ? [{ part: one, installed: status.installed, presentBytes: here[one] ?? status.presentBytes, totalBytes: status.totalBytes }] : [];
   });
   const percent = percentOf(sizes);
-  const ready = listening.installed && !running;
+  const ready = listening.installed && (!conversation || voice?.installed === true) && !running;
   const words = {
     listening: megabytes(listening.totalBytes),
     voice: megabytes(voice?.totalBytes ?? 0),
@@ -79,9 +79,9 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
         <div className="min-w-0 flex-1">
           <p className="m-0 text-small font-semibold text-shodh-text">{ready ? tr('ask.listen.ready') : tr('shell.beside.call')}</p>
           <p role="status" className="m-0 mt-0.5 text-caption text-shodh-text-muted tabular-nums">
-            {ready ? tr('ask.listen.readyHint')
+            {ready ? conversation ? tr('ask.talk.readyHint') : tr('ask.listen.readyHint')
               : running ? tr('settings.voice.downloading', { percent })
-                : wanted.includes('voice') ? tr('ask.listen.both', words) : tr('ask.listen.one', words)}
+                : !wanted.includes('voice') ? tr('ask.listen.one', words) : wanted.includes('listening') ? tr('ask.listen.both', words) : tr('ask.talk.voice', words)}
           </p>
         </div>
         {(running || ready) && (
@@ -103,7 +103,7 @@ export default function ListenOffer({ onClose }: { onClose: () => void }) {
       ) : !ready && (
         <div className="flex items-center gap-1.5">
           <button type="button" onClick={() => void download.run(wanted)} className={cn(BUTTON, MAIN, FOCUS_RING)}>
-            {listening.presentBytes > 0 ? tr('settings.voice.resume') : tr('settings.voice.download')}
+            {((wanted.includes('listening') ? listening : voice)?.presentBytes ?? 0) > 0 ? tr('settings.voice.resume') : tr('settings.voice.download')}
           </button>
           <button type="button" onClick={onClose} className={cn(BUTTON, QUIET, FOCUS_RING)}>{tr('shell.beside.notNow')}</button>
         </div>

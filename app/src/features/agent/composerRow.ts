@@ -28,7 +28,7 @@ export const COMPOSER_ROW_ORDER = ['image', 'dictate', 'mode', 'model', 'send'] 
 export type ComposerControl = typeof COMPOSER_ROW_ORDER[number];
 
 /** The `data-testid` of each control (the probes over CDP select by these). */
-export const COMPOSER_TEST_IDS: Record<ComposerControl | 'row' | 'stop' | 'steer', string> = {
+export const COMPOSER_TEST_IDS: Record<ComposerControl | 'row' | 'stop' | 'steer' | 'converse', string> = {
   row: 'composer-row',
   image: 'composer-image',
   dictate: 'composer-dictate',
@@ -37,6 +37,7 @@ export const COMPOSER_TEST_IDS: Record<ComposerControl | 'row' | 'stop' | 'steer
   send: 'composer-send',
   stop: 'composer-stop',
   steer: 'composer-steer',
+  converse: 'composer-converse',
 };
 
 /** Research or Code: the conversation's own mode (`Conversation.mode`). */

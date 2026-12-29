@@ -49,19 +49,29 @@ export interface VoiceEscapeInput {
   handled: boolean;
   /** An answer or a voice's sample is being said. */
   speaking: boolean;
+  /** It is heard at this moment, and not between two sentences. */
+  heard?: boolean;
   /** The key is in a dialog, or a control that cancels itself on Esc. */
   elsewhere: boolean;
-  /** An answer is being written in the chat: Esc also stops it, or denies what it asks. */
+  /** An answer is being written in the chat: the next Esc stops it, or denies what it asks. */
   live: boolean;
 }
 
 /**
- * What Esc does to the voice: it goes quiet. The key is used up by that, except while an
- * answer is written, when the same key also reaches the chat.
+ * What Esc does to the voice: it goes quiet. The key is used up by that, except when nothing
+ * is heard while an answer is written: then the same key also reaches the chat.
  */
 export function voiceEscape(input: VoiceEscapeInput): VoiceEscapeAction {
   if (input.key !== 'Escape' || input.handled || !input.speaking || input.elsewhere) return 'ignore';
-  return input.live ? 'quiet' : 'quiet-and-take';
+  return input.live && !input.heard ? 'quiet' : 'quiet-and-take';
+}
+
+/** Where Esc closes or cancels what the user is in: a menu, a list that is open, a dialog over the page. */
+const ESC_CLOSES_SELECTOR = `[role="menu"], [role="alertdialog"], [role="dialog"][aria-modal="true"], [role="combobox"][aria-expanded="true"], [aria-haspopup][aria-expanded="true"], ${ESC_LOCAL_SELECTOR}`;
+
+/** Whether Esc on `target` is not for the conversation that is on, which any other Esc ends. */
+export function escapeIsElsewhere(target: ClosestTarget | null): boolean {
+  return target !== null && target.closest(ESC_CLOSES_SELECTOR) !== null;
 }
 
 /** A trigger whose dialog is open (the Instructions button while its popover shows). */

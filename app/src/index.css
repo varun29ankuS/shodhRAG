@@ -610,6 +610,40 @@
   transition: transform 90ms linear;
 }
 
+/* The message box in a very narrow column. What has another way goes first: an image can be
+   pasted; then the sound wave, but never while a conversation is on, as it ends it. */
+.composer-controls {
+  container-type: inline-size;
+}
+
+@container (max-width: 240px) {
+  .composer-controls:has([data-testid='composer-converse']) > [data-testid='composer-image'] {
+    display: none;
+  }
+}
+
+@container (max-width: 170px) {
+  .composer-controls [data-testid='composer-converse'][aria-pressed='false'],
+  .composer-controls:has([data-testid='composer-converse'][aria-pressed='true']) > [data-testid='composer-dictate'] {
+    display: none;
+  }
+}
+
+/* A conversation: the bars are moved from `ConversationWave.tsx`, frame by frame. */
+.talk-wave > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 22px;
+}
+
+.talk-wave > span > span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 1.25px;
+  background: currentColor;
+}
+
 /* What it speaks of. The attribute is one React never renders (`stage.ts` sets it). */
 [data-beside-item] {
   outline: 1.5px solid var(--c-accent-text);

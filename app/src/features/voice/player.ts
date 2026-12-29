@@ -16,6 +16,8 @@ const REST_MS = 5_000;
 export class SoundPlayer implements Player {
   private context: AudioContext | null = null;
   private volume: GainNode | null = null;
+  /** Listens to what is played, once somebody asked for it. */
+  private meter: AnalyserNode | null = null;
   /** When the last piece ends, on the context's clock. */
   private end = 0;
   private playing = false;
@@ -39,6 +41,7 @@ export class SoundPlayer implements Player {
         if (this.playing && this.context === context && context.state !== 'running') this.interrupted();
       });
       this.context = context;
+      this.meter = null;
     }
     if (this.context.state !== 'running') {
       this.context.resume().catch(error => console.error('The sound output did not start:', error));
@@ -68,6 +71,7 @@ export class SoundPlayer implements Player {
     if (!this.volume) {
       this.volume = context.createGain();
       this.volume.connect(context.destination);
+      if (this.meter) this.volume.connect(this.meter);
     }
     const buffer = context.createBuffer(1, samples.length, this.rate);
     buffer.getChannelData(0).set(samples);
@@ -80,6 +84,19 @@ export class SoundPlayer implements Player {
     piece.start(this.end);
     this.end += buffer.duration;
     this.playing = true;
+  }
+
+  /** Fills `into` (a power of two long) with the sound that is heard now. False when there is none. */
+  heard(into: Float32Array<ArrayBuffer>): boolean {
+    const { context, volume } = this;
+    if (!context || !volume || !this.playing) return false;
+    if (!this.meter) {
+      this.meter = context.createAnalyser();
+      volume.connect(this.meter);
+    }
+    if (this.meter.fftSize !== into.length) this.meter.fftSize = into.length;
+    this.meter.getFloatTimeDomainData(into);
+    return true;
   }
 
   ahead(): number {

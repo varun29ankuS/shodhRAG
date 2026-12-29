@@ -1,5 +1,5 @@
 import React, { forwardRef, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { ArrowUp, CornerDownRight, ImagePlus, Mic, X, Square } from 'lucide-react';
+import { ArrowUp, AudioLines, CornerDownRight, ImagePlus, Mic, X, Square } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { pasteDecision } from '../ask/imageNotice';
 import { IS_MAC_PLATFORM, matchesShortcut, shortcutText, withShortcut } from '../../lib/shortcuts';
@@ -8,6 +8,8 @@ import type { SendKey } from '../../lib/sendKey';
 import { tr } from '../../i18n/tr';
 import type { Phase } from '../listen/take';
 import { takeWords } from '../listen/takeWords';
+import { StopTalking } from '../voice/StopTalking';
+import type { Talking } from '../voice/StopTalking';
 import { COMPOSER_ICON_CONTROL, COMPOSER_ROW_CLASS, COMPOSER_TEST_IDS } from './composerRow';
 
 /** The engine grows the field with its content (no per-keystroke measuring). */
@@ -82,6 +84,13 @@ interface AgentComposerProps {
    */
   voice?: { supported: boolean; phase: Phase; toggle: () => void; mark?: React.ReactNode };
   /**
+   * Talking with Shodh without a press (`ask/ConversationHost.tsx` runs it): its button
+   * stands just before Send. `view`: what it is doing, shown above the text while it is on.
+   */
+  conversation?: { supported: boolean; on: boolean; toggle: () => void; view: React.ReactNode };
+  /** Shodh says something: one press makes it quiet. */
+  talking?: Talking;
+  /**
    * Which key sends (Settings → General): Enter, with Shift+Enter for a new line; or
    * Ctrl+Enter (⌘ on a Mac), with Enter for a new line. It also steers and approves.
    */
@@ -92,7 +101,7 @@ interface AgentComposerProps {
 
 /**
  * Message input: the text on top, and under it one row of controls, all one height, that
- * never wraps: `[+] [mic] [Mode] [Model] … [Send]`, Send pinned at the far right. Ask and
+ * never wraps: `[+] [mic] [Mode] [Model] … [Conversation] [Send]`, Send pinned at the far right. Ask and
  * the floating chat both render it. Idle: Enter sends. While an answer runs: Enter steers
  * it, Esc interrupts it (handled by the hosting view), and with an approval pending an
  * empty Enter approves. Shift+Enter inserts a newline.
@@ -122,6 +131,8 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     runningPlaceholder,
     onCycleMode,
     voice,
+    conversation,
+    talking,
     sendKey = DEFAULT_SEND_KEY,
     approvalDock,
   },
@@ -150,6 +161,9 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
   const phase = voice?.phase ?? 'idle';
   const listens = phase === 'opening' || phase === 'listening';
   const talks = phase === 'idle' ? tr('ask.listen.talk') : phase === 'listening' ? tr('ask.listen.done') : tr('ask.listen.cancel');
+  const converses = conversation?.on ? tr('ask.talk.stop') : tr('ask.talk.start');
+  // Esc ends a conversation, and stops the answer without one.
+  const stops = (label: string) => (conversation?.on ? label : withShortcut(label, 'interrupt', IS_MAC_PLATFORM));
   const canSend = hasText && !running && blockedReason === null;
   const canSteerNow = hasText && running && canSteer;
 
@@ -171,7 +185,8 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     e.preventDefault();
     if (running) {
       if (canSteerNow) onSteer();
-      else if (!hasText && approvalPending && onApprove && !e.repeat) onApprove();
+      // A conversation's approvals take a press on their button.
+      else if (!hasText && approvalPending && onApprove && !conversation?.on && !e.repeat) onApprove();
     } else if (canSend) {
       onSubmit();
     }
@@ -189,7 +204,9 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
 
   const effectivePlaceholder = running
     ? approvalPending
-      ? onApprove
+      ? conversation?.on
+        ? 'Approve or deny above…'
+        : onApprove
         ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny · or type to steer…`
         : 'Approve or deny above · Esc to deny…'
       : !canSteer && runningPlaceholder
@@ -242,6 +259,12 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
       {phase !== 'idle' && (
         <p role="status" className={cn('m-0 text-caption text-shodh-text-muted', compact ? 'px-3 pt-2' : 'px-4.5 pt-3')}>{takeWords(phase)}</p>
       )}
+      {conversation?.on && conversation.view}
+      {phase === 'idle' && !conversation?.on && talking?.on && (
+        <div className={cn('flex', compact ? 'px-2 pt-2' : 'px-3.5 pt-3')}>
+          <StopTalking stop={talking.stop} esc={talking.esc} />
+        </div>
+      )}
       {attachments}
       <label htmlFor={inputId} className="sr-only">
         {running ? 'Steer the running answer' : 'Message Shodh'}
@@ -265,7 +288,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
       />
       <div
         data-testid={COMPOSER_TEST_IDS.row}
-        className={cn(COMPOSER_ROW_CLASS, 'box-content', compact ? 'px-2 pt-1 pb-2' : 'px-2.5 pt-1.5 pb-2.5')}
+        className={cn(COMPOSER_ROW_CLASS, 'composer-controls box-content', compact ? 'px-2 pt-1 pb-2' : 'px-2.5 pt-1.5 pb-2.5')}
       >
         {onPickImage && (
           <button
@@ -313,8 +336,29 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
               <CornerDownRight className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" />
             </button>
           )}
+          {conversation?.supported && (
+            <button
+              type="button"
+              onClick={conversation.toggle}
+              aria-pressed={conversation.on}
+              aria-label={converses}
+              title={conversation.on ? withShortcut(converses, 'interrupt', IS_MAC_PLATFORM) : converses}
+              data-conversation=""
+              data-testid={COMPOSER_TEST_IDS.converse}
+              className={cn(
+                COMPOSER_ICON_CONTROL,
+                'shrink-0 rounded-full inline-flex items-center justify-center transition-colors duration-micro',
+                conversation.on
+                  ? 'bg-shodh-accent-soft text-shodh-accent-text ring-1 ring-inset ring-current hover:bg-shodh-raised'
+                  : 'bg-shodh-accent text-shodh-on-accent hover:bg-shodh-accent-hover',
+                FOCUS_RING,
+              )}
+            >
+              {conversation.on ? <X className="w-4 h-4" strokeWidth={2.4} aria-hidden="true" /> : <AudioLines className="w-4 h-4" strokeWidth={2.2} aria-hidden="true" />}
+            </button>
+          )}
           {running ? (
-            <button type="button" onClick={onStop} aria-label={withShortcut('Interrupt the answer', 'interrupt', IS_MAC_PLATFORM)} title={withShortcut('Interrupt', 'interrupt', IS_MAC_PLATFORM)} data-testid={COMPOSER_TEST_IDS.stop} className={roundButton}>
+            <button type="button" onClick={onStop} aria-label={stops('Interrupt the answer')} title={stops('Interrupt')} data-testid={COMPOSER_TEST_IDS.stop} className={roundButton}>
               <Square className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
             </button>
           ) : (

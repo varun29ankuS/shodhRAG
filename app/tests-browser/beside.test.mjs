@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { LATER, openApp } from './harness.mjs';
+import { LATER, openApp, readToEnd } from './harness.mjs';
 import { besideBackend } from './besideBackend.mjs';
 
 async function open(t, { view = 'tasks', context, ...arg } = {}) {
@@ -139,7 +139,7 @@ for (const [width, height] of SIZES) {
       await at.shot(`automation-${width}-${theme}`);
       await at.page.waitForTimeout(LATER);
       assert.equal(await at.button('Yes').count(), 0, 'a yes before the end was seen');
-      while (await at.button('Show more').count()) await at.button('Show more').click();
+      await readToEnd({ more: at.button('Show more'), yes: at.button('Yes'), end: at.bubble.getByRole('region').locator('> [aria-hidden]') });
       await at.page.waitForTimeout(LATER);
       assert.deepEqual(await at.calls('notice_accept'), []);
       await at.button('Yes').click();

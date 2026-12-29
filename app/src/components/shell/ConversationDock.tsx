@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ViewTab } from '../../lib/viewTabs';
 import { RETIRED_DOCK_STORAGE_KEYS, dockLayout } from '../../lib/dockMode';
 import type { DockLayout } from '../../lib/dockMode';
@@ -20,6 +20,8 @@ import type { DockAction } from '../../lib/dockProtocol';
 import type { LinkHost } from '../../features/inbox/openLink';
 import type { AttachedContext } from '../../features/ask/imageAttachments';
 import { whenIdle } from '../../lib/whenIdle';
+import { conversationTalk, isConversing, offerConversation, toggleConversation, useConversationOffer, useConversing } from '../../features/listen/conversing';
+import { CAN_LISTEN } from '../../features/listen/listen';
 import { AskHome } from './askHome';
 import { DockPanel, blockedReasonOf } from './DockPanel';
 import { useConversationModes } from '../../features/ask/useConversationModes';
@@ -55,6 +57,8 @@ const loadBeside = async () => {
   return { BesideHost, createWalker };
 };
 
+const ListenOffer = lazy(() => import('../../features/listen/ListenOffer'));
+
 interface ConversationDockProps {
   activeTab: ViewTab;
   /** The Library's sources: replies search the included ones, as in Ask. */
@@ -84,7 +88,7 @@ interface ConversationDockProps {
  */
 export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLibrary, onAddFolder, host }: ConversationDockProps) {
   const session = useChatSession();
-  const { messages, isStreaming, navigation, steer, cancel, approve, setRuntimeInstalled, streamingConversationId, sideRun } = session;
+  const { messages, isStreaming, navigation, steer, cancel, approve, approveAll, setRuntimeInstalled, streamingConversationId, sideRun } = session;
   const { theme } = useTheme();
   const runtime = useRuntimeSetup();
   /** Expanded or collapsed on a view; only applies while that view stays open. */
@@ -173,7 +177,11 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
   const modes = useConversationModes();
   const { model: modelLabel } = useDockModel(visible && messages.length > 0);
   const { sendKey } = useSendKey();
-  const speaking = useSpeech().phase === 'speaking';
+  const voiced = useSpeech();
+  const speaking = voiced.phase === 'speaking';
+  const saying = voiced.key !== null;
+  const conversation = useConversing();
+  const offersConversation = useConversationOffer();
   // Each visit starts minimised; an expand or collapse made on another view
   // does not carry over.
   const open = override !== null && override.tab === activeTab && override.open;
@@ -242,7 +250,10 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     dictating: 'idle',
     // The in-page chat offers no microphone (Ask and the bubble do).
     voiceSupported: false,
+    converses: CAN_LISTEN,
+    conversation,
     speaking,
+    saying,
     open,
     unread,
     theme,
@@ -252,7 +263,7 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }, false), [session.activeConversationId, session.activeConversation?.title, messages, isStreaming, streamingConversationId, sideRun, readOnlySource?.connector, draft, conversation, speaking, saying, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   const onAction = (action: DockAction) => {
     switch (action.kind) {
@@ -261,7 +272,12 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
       case 'cancel': cancel(); break;
       case 'quiet': speech.quiet(); break;
       case 'approve': approve(action.id, action.allow, action.forConversation, action.reviewToken); break;
+      case 'approveAll': approveAll(action.ids, action.allow); break;
       case 'draft': setDraft(action.text); break;
+      case 'converse':
+        if (action.on !== isConversing()) toggleConversation();
+        break;
+      case 'interrupt': conversationTalk()?.interrupt(); break;
       case 'open':
         if (action.open) expand();
         else collapse(true);
@@ -284,7 +300,12 @@ export function ConversationDock({ activeTab, sources, onExpand, guided, emptyLi
     snapshot,
     onAction,
     blockedReason: blockedReasonOf(snapshot, queued.waiting),
-    setupCard: <SetupCard compact waiting={queued.waiting} onCancelWaiting={queued.cancel} />,
+    setupCard: (
+      <>
+        <SetupCard compact waiting={queued.waiting} onCancelWaiting={queued.cancel} />
+        {offersConversation && <Suspense fallback={null}><ListenOffer conversation onClose={() => offerConversation(false)} /></Suspense>}
+      </>
+    ),
     composerExtras: (
       <>
         {aboutFile && <FileRefChip conversationId={session.activeConversationId} file={aboutFile} compact onRemove={fileScope.remove} />}

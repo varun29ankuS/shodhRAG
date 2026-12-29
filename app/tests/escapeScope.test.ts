@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ESC_LOCAL_SELECTOR, OPEN_DIALOG_TRIGGER_SELECTOR, escapeStaysLocal, insideOtherDialog, instructionsEscape, leavesSnippetMode, onOpenDialogTrigger, voiceEscape } from '../src/lib/escapeScope.ts';
+import { ESC_LOCAL_SELECTOR, OPEN_DIALOG_TRIGGER_SELECTOR, escapeIsElsewhere, escapeStaysLocal, insideOtherDialog, instructionsEscape, leavesSnippetMode, onOpenDialogTrigger, voiceEscape } from '../src/lib/escapeScope.ts';
 
 interface Node {
   id: string;
@@ -97,10 +97,19 @@ test('Esc on the trigger of an open dialog (the Instructions button) is left to 
   assert.equal(OPEN_DIALOG_TRIGGER_SELECTOR, '[aria-expanded="true"][aria-haspopup="dialog"]');
 });
 
+test('Esc ends a conversation, but in a menu, an open list, a dialog over the page or a find field', () => {
+  const at = (...matches: string[]) => ({ closest: (selector: string) => (selector.split(', ').some(part => matches.includes(part)) ? {} : null) });
+  assert.equal(escapeIsElsewhere(null), false);
+  assert.equal(escapeIsElsewhere(at()), false);
+  assert.equal(escapeIsElsewhere(at('[role="dialog"]')), false, 'the floating chat and the bubble are over nothing');
+  for (const own of ['[role="menu"]', '[role="dialog"][aria-modal="true"]', '[role="search"]', '[aria-haspopup][aria-expanded="true"]']) assert.equal(escapeIsElsewhere(at(own)), true, own);
+});
+
 test('Esc makes the voice quiet, and only that, unless an answer is written or the key is not its own', () => {
   const voice = (over: Partial<Parameters<typeof voiceEscape>[0]> = {}) =>
     voiceEscape({ key: 'Escape', handled: false, speaking: true, elsewhere: false, live: false, ...over });
   assert.equal(voice(), 'quiet-and-take');
   assert.equal(voice({ live: true }), 'quiet', 'the same key stops the answer');
+  assert.equal(voice({ live: true, heard: true }), 'quiet-and-take', 'heard, it is what the key is for');
   for (const over of [{ key: 'Enter' }, { handled: true }, { speaking: false }, { elsewhere: true }]) assert.equal(voice(over), 'ignore');
 });

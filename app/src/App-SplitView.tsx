@@ -78,6 +78,7 @@ import Sidebar from './components/shell/Sidebar';
 import { ConversationDock } from './components/shell/ConversationDock';
 import { DockBridge } from './features/dock/useDockBridge';
 import { VoiceHost } from './features/voice/VoiceHost';
+import { ConversationHost } from './features/ask/ConversationHost';
 import { MailSky } from './features/agent/MailSky';
 import { useDockLayerActive } from './features/dock/layerState';
 import { useSidePaneWidth } from './lib/sidePane';
@@ -2121,6 +2122,7 @@ function AppSplitView() {
       <WelcomeTour tour={tour} />
       <MailSky />
       <VoiceHost />
+      <ConversationHost sources={askSources} layered={dockLayerActive} />
 
     </div>
   );

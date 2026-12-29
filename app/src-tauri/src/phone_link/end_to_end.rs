@@ -117,6 +117,7 @@ impl LinkHost for Desktop {
                                 label: "Fetch the lease register".into(),
                                 tier: RiskTier::Write,
                                 preview: json!({ "url": "https://example.org/register" }),
+                                together: false,
                             });
                             Ok(json!(RUN))
                         }

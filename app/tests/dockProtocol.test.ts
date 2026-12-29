@@ -76,7 +76,10 @@ function input(messages: ChatMessage[], extra: Partial<SnapshotInput> = {}): Sna
     draft: '',
     dictating: 'idle',
     voiceSupported: true,
+    converses: true,
+    conversation: null,
     speaking: false,
+    saying: false,
     open: true,
     unread: 0,
     theme: 'dark',
@@ -104,8 +107,13 @@ test('every action round-trips', () => {
     { kind: 'steer' },
     { kind: 'cancel' },
     { kind: 'quiet' },
+    { kind: 'converse', on: true },
+    { kind: 'converse', on: false },
+    { kind: 'interrupt' },
     { kind: 'approve', id: 'call_0123-abc', allow: true },
     { kind: 'approve', id: 'step-7', allow: false },
+    { kind: 'approveAll', ids: ['step-7', 'step-8'], allow: true },
+    { kind: 'approveAll', ids: ['step-7'], allow: false },
     { kind: 'draft', text: 'Make the header blue' },
     { kind: 'draft', text: '' },
     { kind: 'dictate', on: true },
@@ -147,6 +155,14 @@ test('unknown or malformed actions are refused', () => {
     { kind: 'draft' },
     { kind: 'draft', text: 5 },
     { kind: 'approve', id: '', allow: true },
+    { kind: 'approveAll', allow: true },
+    { kind: 'approveAll', ids: [], allow: true },
+    { kind: 'approveAll', ids: 'step-7', allow: true },
+    { kind: 'approveAll', ids: ['step-7', 8], allow: true },
+    { kind: 'approveAll', ids: ['step-7', 'step-7'], allow: true },
+    { kind: 'approveAll', ids: ['has space'], allow: true },
+    { kind: 'approveAll', ids: Array.from({ length: 101 }, (_, i) => `s${i}`), allow: true },
+    { kind: 'approveAll', ids: ['step-7'], allow: true, reviewToken: 'rt_1' },
     { kind: 'approve', id: 'has space', allow: true },
     { kind: 'approve', id: 'x'.repeat(129), allow: true },
     { kind: 'approve', id: 'a', allow: 'yes' },
@@ -250,6 +266,16 @@ test('dictation state travels in the snapshot', () => {
   assert.equal(off.voiceSupported, false);
   assert.equal(off.lastUser, null);
   assert.equal(off.transcript, null);
+});
+
+test('what a conversation does travels in the snapshot, and nothing of how loud it is', () => {
+  const on = snapshotOf(input([], { conversation: 'speaking' }));
+  const parsed = parseDockSnapshot(JSON.parse(JSON.stringify(on)));
+  assert.equal(parsed?.conversation, 'speaking');
+  assert.equal(parsed?.converses, true);
+  assert.equal(parseDockSnapshot({ ...on, conversation: 'singing' }), null);
+  assert.equal(parseDockSnapshot({ ...on, converses: undefined }), null);
+  assert.deepEqual(Object.keys(on).filter(key => /level|loud/i.test(key)), []);
 });
 
 test('busy elsewhere and the side question come from main as the in-page chat reads them', () => {

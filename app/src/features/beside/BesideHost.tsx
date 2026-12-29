@@ -13,15 +13,20 @@ import type { Manner, createWalker } from '../../lib/walk/walker';
 import { assistantState } from '../agent/assistantState';
 import { approvalGuard } from '../agent/approvalGuard';
 import type { AttachedContext } from '../ask/imageAttachments';
+import { useAsBoxOnScreen } from '../ask/boxOnScreen';
 import { useVoiceInput } from '../ask/useVoiceInput';
 import { onApprovalAnswered } from '../inbox/approvalBus';
 import { openLink } from '../inbox/openLink';
 import type { LinkHost } from '../inbox/openLink';
 import { takesYes } from '../inbox/model';
+import type { InboxItem } from '../inbox/model';
 import { useInbox } from '../inbox/useInbox';
+import { bubbleAsks, isConversing } from '../listen/conversing';
 import { CAN_LISTEN, listeningStatus, refreshListeningStatus } from '../listen/listen';
 import { useHoldSpace } from '../listen/useHoldSpace';
-import { pendingApproval } from '../agent/reducer';
+import { waitsTogether } from '../agent/approvalList';
+import { isLive, pendingApproval } from '../agent/reducer';
+import type { TranscriptState, TranscriptStep } from '../agent/reducer';
 import { noticesApi } from '../notices/api';
 import type { NoticePrefs } from '../notices/model';
 import { Bubble } from './Bubble';
@@ -53,6 +58,12 @@ function storedLog(): VisitLog {
 function answeringOf({ subject, talking }: Course): AttachedContext[] {
   const said = saidOf(subject, subject?.kind === 'visit' ? subject.visit.line : tr('shell.beside.whichFolder'));
   return said && !talking ? [{ origin: 'notice', text: said }] : [];
+}
+
+/** The step of `transcript`, an answer being written, that the approval `item` is about. */
+function stepOf(item: InboxItem, transcript: TranscriptState | null): TranscriptStep | null {
+  if (item.kind !== 'approval' || !transcript || !isLive(transcript) || item.data.sessionId !== transcript.sessionId) return null;
+  return typeof item.data.stepId === 'string' ? transcript.steps[item.data.stepId] ?? null : null;
 }
 
 export interface BesideHostProps {
@@ -108,6 +119,8 @@ export function BesideHost(props: BesideHostProps) {
   const pace = useRef<Pace>({ at: -Infinity, gaps: [] });
   /** The answer that was there when words were sent; null: the one there is belongs to the talk. */
   const [before, setBefore] = useState<{ runId: string | null } | null>(null);
+  /** The answer it came to by itself for an approval: it does not set out for another of its steps. */
+  const cameFor = useRef<string | null>(null);
   /** The user talks to it. */
   const talks = useRef(false);
   const live = useRef({ props, items, loaded, prefs, now });
@@ -138,6 +151,22 @@ export function BesideHost(props: BesideHostProps) {
     };
   }, []);
 
+  /** Whether it is about something the answer being written shows, with whatever else it asks. */
+  const isOwn = useCallback((subject: Subject | null) => subject?.kind === 'visit'
+    && waitsTogether(stepOf(subject.visit.item, live.current.props.dock.snapshot.transcript) ?? undefined), []);
+
+  /** The Inbox without the approvals that are no visit of their own (yet). */
+  const toVisit = useCallback((all: readonly InboxItem[]) => {
+    const { transcript } = live.current.props.dock.snapshot;
+    return all.filter(item => {
+      const step = stepOf(item, transcript);
+      if (!step) return true;
+      // The Inbox has it a moment before the answer does: how it is asked is not known yet.
+      if (!step.approval) return false;
+      return step.approval.together !== true || cameFor.current !== transcript?.runId;
+    });
+  }, []);
+
   /** An empty Library is asked about once, and not on the start screen, which offers it too. */
   const asksFolder = useCallback(() => {
     const { props: { emptyLibrary: empty, view: at } } = live.current;
@@ -157,15 +186,34 @@ export function BesideHost(props: BesideHostProps) {
     timerRef.current = null;
     stopWaitingRef.current?.();
     stopWaitingRef.current = null;
-    const { props: at, items: all, loaded: read, prefs: chosen, now: about } = live.current;
+    const { props: at, items: inInbox, loaded: read, prefs: chosen, now: about } = live.current;
     if (!read || !chosen) return;
+    // Talking with it, the user is not turned to something else: it comes for what their answer asks.
+    const { conversation, transcript: answer } = at.dock.snapshot;
+    const every = toVisit(inInbox);
+    const all = conversation === null ? every : every.filter(item => stepOf(item, answer) !== null);
     const moment = momentOf();
-    at.onWaiting(moment.arrival === 'wait' ? toSay(all, moment).length + (asksFolder() ? 1 : 0) : 0);
+    at.onWaiting(moment.arrival === 'wait' ? toSay(every, moment).length + (asksFolder() ? 1 : 0) : 0);
+    if (about.phase === 'open' && about.near) {
+      const { transcript } = at.dock.snapshot;
+      if (transcript && pendingApproval(transcript)) return;
+      // Nothing is asked here now, and something elsewhere cannot wait.
+      const others = all.filter(item => !stepOf(item, transcript));
+      if (!nextVisit(others, { ...moment, typing: false, busy: false, hidden: false })?.urgent) return;
+      if (moment.typing || moment.busy || moment.hidden) stopWaitingRef.current = onceFree(look);
+      else {
+        // It may come back to this answer after that.
+        cameFor.current = null;
+        dispatch({ type: 'ended', busy: talks.current || at.dock.snapshot.draft.trim() !== '' });
+      }
+      return;
+    }
     if (about.phase !== 'home' || moment.arrival === 'wait' || moment.view === 'ask') return;
     const free = { ...moment, typing: false, busy: false, hidden: false };
     const visit = nextVisit(all, free);
-    const rest = asksFolder() ? restsUntil(moment) : null;
-    const subject: Subject | null = visit ? { kind: 'visit', visit } : asksFolder() && rest === null ? { kind: 'folder' } : null;
+    const folder = conversation === null && asksFolder();
+    const rest = folder ? restsUntil(moment) : null;
+    const subject: Subject | null = visit ? { kind: 'visit', visit } : folder && rest === null ? { kind: 'folder' } : null;
     const occupied = moment.typing || moment.busy || moment.hidden;
     let next = nextChange(all, moment);
     if (rest !== null) next = Math.min(next ?? Infinity, rest);
@@ -186,7 +234,7 @@ export function BesideHost(props: BesideHostProps) {
       return;
     }
     if (next !== null) timerRef.current = window.setTimeout(look, Math.min(LONGEST_MS, Math.max(250, next - moment.now)));
-  }, [asksFolder, momentOf, setOut]);
+  }, [asksFolder, momentOf, setOut, toVisit]);
 
   // The stage: made once, with the elements it moves.
   useLayoutEffect(() => {
@@ -206,7 +254,13 @@ export function BesideHost(props: BesideHostProps) {
         const { subject } = about;
         const stands = subject?.kind !== 'visit' || stillStands(subject.visit, all, Date.now());
         const moment = momentOf();
-        dispatch({ type: 'arrived', turn, clear: stands && (about.seeks || !(moment.typing || moment.busy || moment.hidden)) });
+        const clear = stands && (about.seeks || !(moment.typing || moment.busy || moment.hidden));
+        const near = isOwn(subject);
+        if (clear && near) {
+          cameFor.current = live.current.props.dock.snapshot.transcript?.runId ?? null;
+          setBefore(null);
+        }
+        dispatch({ type: 'arrived', turn, clear, near });
       },
       lost: turn => dispatch({ type: 'lost', turn }),
       gone: () => dispatch({ type: 'closed' }),
@@ -224,7 +278,7 @@ export function BesideHost(props: BesideHostProps) {
       stageRef.current = null;
       stage.dispose();
     };
-  }, [home, props.createWalker, look, momentOf]);
+  }, [home, props.createWalker, look, momentOf, isOwn]);
 
   // What it is about, carried out.
   const done = useRef({ phase: now.phase, turn: now.turn });
@@ -272,7 +326,7 @@ export function BesideHost(props: BesideHostProps) {
       remember(saidHere(logRef.current!, subject.visit.item.id));
     }
     if (subject?.kind === 'folder') remember(folderAsked(logRef.current!, Date.now()));
-    if (now.first) remember(nowMet(logRef.current!));
+    if (now.first && !now.near) remember(nowMet(logRef.current!));
     if (!subject || now.held || announced.current) return;
     announced.current = true;
     announce(subject.kind === 'visit' ? subject.visit.line : tr('shell.beside.whichFolder'));
@@ -289,7 +343,9 @@ export function BesideHost(props: BesideHostProps) {
       return;
     }
     const moment = momentOf();
-    const [waits] = moment.arrival === 'wait' ? toSay(all, moment) : [];
+    const [first] = moment.arrival === 'wait' ? toSay(all, moment) : [];
+    // An approval of the answer being written is shown with that answer.
+    const waits = first && !isOwn({ kind: 'visit', visit: first }) ? first : undefined;
     // The user has something to say, and hears first what it had only on its way.
     const subject: Subject | null = about.phase !== 'home' || call.toTalk ? null : waits ? { kind: 'visit', visit: waits } : moment.arrival === 'wait' && asksFolder() ? { kind: 'folder' } : null;
     if (subject?.kind === 'visit') remember(visitBegan(logRef.current!, subject.visit.item, moment.now));
@@ -297,8 +353,8 @@ export function BesideHost(props: BesideHostProps) {
     // On its way it is called off to the user: not at the item, whatever stood there last.
     if (about.phase !== 'open') setStanding('home');
     const { transcript, isStreaming } = live.current.props.dock.snapshot;
-    dispatch({ type: 'called', subject, talking: isStreaming && transcript !== null });
-  }, [call, asksFolder, momentOf, remember]);
+    dispatch({ type: 'called', subject, talking: isStreaming && transcript !== null, own: isOwn(about.subject) });
+  }, [call, asksFolder, momentOf, remember, isOwn]);
 
   // The page under it is another one.
   const shown = useRef(view);
@@ -320,8 +376,17 @@ export function BesideHost(props: BesideHostProps) {
     if (subject?.kind === 'visit' && subject.visit.item.data.stepId === stepId) settle();
   }), [settle]);
 
+  // The answer it stayed near is over.
+  const running = snapshot.transcript && isLive(snapshot.transcript) ? snapshot.transcript.runId : null;
+  useEffect(() => {
+    if (now.near && running !== cameFor.current) dispatch({ type: 'ended', busy: talks.current || live.current.props.dock.snapshot.draft.trim() !== '' });
+  }, [now.near, running]);
+
+  /** What the answer being written asks, by its steps. */
+  const asking = running === null ? '' : Object.values(snapshot.transcript?.steps ?? {}).filter(step => step.approval?.decision === 'pending').map(step => step.id).join(' ');
+  const talking = snapshot.conversation !== null;
   // When something changed that decides whether it goes: looked at once more.
-  useEffect(look, [look, items, loaded, prefs, view, chatOpen, emptyLibrary, snapshot.speaking, now.phase]);
+  useEffect(look, [look, items, loaded, prefs, view, chatOpen, emptyLibrary, snapshot.speaking, talking, now.phase, now.near, running, asking]);
   useEffect(() => {
     const untype = watchTyping();
     const onShown = () => {
@@ -360,6 +425,8 @@ export function BesideHost(props: BesideHostProps) {
     if (now.phase !== 'open') return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || insideOtherDialog<HTMLElement>(event.target instanceof HTMLElement ? event.target : null, bubbleRef.current)) return;
+      // The key makes the voice quiet (`VoiceHost`), and nothing else.
+      if (live.current.props.dock.snapshot.saying) return;
       dispatch({ type: 'closed' });
     };
     window.addEventListener('keydown', onKey);
@@ -380,16 +447,25 @@ export function BesideHost(props: BesideHostProps) {
   const answering = answeringOf(now);
   const blocked = dock.blockedReason !== null || (snapshot.isStreaming && snapshot.transcript?.status !== 'running');
   const item = now.subject?.kind === 'visit' ? now.subject.visit.item : null;
+  const itemAsks = item !== null && !now.talking && takesYes(item);
+  // Nor does a conversation answer it.
+  const asksHere = itemAsks && now.phase === 'open';
+  useEffect(() => {
+    bubbleAsks(asksHere);
+    return () => bubbleAsks(false);
+  }, [asksHere]);
   const voice = useVoiceInput({
     text: snapshot.draft,
     setText: text => dock.onAction({ kind: 'draft', text }),
     chat: snapshot.conversationId,
     blocked,
-    asks: (snapshot.transcript !== null && pendingApproval(snapshot.transcript) !== null) || (item !== null && !now.talking && takesYes(item)),
+    asks: (snapshot.transcript !== null && pendingApproval(snapshot.transcript) !== null) || itemAsks,
     send: () => say(answering),
     offer: 'here',
   });
   talks.current = voice.phase !== 'idle';
+  // What is said in a conversation answers the bubble too, and is answered in it.
+  useAsBoxOnScreen(now.phase === 'open' && snapshot.conversation !== null, dock.blockedReason !== null, () => say(answering));
 
   // It listens only with its bubble open.
   const { cancel } = voice;
@@ -403,7 +479,7 @@ export function BesideHost(props: BesideHostProps) {
     if (CAN_LISTEN) refreshListeningStatus().catch(error => console.error('What listens was not read:', error));
   }, []);
   useHoldSpace({
-    ready: () => CAN_LISTEN && props.onTalk !== null && !chatOpen && listeningStatus()?.installed === true && !busyNow(),
+    ready: () => CAN_LISTEN && !isConversing() && props.onTalk !== null && !chatOpen && listeningStatus()?.installed === true && !busyNow(),
     begin: () => {
       if (now.phase === 'open') dispatch({ type: 'taken' });
       else props.onTalk?.();
@@ -420,9 +496,12 @@ export function BesideHost(props: BesideHostProps) {
 
   const reads = now.phase === 'open' && now.talking;
   useEffect(() => {
-    onReading(reads);
+    // Come by itself, it goes when the answer ends, which is new to the user until opened.
+    onReading(reads && !now.near);
+  }, [reads, now.near, onReading]);
+  useEffect(() => {
     if (reads) stageRef.current?.makeRoom();
-  }, [reads, onReading]);
+  }, [reads]);
 
   const showMe = () => {
     if (now.subject?.kind !== 'visit' || !now.subject.visit.link) return;
@@ -440,6 +519,7 @@ export function BesideHost(props: BesideHostProps) {
   };
   const onAsked = useCallback((stepId: string) => {
     const sessionId = live.current.props.dock.snapshot.transcript?.sessionId;
+    approvalGuard.asked(stepId);
     if (sessionId) remember(saidHere(logRef.current!, `approval:${sessionId}:${stepId}`));
   }, [remember]);
 

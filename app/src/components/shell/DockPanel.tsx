@@ -9,9 +9,12 @@ import { AgentComposer } from '../../features/agent/AgentComposer';
 import type { AgentComposerHandle } from '../../features/agent/AgentComposer';
 import { passageHits } from '../../features/agent/citations';
 import { currentStep, isLive, pendingApproval } from '../../features/agent/reducer';
+import { ConversationRow } from '../../features/listen/ConversationRow';
 import { StatusLine } from '../../features/agent/StatusLine';
 import { ModePicker } from '../../features/agent/ModePicker';
 import { ApprovalPrompt } from '../../features/agent/ApprovalPrompt';
+import { ApprovalGroup, FailedApprovals } from '../../features/agent/ApprovalGroup';
+import { useAsked } from '../../features/agent/useAsked';
 import { onlyInItsPrompt } from '../../features/agent/emailPreview';
 import { RUN_LOCKED_REASON } from '../../features/agent/composerRow';
 import { Transcript } from '../../features/agent/Transcript';
@@ -98,6 +101,9 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   const hits = useMemo(() => passageHits(transcript?.passages ?? []), [transcript?.passages]);
   const live = transcript !== null && isLive(transcript);
   const waiting = live && transcript ? pendingApproval(transcript) : null;
+  const asked = useAsked(transcript);
+  const listed = asked.items;
+  const alone = listed.length > 0 ? null : waiting;
   const working = live && transcript ? currentStep(transcript) : null;
 
   useLayoutEffect(() => {
@@ -181,22 +187,24 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   ];
 
   // Keyboard inside the chat: Esc denies a pending approval or interrupts the answer; with
-  // nothing running, Esc minimises it. While an answer is read aloud it goes quiet first. It does not hold focus: Tab moves in and out freely.
+  // nothing running, Esc minimises it. While something is heard, Esc only makes it quiet. It does not hold focus: Tab moves in and out freely.
   const onPanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
-    // The microphone first, and nothing else with the same key.
+    // The microphone first, and nothing else with the same key. A conversation's is taken before (`useConversationKeys`).
     if (snapshot.dictating !== 'idle') {
       onAction({ kind: 'undictate' });
       return;
     }
     onAction({ kind: 'quiet' });
+    if (snapshot.speaking) return;
     if (live) {
-      if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
+      if (listed.length > 0) decideAll(listed.map(step => step.id), false);
+      else if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
       else onAction({ kind: 'cancel' });
       return;
     }
-    if (!snapshot.speaking) onAction({ kind: 'open', open: false });
+    if (!snapshot.saying) onAction({ kind: 'open', open: false });
   };
 
   const decide = (stepId: string, approved: boolean, forConversation?: boolean, reviewToken?: string) => {
@@ -209,6 +217,8 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
     });
   };
 
+  const decideAll = (ids: string[], allow: boolean) => onAction({ kind: 'approveAll', ids, allow });
+
   const composer = (
     <AgentComposer
       id="dock-composer"
@@ -218,7 +228,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       onSubmit={() => onAction({ kind: 'send' })}
       onSteer={() => onAction({ kind: 'steer' })}
       onStop={() => onAction({ kind: 'cancel' })}
-      onApprove={waiting?.tier === 'write' && !onlyInItsPrompt(waiting.approval?.preview) ? () => onAction({ kind: 'approve', id: waiting.id, allow: true }) : undefined}
+      onApprove={alone?.tier === 'write' && !onlyInItsPrompt(alone.approval?.preview) ? () => onAction({ kind: 'approve', id: alone.id, allow: true }) : undefined}
       running={snapshot.isStreaming}
       canSteer={transcript?.status === 'running'}
       approvalPending={waiting !== null}
@@ -228,6 +238,21 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       voice={snapshot.voiceSupported
         ? { supported: true, phase: snapshot.dictating, toggle: () => onAction({ kind: 'dictate', on: snapshot.dictating === 'idle' }) }
         : undefined}
+      conversation={{
+        supported: snapshot.converses,
+        on: snapshot.conversation !== null,
+        toggle: () => onAction({ kind: 'converse', on: snapshot.conversation === null }),
+        // Minimised, the chat is there and unseen: the title bar shows it then.
+        view: snapshot.open && snapshot.conversation && (
+          <ConversationRow
+            doing={snapshot.conversation}
+            compact
+            // In a window of its own it neither hears nor speaks: main does.
+            remote={fixed ? undefined : { interrupt: () => onAction({ kind: 'interrupt' }), end: () => onAction({ kind: 'converse', on: false }) }}
+          />
+        ),
+      }}
+      talking={{ on: snapshot.saying, stop: () => onAction({ kind: 'quiet' }), esc: snapshot.speaking || !live }}
       modeControl={(
         <ModePicker
           work={snapshot.work}
@@ -240,13 +265,17 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
         />
       )}
       sendKey={snapshot.sendKey}
-      approvalDock={waiting?.approval ? (
+      approvalDock={alone?.approval ? (
         <ApprovalPrompt
-          key={waiting.id}
-          approval={waiting.approval}
-          onDecide={(approved, forConversation, reviewToken) => decide(waiting.id, approved, forConversation, reviewToken)}
+          key={alone.id}
+          approval={alone.approval}
+          onDecide={(approved, forConversation, reviewToken) => decide(alone.id, approved, forConversation, reviewToken)}
           compact
         />
+      ) : listed.length > 0 ? (
+        <ApprovalGroup items={listed} onRemove={id => decide(id, false)} onDecide={decideAll} compact />
+      ) : asked.failed.length > 0 ? (
+        <FailedApprovals steps={asked.failed} onDismiss={asked.dismissFailed} />
       ) : model.mailNotice}
       modelControl={model.modelControl}
       compact

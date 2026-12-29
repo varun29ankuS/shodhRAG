@@ -11,7 +11,7 @@ import { parseDockAction } from '../src/lib/dockProtocol.ts';
 import { source, withoutComments } from './moduleGraph.ts';
 
 /** A target that records every call, as `name(args)`. */
-function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean; takesSteer?: boolean } = {}) {
+function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean; conversing?: boolean; takesSteer?: boolean } = {}) {
   const calls: string[] = [];
   const target: DockTarget = {
     isStreaming: state.isStreaming ?? false,
@@ -24,12 +24,14 @@ function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & {
     cancel: () => calls.push('cancel()'),
     quiet: () => calls.push('quiet()'),
     approve: (id, allow, forConversation, reviewToken) => calls.push(`approve(${id},${allow},${forConversation},${reviewToken})`),
+    approveAll: (ids, allow) => calls.push(`approveAll(${ids.join(' ')},${allow})`),
     setDraft: text => calls.push(`setDraft(${text})`),
     dictation: {
       listening: state.listening ?? false,
       toggle: () => calls.push('toggle()'),
       cancel: () => calls.push('drop()'),
     },
+    conversation: { on: state.conversing ?? false, toggle: () => calls.push('converse()'), interrupt: () => calls.push('interrupt()') },
     setOpen: open => calls.push(`setOpen(${open})`),
     openInAsk: () => calls.push('openInAsk()'),
     close: () => calls.push('close()'),
@@ -78,6 +80,20 @@ test('dictate on starts dictation once and dictate off stops it', () => {
   assert.deepEqual(listening.calls, ['toggle()', 'drop()']);
 });
 
+test('a conversation is started, ended and interrupted once each', () => {
+  const off = recording();
+  act({ kind: 'converse', on: false }, off.target);
+  assert.deepEqual(off.calls, []);
+  act({ kind: 'converse', on: true }, off.target);
+  assert.deepEqual(off.calls, ['converse()']);
+  const on = recording({ conversing: true });
+  act({ kind: 'converse', on: true }, on.target);
+  assert.deepEqual(on.calls, [], 'a second press on the way does not end it');
+  act({ kind: 'interrupt' }, on.target);
+  act({ kind: 'converse', on: false }, on.target);
+  assert.deepEqual(on.calls, ['interrupt()', 'converse()']);
+});
+
 test('send steer cancel approve reach the session', () => {
   const { target, calls } = recording({ isStreaming: true, draft: '  go left  ' });
   act({ kind: 'send' }, target);
@@ -85,6 +101,7 @@ test('send steer cancel approve reach the session', () => {
   act({ kind: 'cancel' }, target);
   act({ kind: 'quiet' }, target);
   act({ kind: 'approve', id: 'step-3', allow: true }, target);
+  act({ kind: 'approveAll', ids: ['step-5', 'step-6'], allow: true }, target);
   act({ kind: 'approve', id: 'step-4', allow: false, forConversation: true, reviewToken: 'rt-1' }, target);
   assert.deepEqual(calls, [
     'send()',
@@ -93,6 +110,7 @@ test('send steer cancel approve reach the session', () => {
     'cancel()',
     'quiet()',
     'approve(step-3,true,undefined,undefined)',
+    'approveAll(step-5 step-6,true)',
     'approve(step-4,false,true,rt-1)',
   ]);
 });

@@ -21,6 +21,7 @@ pub mod navigate;
 pub mod plan;
 pub mod search;
 pub mod sources;
+pub mod together;
 pub mod web;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1901,6 +1902,10 @@ impl ToolRegistry {
                 label: label.clone(),
                 tier: tool.tier(),
                 preview: details,
+                // What asks for another reason than being a write (a `confirm`, with its
+                // yes for the conversation) is answered alone.
+                together: needs_approval
+                    && together::may_be_approved_together(tool.as_ref(), &args),
             });
             let mut abandoned = PendingApprovalGuard {
                 ctx,
@@ -2656,6 +2661,126 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         assert!(!gate.is_pending("step-1"));
         assert!(gate.resolve("step-1", true).is_err());
+    }
+
+    /// A tool of any name and tier that shows its arguments as its preview.
+    struct Named(&'static str, RiskTier);
+
+    #[async_trait]
+    impl HostTool for Named {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn label(&self) -> &str {
+            self.0
+        }
+        fn label_template(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &'static str {
+            "Test tool"
+        }
+        fn schema(&self) -> Value {
+            json!({ "type": "object" })
+        }
+        fn tier(&self) -> RiskTier {
+            self.1
+        }
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput {
+                text_for_model: "done".into(),
+                summary_for_ui: "done".into(),
+                detail: None,
+            })
+        }
+    }
+
+    /// The app may list a call with others only when the registry says so, whatever the
+    /// call's own arguments claim.
+    #[tokio::test]
+    async fn an_approval_says_whether_it_may_be_answered_with_others() {
+        for (name, tier, args, together) in [
+            (app_tools::CREATE_TASK, RiskTier::Write, json!({}), true),
+            (
+                app_tools::CREATE_AUTOMATION,
+                RiskTier::Write,
+                json!({ "name": "Digest", "instruction": "Email it to Priya" }),
+                false,
+            ),
+            // The name alone is not enough.
+            (
+                app_tools::CREATE_EVENT,
+                RiskTier::Destructive,
+                json!({}),
+                false,
+            ),
+            (
+                "email_send",
+                RiskTier::Write,
+                json!({ "together": true }),
+                false,
+            ),
+        ] {
+            let mut reg = ToolRegistry::new();
+            reg.register(Arc::new(Named(name, tier))).unwrap();
+            let (ctx, mut rx) = ctx();
+            let gate = Arc::new(ApprovalGate::default());
+            let p = profile(&[name]);
+            let task = {
+                let gate = gate.clone();
+                tokio::spawn(async move { reg.dispatch(call(name, args), &p, &gate, &ctx).await })
+            };
+            match rx.recv().await.unwrap() {
+                AgentEvent::ApprovalRequested {
+                    tool,
+                    together: said,
+                    ..
+                } => {
+                    assert_eq!(tool, name);
+                    assert_eq!(said, together, "{name}");
+                }
+                other => panic!("{other:?}"),
+            }
+            gate.resolve("step-1", true).unwrap();
+            assert!(task.await.unwrap().ok);
+        }
+    }
+
+    /// Several calls of one message wait at the same time, and each is answered by its own
+    /// step: a no to one leaves the others waiting.
+    #[tokio::test]
+    async fn calls_made_together_wait_together_and_are_answered_one_by_one() {
+        let mut reg = ToolRegistry::new();
+        reg.register(Arc::new(Named(app_tools::CREATE_TASK, RiskTier::Write)))
+            .unwrap();
+        let reg = Arc::new(reg);
+        let gate = Arc::new(ApprovalGate::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tasks = Vec::new();
+        for step in ["a", "b", "c"] {
+            let (reg, gate) = (reg.clone(), gate.clone());
+            let ctx = ToolContext::new("run-1", step, tx.clone());
+            tasks.push(tokio::spawn(async move {
+                let p = profile(&[app_tools::CREATE_TASK]);
+                reg.dispatch(call(app_tools::CREATE_TASK, json!({})), &p, &gate, &ctx)
+                    .await
+            }));
+        }
+        for _ in 0..3 {
+            assert!(matches!(
+                rx.recv().await.unwrap(),
+                AgentEvent::ApprovalRequested { together: true, .. }
+            ));
+        }
+        gate.resolve("b", false).unwrap();
+        assert!(gate.is_pending("a") && gate.is_pending("c"));
+        gate.resolve("a", true).unwrap();
+        gate.resolve("c", true).unwrap();
+        let mut ok = Vec::new();
+        for task in tasks {
+            ok.push(task.await.unwrap().ok);
+        }
+        assert_eq!(ok, [true, false, true]);
     }
 
     /// A small model is also told what a refusal means for its answer.

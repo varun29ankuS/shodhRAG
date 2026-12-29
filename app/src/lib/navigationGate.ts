@@ -17,7 +17,9 @@
  * "Typing" means the focused text field holds a draft, or dictation is
  * listening, or the user typed in the last `TYPING_QUIET_MS`. Sending resets
  * it: the composer keeps the focus after a message is sent, and an empty
- * composer must not hold every move.
+ * composer must not hold every move. Words said in a conversation are no
+ * draft: while it is on, the moves of its own chat's answer go ahead, and
+ * those of another chat's are held (`inConversation`).
  *
  * No imports: unit-tested under Node (`app/tests/navigationGate.test.ts`).
  */
@@ -74,6 +76,8 @@ export interface TypingTracker {
   noteRemote(now: number): void;
   /** Dictation into the composer started (`true`) or stopped. */
   setDictating(on: boolean): void;
+  /** A box that holds just this holds what the user said in a conversation, and no draft. */
+  setSpoken(words: string | null): void;
   /** A message was sent: the recent typing is spent. */
   reset(): void;
   /** Whether the user is typing now, with `focused` the focused element. */
@@ -84,6 +88,7 @@ export function createTypingTracker(quietMs: number = TYPING_QUIET_MS): TypingTr
   let lastInputAt: number | null = null;
   let dictating = false;
   let lastRemoteAt: number | null = null;
+  let spoken: string | null = null;
   return {
     note(target, now) {
       if (isEditable(target)) lastInputAt = now;
@@ -94,6 +99,9 @@ export function createTypingTracker(quietMs: number = TYPING_QUIET_MS): TypingTr
     setDictating(on) {
       dictating = on;
     },
+    setSpoken(words) {
+      spoken = words;
+    },
     reset() {
       lastInputAt = null;
       lastRemoteAt = null;
@@ -101,7 +109,7 @@ export function createTypingTracker(quietMs: number = TYPING_QUIET_MS): TypingTr
     isTyping(focused, now) {
       if (dictating) return true;
       if (lastRemoteAt !== null && now - lastRemoteAt < quietMs) return true;
-      if (holdsDraft(focused)) return true;
+      if (holdsDraft(focused) && (spoken === null || focused?.value !== spoken)) return true;
       return isEditable(focused) && lastInputAt !== null && now - lastInputAt < quietMs;
     },
   };
@@ -235,6 +243,23 @@ export function followsBuildOpen(state: BuildOpenState): boolean {
   if (state.typing) return false;
   if (state.view === 'artifacts') return true;
   return state.view === 'ask' && state.watchingConversation;
+}
+
+/** Which chat a conversation is held in, and which one the move comes from. */
+export interface ConversationMove {
+  /** The chat of the conversation that is on; null: none is. */
+  held: string | null;
+  from: string;
+}
+
+/**
+ * What a conversation does to a move, which waits all the same while the user types: `go`, for
+ * its own chat's answer: they asked for it aloud, and see it happen. `wait`, for any other
+ * chat's: the user is busy talking. `asEver`: none is on.
+ */
+export function inConversation({ held, from }: ConversationMove): 'go' | 'wait' | 'asEver' {
+  if (held === null) return 'asEver';
+  return held === from ? 'go' : 'wait';
 }
 
 /** The user clicked "Go there": follow the held move, once. */

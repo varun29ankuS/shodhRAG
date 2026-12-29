@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { statusSummary } from './format';
+import { useConversationOn } from '../listen/conversing';
 import { currentStep, isLive, pendingApproval } from './reducer';
 import type { TranscriptState } from './reducer';
 import { IS_MAC_PLATFORM, shortcutText } from '../../lib/shortcuts';
@@ -43,9 +44,13 @@ export function StatusLine({ transcript, fallbackModel, compact = false, sendKey
   const summary = statusSummary({ model, usage: transcript.usage, elapsedMs: elapsed });
   const approval = pendingApproval(transcript);
   const step = currentStep(transcript);
+  const conversing = useConversationOn();
 
   let hint: string | null = null;
-  if (approval) hint = approval.tier === 'write' ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny` : 'Esc to deny';
+  // One that may be in a list is not promised Enter, which answers no list; its own prompt names it.
+  // In a conversation Esc ends that, and says so there.
+  if (conversing) hint = transcript.interrupting ? 'Interrupting…' : null;
+  else if (approval) hint = approval.tier === 'write' && approval.approval?.together !== true ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny` : 'Esc to deny';
   else if (transcript.interrupting) hint = 'Interrupting…';
   else if (live) hint = 'Esc to interrupt';
 

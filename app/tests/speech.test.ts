@@ -156,6 +156,84 @@ test('nothing new is said while the assistant waits for a decision', async () =>
   assert.deepEqual(t.said, ['One is here.', 'Two is here.']);
 });
 
+test('lines are said until the answer has words; one that waits is replaced, and none is said over it', async () => {
+  const t = setup();
+  const line = (text: string, asks = false) => t.speech.line('a', { text, asks });
+  assert.ok(t.speech.free('a'));
+  t.speech.begin(turn({ text: '', finished: false }));
+  line('Looking on the web.');
+  assert.ok(!t.speech.free('a'), 'one waits');
+  await t.pass(0.3);
+  assert.deepEqual(t.said, ['Looking on the web.']);
+  assert.ok(!t.speech.free('a'), 'it is being heard');
+  line('Checking your tasks.');
+  line('Reading files.');
+  await t.pass(1);
+  assert.equal(t.said.length, 1, 'no line is made while another is heard');
+  await t.pass(1.4);
+  assert.deepEqual(t.said, ['Looking on the web.', 'Reading files.'], 'the outdated one is dropped');
+  line('Working on it.');
+  t.speech.update('a', 'One is here. Tw', false);
+  await t.pass(5);
+  assert.deepEqual(t.said.slice(2), ['One is here.'], 'the answer came first, and the line is gone');
+  t.speech.update('a', 'One is here. Two is here.', true);
+  line('Too late.');
+  await t.pass(5);
+  assert.deepEqual(t.said.slice(2), ['One is here.', 'Two is here.'], 'no line changes what is still to say');
+  assert.deepEqual(t.speech.get(), { key: null, phase: 'idle' });
+});
+
+test('a line of another answer is not said, and quiet drops the one that waits', async () => {
+  const t = setup();
+  t.speech.begin(turn({ text: '', finished: false }));
+  t.speech.line('b', { text: 'Not this one.', asks: true });
+  t.speech.line('a', { text: 'Reading files.', asks: false });
+  t.speech.quiet();
+  t.speech.line('a', { text: 'Reading files.', asks: false });
+  await t.pass(5);
+  assert.deepEqual(t.said, []);
+});
+
+test('while a decision is waited for, only the line that says so is said', async () => {
+  const t = setup();
+  t.speech.begin(turn({ text: 'One is here. Two', finished: false }));
+  t.speech.hold(true);
+  t.speech.line('a', { text: 'Reading files.', asks: false });
+  await t.pass(1);
+  assert.deepEqual(t.said, []);
+  assert.ok(!t.speech.free('a'));
+  t.speech.hold(true, 'microphone');
+  t.speech.line('a', { text: 'I need your OK for this.', asks: true });
+  await t.pass(1);
+  assert.deepEqual(t.said, [], 'the user talks');
+  t.speech.hold(false, 'microphone');
+  await t.pass(5);
+  assert.deepEqual(t.said, ['I need your OK for this.']);
+  t.speech.hold(false);
+  await t.pass(5);
+  assert.deepEqual(t.said, ['I need your OK for this.', 'One is here.']);
+});
+
+test('a sentence that is made while the user begins to talk is not heard, and said later', async () => {
+  const t = setup();
+  t.speech.begin(turn());
+  t.speech.hold(true, 'microphone');
+  await t.pass(5);
+  assert.deepEqual(t.said, []);
+  t.speech.hold(false, 'microphone');
+  const late = setup();
+  late.speech.begin(turn());
+  // Asked of the engine, and its sound is not there yet.
+  while (late.said.length === 0) await Promise.resolve();
+  late.speech.hold(true, 'microphone');
+  await late.pass(3);
+  assert.deepEqual(late.stopped, ['One is here.']);
+  assert.equal(late.speech.get().phase, 'preparing');
+  late.speech.hold(false, 'microphone');
+  await late.pass(6);
+  assert.deepEqual(late.said, ['One is here.', 'One is here.', 'Two is here.']);
+});
+
 test('without a sound output, or when the engine fails, it says so once and stops', async () => {
   const silent = setup({ sound: false });
   silent.speech.begin(turn());

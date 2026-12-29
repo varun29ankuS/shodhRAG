@@ -30,7 +30,9 @@ import { useConversationModes } from '../ask/useConversationModes';
 import { useDockModel } from '../modelPicker/useModelLabel';
 import { requestModelPicker } from '../modelPicker/navigation';
 import { useSendKey } from '../../hooks/useSendKey';
-import { speech, useSpeech } from '../voice/voice';
+import { openVoiceSettings, speech, useSpeech } from '../voice/voice';
+import { conversationTalk, isConversing, offerConversation, toggleConversation, useConversationOffer, useConversing } from '../listen/conversing';
+import { CAN_LISTEN } from '../listen/listen';
 
 /** dock → main (`dock_layer::DOCK_ACTION_EVENT`). */
 export const DOCK_ACTION_EVENT = 'dock-action';
@@ -53,7 +55,7 @@ interface DockBridgeOptions {
 
 export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions): void {
   const session = useChatSession();
-  const { messages, isStreaming, navigation, steer, cancel, approve, setRuntimeInstalled, streamingConversationId, sideRun } = session;
+  const { messages, isStreaming, navigation, steer, cancel, approve, approveAll, setRuntimeInstalled, streamingConversationId, sideRun } = session;
   const conversationId = session.activeConversationId;
   const [draft, setDraft] = useDraft(conversationId);
   const draftRef = useRef(draft);
@@ -80,7 +82,17 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
   const modes = useConversationModes();
   const { model: modelLabel, choose: chooseModel } = useDockModel(active);
   const { sendKey } = useSendKey();
-  const speaking = useSpeech().phase === 'speaking';
+  const voiced = useSpeech();
+  const speaking = voiced.phase === 'speaking';
+  const saying = voiced.key !== null;
+  const conversation = useConversing();
+  // What it needs is downloaded in Settings, as for dictation from here.
+  const offered = useConversationOffer();
+  useEffect(() => {
+    if (!active || !offered) return;
+    offerConversation(false);
+    openVoiceSettings();
+  }, [active, offered]);
   // The layer shows while the assistant builds the page the user is watching: open at first.
   const [open, setOpen] = useState(true);
   const [unreadBase, setUnreadBase] = useState<number | null>(null);
@@ -111,7 +123,10 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     draft,
     dictating: voice.phase,
     voiceSupported: voice.supported,
+    converses: CAN_LISTEN,
+    conversation,
     speaking,
+    saying,
     open,
     unread,
     theme,
@@ -121,7 +136,7 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     codeAvailable: modes.codeAvailable,
     model: modelLabel,
     sendKey,
-  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.phase, voice.supported, speaking, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
+  }), [conversationId, session.activeConversation?.title, session.activeConversation?.source?.connector, messages, isStreaming, streamingConversationId, sideRun, draft, voice.phase, voice.supported, conversation, speaking, saying, open, unread, theme, runtime, modes.work, modes.permission, modes.codeAvailable, modelLabel, sendKey]);
 
   // At most one publish a frame, the latest snapshot.
   useEffect(() => {
@@ -140,8 +155,10 @@ export function useDockBridge({ active, sources, onExpand }: DockBridgeOptions):
     cancel,
     quiet: () => speech.quiet(),
     approve,
+    approveAll,
     setDraft,
     dictation: { listening: voice.phase !== 'idle', toggle: voice.toggle, cancel: voice.cancel },
+    conversation: { on: isConversing(), toggle: toggleConversation, interrupt: () => conversationTalk()?.interrupt() },
     setOpen,
     openInAsk: onExpand,
     // Closing the chat over the preview leaves its pill: the layer stays while the page shows.

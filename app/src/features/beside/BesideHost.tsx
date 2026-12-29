@@ -188,9 +188,12 @@ export function BesideHost(props: BesideHostProps) {
     stopWaitingRef.current = null;
     const { props: at, items: inInbox, loaded: read, prefs: chosen, now: about } = live.current;
     if (!read || !chosen) return;
-    const all = toVisit(inInbox);
+    // Talking with it, the user is not turned to something else: it comes for what their answer asks.
+    const { conversation, transcript: answer } = at.dock.snapshot;
+    const every = toVisit(inInbox);
+    const all = conversation === null ? every : every.filter(item => stepOf(item, answer) !== null);
     const moment = momentOf();
-    at.onWaiting(moment.arrival === 'wait' ? toSay(all, moment).length + (asksFolder() ? 1 : 0) : 0);
+    at.onWaiting(moment.arrival === 'wait' ? toSay(every, moment).length + (asksFolder() ? 1 : 0) : 0);
     if (about.phase === 'open' && about.near) {
       const { transcript } = at.dock.snapshot;
       if (transcript && pendingApproval(transcript)) return;
@@ -208,8 +211,9 @@ export function BesideHost(props: BesideHostProps) {
     if (about.phase !== 'home' || moment.arrival === 'wait' || moment.view === 'ask') return;
     const free = { ...moment, typing: false, busy: false, hidden: false };
     const visit = nextVisit(all, free);
-    const rest = asksFolder() ? restsUntil(moment) : null;
-    const subject: Subject | null = visit ? { kind: 'visit', visit } : asksFolder() && rest === null ? { kind: 'folder' } : null;
+    const folder = conversation === null && asksFolder();
+    const rest = folder ? restsUntil(moment) : null;
+    const subject: Subject | null = visit ? { kind: 'visit', visit } : folder && rest === null ? { kind: 'folder' } : null;
     const occupied = moment.typing || moment.busy || moment.hidden;
     let next = nextChange(all, moment);
     if (rest !== null) next = Math.min(next ?? Infinity, rest);
@@ -380,8 +384,9 @@ export function BesideHost(props: BesideHostProps) {
 
   /** What the answer being written asks, by its steps. */
   const asking = running === null ? '' : Object.values(snapshot.transcript?.steps ?? {}).filter(step => step.approval?.decision === 'pending').map(step => step.id).join(' ');
+  const talking = snapshot.conversation !== null;
   // When something changed that decides whether it goes: looked at once more.
-  useEffect(look, [look, items, loaded, prefs, view, chatOpen, emptyLibrary, snapshot.speaking, now.phase, now.near, running, asking]);
+  useEffect(look, [look, items, loaded, prefs, view, chatOpen, emptyLibrary, snapshot.speaking, talking, now.phase, now.near, running, asking]);
   useEffect(() => {
     const untype = watchTyping();
     const onShown = () => {

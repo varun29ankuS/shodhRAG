@@ -36,7 +36,7 @@ export interface HeldConversationProps {
  * never more than a message, sent as the box on screen sends it.
  */
 export default function HeldConversation({ doing, sources, layered }: HeldConversationProps) {
-  const { messages, isStreaming, steer, activeConversationId: chat, activeConversation } = useChatSession();
+  const { messages, isStreaming, steer, activeConversationId: chat, activeConversation, heldNavigation } = useChatSession();
   const [text, setText] = useDraft(chat);
   const { submit, queued, busyElsewhere } = useDraftSubmit(sources);
   const transcript = isStreaming ? messages[messages.length - 1]?.transcript ?? null : null;
@@ -142,5 +142,5 @@ export default function HeldConversation({ doing, sources, layered }: HeldConver
     edit: () => held.current?.edit(),
   });
 
-  return <OpenMicrophone doing={doing} layered={layered} />;
+  return <OpenMicrophone doing={doing} layered={layered} held={heldNavigation !== null} />;
 }

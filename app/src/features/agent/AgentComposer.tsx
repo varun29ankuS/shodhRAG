@@ -162,6 +162,8 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
   const listens = phase === 'opening' || phase === 'listening';
   const talks = phase === 'idle' ? tr('ask.listen.talk') : phase === 'listening' ? tr('ask.listen.done') : tr('ask.listen.cancel');
   const converses = conversation?.on ? tr('ask.talk.stop') : tr('ask.talk.start');
+  // Esc ends a conversation, and stops the answer without one.
+  const stops = (label: string) => (conversation?.on ? label : withShortcut(label, 'interrupt', IS_MAC_PLATFORM));
   const canSend = hasText && !running && blockedReason === null;
   const canSteerNow = hasText && running && canSteer;
 
@@ -183,7 +185,8 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
     e.preventDefault();
     if (running) {
       if (canSteerNow) onSteer();
-      else if (!hasText && approvalPending && onApprove && !e.repeat) onApprove();
+      // A conversation's approvals take a press on their button.
+      else if (!hasText && approvalPending && onApprove && !conversation?.on && !e.repeat) onApprove();
     } else if (canSend) {
       onSubmit();
     }
@@ -355,7 +358,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
             </button>
           )}
           {running ? (
-            <button type="button" onClick={onStop} aria-label={withShortcut('Interrupt the answer', 'interrupt', IS_MAC_PLATFORM)} title={withShortcut('Interrupt', 'interrupt', IS_MAC_PLATFORM)} data-testid={COMPOSER_TEST_IDS.stop} className={roundButton}>
+            <button type="button" onClick={onStop} aria-label={stops('Interrupt the answer')} title={stops('Interrupt')} data-testid={COMPOSER_TEST_IDS.stop} className={roundButton}>
               <Square className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true" />
             </button>
           ) : (

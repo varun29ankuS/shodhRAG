@@ -33,9 +33,9 @@ const shape = (bar: number) => Math.cos((Math.PI * (bar - MIDDLE)) / (BARS + 3))
  * while Shodh thinks, its voice while it speaks, and flat where it needs a click. The bars are
  * moved by hand, by their transform alone; with reduced motion each state stands still.
  * `hears`: the microphone and the voice are this window's; elsewhere the bars move by the state
- * alone. `chip`: by itself, and not in a message box.
+ * alone. `chip`: by itself, and not in a message box. `esc`: that key ends it now.
  */
-export default function ConversationWave({ doing, compact, acts, hears, chip = false }: { doing: Doing; compact: boolean; acts: ConversationActs; hears: boolean; chip?: boolean }) {
+export default function ConversationWave({ doing, compact, acts, hears, chip = false, esc = true }: { doing: Doing; compact: boolean; acts: ConversationActs; hears: boolean; chip?: boolean; esc?: boolean }) {
   const bars = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -102,7 +102,7 @@ export default function ConversationWave({ doing, compact, acts, hears, chip = f
 
   const speaking = doing === 'speaking';
   const label = tr('ask.talk.stopSpeaking');
-  const ends = withShortcut(tr('ask.talk.stop'), 'interrupt', IS_MAC_PLATFORM);
+  const ends = esc ? withShortcut(tr('ask.talk.stop'), 'interrupt', IS_MAC_PLATFORM) : tr('ask.talk.stop');
   return (
     <div data-conversation="" data-testid="conversation-wave" data-doing={doing} className={cn('flex items-center gap-2.5 min-w-0', chip ? 'ps-1.5 pe-1 h-9' : compact ? 'px-2 pt-2' : 'px-3 pt-3')}>
       <button
@@ -134,7 +134,7 @@ export default function ConversationWave({ doing, compact, acts, hears, chip = f
         )}
       >
         {tr('ask.talk.end')}
-        <kbd aria-hidden="true" className="font-mono font-normal opacity-80">{tr('ask.emailPrompt.esc')}</kbd>
+        {esc && <kbd aria-hidden="true" className="font-mono font-normal opacity-80">{tr('ask.emailPrompt.esc')}</kbd>}
       </button>
     </div>
   );

@@ -48,7 +48,7 @@ export interface KeyOn {
 export function keyInConversation({ key, field, free, byUser, speaking }: KeyOn): KeyHere {
   if (key === ' ') {
     if (field !== null) return 'pass';
-    if (speaking && (free || !byUser)) return 'interrupt';
+    if (speaking) return 'interrupt';
     return free || byUser ? 'pass' : 'nothing';
   }
   if (key === 'Enter') return free || byUser || field === 'words' ? 'pass' : 'nothing';

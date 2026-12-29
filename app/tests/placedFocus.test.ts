@@ -15,8 +15,10 @@ test('a button that got the focus by itself is not pressed', () => {
   assert.equal(key({ key: 'Enter', speaking: true }), 'nothing');
 });
 
-test('one the user went to is pressed, also while Shodh speaks', () => {
-  for (const name of [' ', 'Enter']) for (const speaking of [false, true]) assert.equal(key({ key: name, byUser: true, speaking }), 'pass', name);
+test('one the user went to is pressed, but Space is for Shodh while it speaks', () => {
+  for (const name of [' ', 'Enter']) assert.equal(key({ key: name, byUser: true }), 'pass', name);
+  assert.equal(key({ key: 'Enter', byUser: true, speaking: true }), 'pass');
+  assert.equal(key({ byUser: true, speaking: true }), 'interrupt');
 });
 
 test('with the focus nowhere, or on the conversation, Space makes Shodh listen', () => {

@@ -352,8 +352,12 @@ test('a list of approvals is asked for once and answered by a press only', async
   const all = page.getByRole('button', { name: 'Add all 2' });
   await all.waitFor();
   await at.doing('speaking');
-  await all.focus();
   await page.waitForTimeout(LATER);
+  // Also where the user went with Tab.
+  await page.getByTestId('approval-dock').getByRole('button').first().focus();
+  for (let i = 0; i < 20 && !await all.evaluate(b => b === document.activeElement); i += 1) await page.keyboard.press('Tab');
+  assert.ok(await all.evaluate(b => b === document.activeElement));
+  assert.equal(await at.wave.getAttribute('data-doing'), 'speaking');
   await page.keyboard.press('Space');
   await at.doing('waits');
   await ask('three');
@@ -374,17 +378,24 @@ test('Esc is named where it ends the conversation, and nowhere else until it is 
   const at = await open(t);
   const { page } = at;
   const named = () => page.evaluate(() => [...document.querySelectorAll('kbd, textarea, [data-testid="answer-status"], main *')]
-    .filter(e => e.checkVisibility() && (/Esc/.test(e.placeholder ?? '') || [...e.childNodes].some(n => n.nodeType === 3 && /\bEsc\b/.test(n.data))))
-    .map(e => e.closest('[data-testid="conversation-end"]') ? 'end' : e.placeholder ?? e.textContent));
+    .filter(e => e.checkVisibility() && (/\bEsc\b/.test([e.placeholder, e.title, e.ariaLabel].join(' ')) || [...e.childNodes].some(n => n.nodeType === 3 && /\bEsc\b/.test(n.data))))
+    .map(e => e.closest('[data-testid="conversation-end"], [data-testid="composer-converse"]') ? 'end' : e.placeholder ?? (e.title || e.textContent)));
+  const onlyItsEnd = async () => assert.deepEqual([...new Set(await named())], ['end']);
   await at.start();
   await at.say('Clean up');
   await at.sent(1);
   await at.doing('thinking');
-  assert.deepEqual(await named(), ['end']);
+  await onlyItsEnd();
   await page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'update_task', label: 'Change a task', tier: 'write', preview: { task: 'Book the hall' } }]; window.shodh.askNext(); });
   await at.doing('waits');
   await page.getByRole('button', { name: /^Deny/ }).waitFor();
-  assert.deepEqual(await named(), ['end']);
+  await onlyItsEnd();
+  // Nor does Enter in the empty box say yes, which is not named either.
+  await at.field.click();
+  await page.waitForTimeout(LATER);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(200);
+  assert.deepEqual(await at.calls('agent_approve'), []);
   await page.keyboard.press('Escape');
   await at.dark('Esc with an approval');
   assert.deepEqual(await at.calls('agent_approve'), []);
@@ -410,6 +421,69 @@ test('a page Shodh opens waits while the user types, who is not told that it ope
   await at.wave.waitFor({ state: 'detached' });
   await at.page.waitForTimeout(2_000);
   assert.ok(await at.field.isVisible(), 'it does not go there by itself afterwards either');
+});
+
+test('away from Ask, "Go there" can be pressed while the title bar shows the open microphone', async t => {
+  const at = await open(t);
+  const { page } = at;
+  const chip = page.getByTestId('open-microphone');
+  await at.start();
+  await at.say(QUESTION);
+  await at.sent(1);
+  for (const width of [1280, 760]) {
+    await page.setViewportSize({ width, height: 860 });
+    await at.tab('tasks');
+    await page.getByRole('button', { name: 'New issue' }).click();
+    const field = page.locator('main input[type="text"], main textarea, input[placeholder], textarea').first();
+    await field.waitFor();
+    await field.fill('Call the hall about the chairs');
+    await page.evaluate(() => window.shodh.agent({ type: 'navigated', view: 'library', focus: null, target: null, label: 'Quantization of vectors, a survey' }));
+    const go = page.getByRole('button', { name: 'Go there' });
+    await go.waitFor();
+    await chip.waitFor();
+    await at.shot(`held-${width}`);
+    await go.click();
+    await go.waitFor({ state: 'detached' });
+    await page.locator('[data-ask-body]').waitFor();
+    // Two views in a row are not opened within this time (SWITCH_GAP_MS).
+    await page.waitForTimeout(4_000);
+  }
+  // A dialog takes Esc itself, and End does not name it meanwhile.
+  await page.evaluate(() => { const dialog = document.createElement('div'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); document.body.append(dialog); });
+  await chip.getByRole('button', { name: 'End conversation', exact: true }).waitFor();
+  await chip.getByRole('button', { name: 'End conversation', exact: true }).click();
+  await at.dark('End over a dialog');
+  assert.deepEqual(at.problems, []);
+});
+
+test('while they talk Shodh turns the user to nothing else, but brings what their answer asks', async t => {
+  const at = await open(t);
+  const { page } = at;
+  const bubble = page.locator('.beside-bubble[data-shown="open"]');
+  await at.start();
+  await at.say('Clean up');
+  await at.sent(1);
+  await at.tab('tasks');
+  await page.locator('[data-ask-body]').waitFor();
+  await page.evaluate(() => window.beside.show([window.beside.approval()]));
+  await page.waitForTimeout(4_000);
+  assert.equal(await bubble.count(), 0, 'an approval of something else');
+  await at.doing('thinking');
+  await page.evaluate(() => {
+    window.shodh.prompts = [{ stepId: 'one', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'Book the hall' } }];
+    window.shodh.askNext();
+    window.beside.show([window.beside.approval(), window.beside.approval('one', 'session-1')]);
+  });
+  await bubble.waitFor();
+  await at.doing('waits');
+  await at.say('Yes, approve it.');
+  await page.waitForTimeout(2_600);
+  assert.deepEqual(await at.calls('agent_approve'), []);
+  await at.shot('bubble-needs-click-dark', 'dark');
+  await page.keyboard.press('Escape');
+  await at.dark('Esc with the bubble');
+  assert.deepEqual(await at.calls('agent_approve'), []);
+  assert.deepEqual(at.problems, []);
 });
 
 test('in the floating chat’s own window it shows the state, and asks the main window for the rest', async t => {

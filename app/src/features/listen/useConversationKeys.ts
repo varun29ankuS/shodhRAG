@@ -18,7 +18,7 @@ export interface ConversationKeys {
 /**
  * The keys of a conversation, in the window it is held over and in the floating chat's own.
  * First of all who hear a key: Esc ends it, and denies no step and stops no answer; Space
- * while Shodh speaks makes it listen; and neither Space nor Enter presses what the user did
+ * while Shodh speaks makes it listen, on whatever button; and neither Space nor Enter presses what the user did
  * not put the focus on themselves (`placedFocus.ts`).
  */
 export function useConversationKeys(on: boolean, keys: ConversationKeys): void {
@@ -50,7 +50,7 @@ export function useConversationKeys(on: boolean, keys: ConversationKeys): void {
       }
       if (event.key === 'Tab') moves();
       if (event.key === 'Escape') {
-        if (escapeIsElsewhere(target)) return;
+        if (event.defaultPrevented || escapeIsElsewhere(target)) return;
         take(event);
         latest.current.end();
         return;

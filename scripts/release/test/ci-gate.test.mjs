@@ -13,10 +13,30 @@ const allPassed = () => REQUIRED_CHECKS.map((n) => run(n, 'completed', 'success'
 
 const ciJobs = () => jobsOf('ci.yml');
 
+/** A job's check run names: one, or one for each `part` of its matrix. */
+function checksOf({ name, block }) {
+  if (!name?.includes('${{')) return [name];
+  const parts = /^ {8}part: \[([\d, ]+)\]$/m.exec(block);
+  assert.ok(parts, `${name} is named after its matrix's parts`);
+  return parts[1].split(',').map((part) => name.replace('${{ matrix.part }}', part.trim()));
+}
+
+test('the browser tests are dealt out to all of their parts, and no part is missing', () => {
+  const job = ciJobs().find((j) => j.id === 'browser');
+  const names = checksOf(job);
+  assert.deepEqual(
+    names,
+    names.map((_, i) => `Browser tests (${i + 1}/${names.length})`),
+  );
+  const run = /^ {8}run: node --test (.*)$/m.exec(job.block)?.[1];
+  assert.equal(run, `--test-concurrency=1 --test-shard="\${PART}/${names.length}" "tests-browser/*.test.mjs"`);
+  assert.match(job.block, /^ {10}PART: \$\{\{ matrix\.part \}\}$/m);
+});
+
 test("the required checks are exactly ci.yml's jobs (a reusable workflow call's checks are its jobs')", () => {
   const names = ciJobs()
     .filter((j) => !j.calls)
-    .map((j) => j.name);
+    .flatMap(checksOf);
   assert.ok(!names.includes(undefined), 'every ci.yml job has a name');
   // Every job is required but the named few, and none is both.
   assert.deepEqual([...names].sort(), [...REQUIRED_CHECKS, ...NOT_REQUIRED_CHECKS].sort());

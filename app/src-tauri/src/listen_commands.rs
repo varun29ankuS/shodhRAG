@@ -186,6 +186,10 @@ impl Takes {
         }
     }
 
+    fn hears(&self) -> bool {
+        self.lock().as_ref().is_some_and(|take| !take.finishing)
+    }
+
     /// Ends the take there is. Whether there was one.
     fn drop_any(&self) -> bool {
         let take = self.lock().take();
@@ -240,6 +244,11 @@ impl ListenState {
             installing: Mutex::new(None),
             in_use: Arc::default(),
         }
+    }
+
+    /// A take is open and still hears: the only time the page may have the microphone.
+    pub fn takes_sound(&self) -> bool {
+        self.takes.hears()
     }
 
     fn store(&self) -> ModelStore {
@@ -749,6 +758,19 @@ mod tests {
             Err(TAKE_OVER.into()),
             "late sound"
         );
+    }
+
+    #[test]
+    fn it_hears_from_a_takes_start_to_its_end() {
+        let takes = Takes::default();
+        assert!(!takes.hears());
+        let id = takes.begin();
+        assert!(takes.hears());
+        takes.finish(id).unwrap();
+        assert!(!takes.hears(), "its sound was handed over");
+        takes.begin();
+        assert!(takes.drop_any());
+        assert!(!takes.hears());
     }
 
     #[test]

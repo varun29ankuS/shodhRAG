@@ -1695,6 +1695,9 @@ mod tests {
         );
         let dock = source("dock_layer.rs");
         assert!(without_tests(&dock).contains(".on_permission_request(deny_permissions)"));
+        // The main window: only while a take is open (microphone.rs).
+        let main = source("lib.rs");
+        assert!(without_tests(&main).contains(".on_permission_request(microphone::answer)"));
 
         let keys = [
             "NSCameraUsageDescription",

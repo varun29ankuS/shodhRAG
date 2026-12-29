@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 
 export class GateError extends Error {}
 
-// ci.yml's job names (its check run names). On a master commit every job
+// ci.yml's job names (its check run names; a job in parts has one for each). On a master commit every job
 // runs (pull requests alone skip heavy jobs a change cannot affect), so a
 // skipped one fails the gate. The release builds job calls release.yml, so
 // its check runs are named after release.yml's jobs ("Release builds / ..."):
@@ -43,6 +43,9 @@ export const REQUIRED_CHECKS = [
   'Retrieval eval (int8, Apple silicon)',
   'Recall scorecard',
   'Frontend Typecheck + Tests',
+  'Browser tests (1/3)',
+  'Browser tests (2/3)',
+  'Browser tests (3/3)',
   'Footprint budget',
   'Android build + launch',
   'CI gate',

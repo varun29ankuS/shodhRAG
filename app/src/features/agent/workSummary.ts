@@ -42,20 +42,44 @@ export function stepKind(tool: string | undefined): StepKind {
   return 'other';
 }
 
+/** What a step did, as the line counts it: a change to a file, or to anything else of the app's. */
+type Counted = Exclude<StepKind, 'edit'> | 'file' | 'change';
+
+/** The tools that read or change a file; the others of their kind work on the app's own tasks, automations and the like. */
+const READS_FILE = /^(read|fetch|grep|glob|view)(_|$)|_(document|source|file)$/;
+const CHANGES_FILE = /^(write|edit|apply|patch)(_|$)|_file$/;
+
+/**
+ * What `step` counts as; null while nothing came of it. A change that waits for the user or
+ * is being made is not made yet, and one that was declined or failed made none: it is a step.
+ */
+function counted(step: TranscriptStep | undefined): Counted | null {
+  const tool = step?.tool ?? '';
+  const kind = stepKind(tool);
+  if (kind === 'read') return READS_FILE.test(tool) ? 'read' : 'other';
+  if (!step || (kind !== 'edit' && kind !== 'command')) return kind === 'edit' ? 'other' : kind;
+  if (step.status === 'running' || step.status === 'awaiting_approval') return null;
+  if (step.approval?.decision === 'denied') return 'other';
+  if (kind === 'command') return 'command';
+  if (step.status !== 'done') return 'other';
+  return CHANGES_FILE.test(tool) ? 'file' : 'change';
+}
+
 /** The counts part of the line: "searched 3 sources", "read 2 files", "1 step". */
 function counts(transcript: TranscriptState, folded: TranscriptState['blocks']): string[] {
-  const kinds: Record<StepKind, number> = { search: 0, read: 0, edit: 0, command: 0, other: 0 };
+  const kinds: Record<Counted, number> = { search: 0, read: 0, file: 0, change: 0, command: 0, other: 0 };
   for (const block of folded) {
     if (block.kind !== 'step') continue;
-    const step: TranscriptStep | undefined = transcript.steps[block.stepId];
-    kinds[stepKind(step?.tool)] += 1;
+    const kind = counted(transcript.steps[block.stepId]);
+    if (kind) kinds[kind] += 1;
   }
   const sources = new Set(transcript.passages.map(p => p.path)).size;
   const parts: string[] = [];
   if (sources > 0) parts.push(`searched ${plural(sources, 'source', 'sources')}`);
   else if (kinds.search > 0) parts.push(plural(kinds.search, 'search', 'searches'));
   if (kinds.read > 0) parts.push(`read ${plural(kinds.read, 'file', 'files')}`);
-  if (kinds.edit > 0) parts.push(`edited ${plural(kinds.edit, 'file', 'files')}`);
+  if (kinds.file > 0) parts.push(`edited ${plural(kinds.file, 'file', 'files')}`);
+  if (kinds.change > 0) parts.push(`made ${plural(kinds.change, 'change', 'changes')}`);
   if (kinds.command > 0) parts.push(`ran ${plural(kinds.command, 'command', 'commands')}`);
   if (kinds.other > 0) parts.push(plural(kinds.other, 'step', 'steps'));
   // A retrieve revision searched the documents (its search is one of the steps); it re-checked

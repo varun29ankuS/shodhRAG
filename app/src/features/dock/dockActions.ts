@@ -22,6 +22,8 @@ export interface DockTarget {
   /** Stop reading the answer aloud. */
   quiet: () => void;
   approve: (id: string, allow: boolean, forConversation?: boolean, reviewToken?: string) => void;
+  /** One answer to several approvals, each by its own id. */
+  approveAll: (ids: readonly string[], allow: boolean) => void;
   setDraft: (text: string) => void;
   /** Main's dictation into the shared draft (main holds the microphone). */
   dictation: { listening: boolean; toggle: () => void; cancel: () => void };
@@ -66,6 +68,9 @@ export function applyDockAction(action: DockAction, target: DockTarget): void {
       return;
     case 'approve':
       target.approve(action.id, action.allow, action.forConversation, action.reviewToken);
+      return;
+    case 'approveAll':
+      target.approveAll(action.ids, action.allow);
       return;
     case 'draft':
       target.setDraft(action.text);

@@ -1,0 +1,293 @@
+{
+  "name": "Two tasks that may be approved together and an email that may not, all waiting at once: one task fails, the email is declined",
+  "seed": {
+    "providerError": null,
+    "fallback": null,
+    "runId": "run-7",
+    "sessionId": null,
+    "model": null,
+    "warning": null,
+    "status": "starting",
+    "startedAtMs": 1763000200000,
+    "durationMs": null,
+    "error": null,
+    "errorCode": null,
+    "blocks": [],
+    "steps": {},
+    "plan": null,
+    "usage": null,
+    "passages": [],
+    "groundings": [],
+    "interimIds": [],
+    "checking": false,
+    "thinking": "",
+    "interrupting": false,
+    "agentMode": "ask"
+  },
+  "actions": [
+    {
+      "type": "run_started",
+      "runId": "run-7",
+      "sessionId": "sess-7",
+      "model": "openrouter/b",
+      "atMs": 1763000200050,
+      "warning": null
+    },
+    {
+      "type": "step_started",
+      "runId": "run-7",
+      "stepId": "t1",
+      "parentStepId": null,
+      "tool": "create_task",
+      "label": "Creating a task",
+      "args": {
+        "title": "Book the hall"
+      },
+      "tier": "write",
+      "atMs": 1763000200100
+    },
+    {
+      "type": "step_started",
+      "runId": "run-7",
+      "stepId": "t2",
+      "parentStepId": null,
+      "tool": "create_task",
+      "label": "Creating a task",
+      "args": {
+        "title": "Order chairs"
+      },
+      "tier": "write",
+      "atMs": 1763000200110
+    },
+    {
+      "type": "step_started",
+      "runId": "run-7",
+      "stepId": "m1",
+      "parentStepId": null,
+      "tool": "email_send",
+      "label": "Sending an email",
+      "args": {
+        "draft_id": "d1"
+      },
+      "tier": "write",
+      "atMs": 1763000200120
+    },
+    {
+      "type": "approval_requested",
+      "runId": "run-7",
+      "stepId": "t1",
+      "tool": "create_task",
+      "label": "Add task Book the hall",
+      "tier": "write",
+      "preview": {
+        "title": "Book the hall",
+        "due": "2026-12-04"
+      },
+      "together": true
+    },
+    {
+      "type": "approval_requested",
+      "runId": "run-7",
+      "stepId": "t2",
+      "tool": "create_task",
+      "label": "Add task Order chairs",
+      "tier": "write",
+      "preview": {
+        "title": "Order chairs"
+      },
+      "together": true
+    },
+    {
+      "type": "approval_requested",
+      "runId": "run-7",
+      "stepId": "m1",
+      "tool": "email_send",
+      "label": "Send an email",
+      "tier": "write",
+      "preview": {
+        "together": true
+      }
+    },
+    {
+      "type": "local_approval",
+      "stepId": "t1",
+      "approved": true
+    },
+    {
+      "type": "local_approval",
+      "stepId": "t2",
+      "approved": true
+    },
+    {
+      "type": "step_finished",
+      "runId": "run-7",
+      "stepId": "t1",
+      "ok": true,
+      "summary": "Added Book the hall",
+      "detail": null,
+      "durationMs": 12,
+      "invalidArguments": false
+    },
+    {
+      "type": "step_finished",
+      "runId": "run-7",
+      "stepId": "t2",
+      "ok": false,
+      "summary": "The calendar is read-only",
+      "detail": null,
+      "durationMs": 12,
+      "invalidArguments": false
+    },
+    {
+      "type": "local_approval",
+      "stepId": "m1",
+      "approved": false
+    },
+    {
+      "type": "step_finished",
+      "runId": "run-7",
+      "stepId": "m1",
+      "ok": false,
+      "summary": "Declined",
+      "detail": null,
+      "durationMs": 12,
+      "invalidArguments": false
+    },
+    {
+      "type": "text_delta",
+      "runId": "run-7",
+      "messageId": "x1",
+      "delta": "One task was added."
+    },
+    {
+      "type": "run_finished",
+      "runId": "run-7",
+      "status": "completed",
+      "durationMs": 3000,
+      "error": null,
+      "providerError": null
+    }
+  ],
+  "expectedText": "One task was added.",
+  "expected": {
+    "providerError": null,
+    "fallback": null,
+    "runId": "run-7",
+    "sessionId": "sess-7",
+    "model": "openrouter/b",
+    "warning": null,
+    "status": "completed",
+    "startedAtMs": 1763000200000,
+    "durationMs": 3000,
+    "error": null,
+    "errorCode": null,
+    "blocks": [
+      {
+        "kind": "step",
+        "stepId": "t1"
+      },
+      {
+        "kind": "step",
+        "stepId": "t2"
+      },
+      {
+        "kind": "step",
+        "stepId": "m1"
+      },
+      {
+        "kind": "text",
+        "id": "x1",
+        "text": "One task was added."
+      }
+    ],
+    "steps": {
+      "t1": {
+        "id": "t1",
+        "parentId": null,
+        "tool": "create_task",
+        "label": "Creating a task",
+        "args": {
+          "title": "Book the hall"
+        },
+        "tier": "write",
+        "startedAtMs": 1763000200100,
+        "status": "done",
+        "summary": "Added Book the hall",
+        "detail": null,
+        "durationMs": 12,
+        "progress": null,
+        "approval": {
+          "label": "Add task Book the hall",
+          "tier": "write",
+          "preview": {
+            "title": "Book the hall",
+            "due": "2026-12-04"
+          },
+          "decision": "approved",
+          "together": true
+        },
+        "children": []
+      },
+      "t2": {
+        "id": "t2",
+        "parentId": null,
+        "tool": "create_task",
+        "label": "Creating a task",
+        "args": {
+          "title": "Order chairs"
+        },
+        "tier": "write",
+        "startedAtMs": 1763000200110,
+        "status": "failed",
+        "summary": "The calendar is read-only",
+        "detail": null,
+        "durationMs": 12,
+        "progress": null,
+        "approval": {
+          "label": "Add task Order chairs",
+          "tier": "write",
+          "preview": {
+            "title": "Order chairs"
+          },
+          "decision": "approved",
+          "together": true
+        },
+        "children": []
+      },
+      "m1": {
+        "id": "m1",
+        "parentId": null,
+        "tool": "email_send",
+        "label": "Sending an email",
+        "args": {
+          "draft_id": "d1"
+        },
+        "tier": "write",
+        "startedAtMs": 1763000200120,
+        "status": "failed",
+        "summary": "Declined",
+        "detail": null,
+        "durationMs": 12,
+        "progress": null,
+        "approval": {
+          "label": "Send an email",
+          "tier": "write",
+          "preview": {
+            "together": true
+          },
+          "decision": "denied"
+        },
+        "children": []
+      }
+    },
+    "plan": null,
+    "usage": null,
+    "passages": [],
+    "groundings": [],
+    "interimIds": [],
+    "checking": false,
+    "thinking": "",
+    "interrupting": false,
+    "agentMode": "ask"
+  }
+}

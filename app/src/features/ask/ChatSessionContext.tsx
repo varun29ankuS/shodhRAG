@@ -8,6 +8,7 @@ import { normalizeViewTab, VIEW_TAB_LABELS } from '../../lib/viewTabs';
 import type { ViewTab } from '../../lib/viewTabs';
 import type { AgentEventEnvelope, NavigationTarget } from '../agent/events';
 import { navigationFromEvent, publishTarget } from '../agent/navigation';
+import { answerable } from '../agent/approvalList';
 import { approvalGuard } from '../agent/approvalGuard';
 import { outbox } from '../agent/outbox';
 import { recordAnswerVisuals } from '../visuals/recording';
@@ -285,6 +286,11 @@ export interface ChatSessionValue {
   cancel: () => void;
   /** Answer a pending approval of the running answer (`forConversation`: allow what it offered for the session). */
   approve: (stepId: string, approved: boolean, forConversation?: boolean, reviewToken?: string) => void;
+  /**
+   * One answer to several pending approvals of the running answer, those named and no other:
+   * each is sent by its own step id, and one that fails leaves the others as they are.
+   */
+  approveAll: (stepIds: readonly string[], approved: boolean) => void;
   /** Append a non-chat message (e.g. OCR or upload notices) to the active conversation. */
   appendMessage: (message: ChatMessage) => void;
   /**
@@ -1130,6 +1136,23 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
       });
   }, [api, enqueue]);
 
+  const approveAll = useCallback((stepIds: readonly string[], approved: boolean) => {
+    const live = liveRef.current;
+    if (!live || live.settled || live.sessionId === null) return;
+    const { sessionId } = live;
+    const steps = live.message.transcript?.steps ?? {};
+    const named = answerable(stepIds, approved, steps);
+    if (named.length === 0 || !approvalGuard.answerAll(named, approved)) return;
+    for (const stepId of named) enqueue(live, { type: 'local_approval', stepId, approved }, true);
+    void Promise.allSettled(named.map(stepId => api.approve(sessionId, stepId, approved))).then(results => {
+      const lost = results.flatMap((result, i) => (result.status === 'rejected' ? [{ step: steps[named[i]], reason: result.reason as unknown }] : []));
+      if (lost.length === 0) return;
+      notify.error('The decision did not reach the agent', {
+        description: lost.map(({ step, reason }) => `${step.approval?.label ?? step.label}: ${toAgentError(reason).message}`).join('\n'),
+      });
+    });
+  }, [api, enqueue]);
+
   // Answered in the Inbox: show the decision here too.
   useEffect(() => onApprovalAnswered(({ sessionId, stepId, approved }) => {
     const live = liveRef.current;
@@ -1221,6 +1244,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     steer,
     cancel,
     approve,
+    approveAll,
     appendMessage,
     appendMessageTo,
     updateMessage,
@@ -1229,7 +1253,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     releaseSideRun,
     updateThreads,
     updateFocusThreads: conv.updateFocusThreads,
-  }), [conv, streamingConversationId, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
+  }), [conv, streamingConversationId, navigation, heldNavigation, goToHeldNavigation, dismissHeldNavigation, noteViewOpened, runtimeInstalled, prewarm, send, retry, continueAnswer, steer, cancel, approve, approveAll, appendMessage, appendMessageTo, updateMessage, sideRun, claimSideRun, releaseSideRun, updateThreads]);
 
   const messages = view.conversationId === conv.activeConversationId ? view.messages : NO_MESSAGES;
   const value = useMemo<ChatSessionValue>(() => ({ ...shell, messages, liveRun }), [shell, messages, liveRun]);

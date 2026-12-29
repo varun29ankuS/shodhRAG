@@ -21,7 +21,7 @@ import type { ClaimCheck } from '../agent/events';
 import type { CorrectionOutcome } from '../agent/grounding';
 import { CORRECTION_BUSY, CORRECTION_NOT_RECORDED, CorrectionGuard, applyAuditedCorrection, citationCorrection, citeSuggested, sameCorrection } from '../agent/grounding';
 import { recordCitationCorrection } from '../audit/api';
-import type { TranscriptState } from '../agent/reducer';
+import type { TranscriptState, TranscriptStep } from '../agent/reducer';
 import { SetupCard } from '../setup/SetupCard';
 import { useQueuedQuestion } from '../setup/useQueuedQuestion';
 import { setCodeMode } from '../../lib/appSettings';
@@ -88,6 +88,8 @@ import { useConversationModes } from './useConversationModes';
 import { useSearchAll } from './searchAllStore';
 import { useSendKey } from '../../hooks/useSendKey';
 import { ApprovalPrompt } from '../agent/ApprovalPrompt';
+import { ApprovalGroup, FailedApprovals } from '../agent/ApprovalGroup';
+import { useAsked } from '../agent/useAsked';
 import { MailNotice } from '../agent/MailNotice';
 import { onlyInItsPrompt } from '../agent/emailPreview';
 import { showSampleApproval, useSampleApproval } from '../agent/sampleApproval';
@@ -749,6 +751,8 @@ function SystemNotice({ message }: { message: ChatMessage }) {
   );
 }
 
+const NONE_LISTED: readonly TranscriptStep[] = [];
+
 /**
  * The Ask screen: empty state with a centered composer, or the conversation
  * (centred 800px column) with a floating composer and a source preview
@@ -757,7 +761,7 @@ function SystemNotice({ message }: { message: ChatMessage }) {
 export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder, onShowAround, onPickImage, onPasteImage, isDraggingFile = false, dropHandlers, draftRequest = null, onDraftApplied, topBarSlot = null }: AskViewProps) {
   const { theme } = useTheme();
   const session = useChatSession();
-  const { messages, isStreaming, streamingConversationId, sideRun, send, retry, continueAnswer, cancel, steer, approve, setRuntimeInstalled, updateMessage } = session;
+  const { messages, isStreaming, streamingConversationId, sideRun, send, retry, continueAnswer, cancel, steer, approve, approveAll, setRuntimeInstalled, updateMessage } = session;
   const focus = useFocus();
 
   // Kept per conversation outside this view, which unmounts on every view switch.
@@ -1077,6 +1081,10 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const turnMemories = useTurnMemories(conversationId, turnIds);
   const waitingStep = liveTranscript ? pendingApproval(liveTranscript) : null;
   const waitingStepId = waitingStep?.id ?? null;
+  // Several at once are one list, with one yes that only a press on it gives.
+  const asked = useAsked(latest);
+  const listed = liveTranscript ? asked.items : NONE_LISTED;
+  const alone = listed.length > 0 ? null : waitingStep;
   const sampleApproval = useSampleApproval();
 
   // Esc makes the voice quiet, and denies a pending approval or else interrupts the running
@@ -1088,12 +1096,13 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
       speech.quiet();
-      if (waitingStepId) approve(waitingStepId, false);
+      if (listed.length > 0) approveAll(listed.map(step => step.id), false);
+      else if (waitingStepId) approve(waitingStepId, false);
       else cancel();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isStreaming, cancel, approve, waitingStepId]);
+  }, [isStreaming, cancel, approve, approveAll, listed, waitingStepId]);
 
   // The conversation shown now, read after the file check (a switch meanwhile cancels the send).
   const shownConversationRef = useRef(session.activeConversationId);
@@ -1417,7 +1426,7 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         onSubmit={submit}
         onSteer={submitSteer}
         onStop={cancel}
-        onApprove={waitingStep?.tier === 'write' && !onlyInItsPrompt(waitingStep.approval?.preview) ? approveWaiting : undefined}
+        onApprove={alone?.tier === 'write' && !onlyInItsPrompt(alone.approval?.preview) ? approveWaiting : undefined}
         running={isStreaming}
         canSteer={liveTranscript?.status === 'running'}
         approvalPending={waitingStepId !== null}
@@ -1426,14 +1435,18 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         placeholder={messages.length === 0 ? 'Ask about your files…' : 'Ask a follow-up…'}
         onCycleMode={conversationId && !isStreaming ? cycleAgentMode : undefined}
         sendKey={sendKey}
-        approvalDock={waitingStep?.approval ? (
+        approvalDock={alone?.approval ? (
           <ApprovalPrompt
-            key={waitingStep.id}
-            approval={waitingStep.approval}
-            onDecide={(approved, forConversation, reviewToken) => approve(waitingStep.id, approved, forConversation, reviewToken)}
+            key={alone.id}
+            approval={alone.approval}
+            onDecide={(approved, forConversation, reviewToken) => approve(alone.id, approved, forConversation, reviewToken)}
           />
+        ) : listed.length > 0 ? (
+          <ApprovalGroup items={listed} onRemove={id => approve(id, false)} onDecide={approveAll} />
         ) : sampleApproval ? (
           <ApprovalPrompt approval={sampleApproval} onDecide={() => showSampleApproval(null)} />
+        ) : asked.failed.length > 0 ? (
+          <FailedApprovals steps={asked.failed} onDismiss={asked.dismissFailed} />
         ) : <MailNotice conversationId={conversationId} />}
         voice={{ supported: voice.supported, phase: voice.phase, toggle: voice.toggle, mark: <LevelMark /> }}
         modeControl={(

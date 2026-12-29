@@ -205,6 +205,8 @@ export interface ApprovalRequestedEvent {
   label: string;
   tier: RiskTier;
   preview: unknown;
+  /** The backend lets it be approved in one list with others of its run. Absent: alone. */
+  together?: boolean;
 }
 
 export interface PlanUpdatedEvent {

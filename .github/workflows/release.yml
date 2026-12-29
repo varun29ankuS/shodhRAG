@@ -899,6 +899,61 @@ jobs:
           }
           if ($missing) { throw "The app imports libraries that are neither part of Windows nor in the installer: $($missing -join ', ')" }
 
+      # Shodh.exe can stay in use for a moment after Shodh has closed. A silent install waits for
+      # it (installer-hooks.nsh), closes what runs from it, and if it never comes free, says so and
+      # leaves the installed app as it was. A denied write stands for a file that is in use with
+      # no program to be found.
+      - name: Install over a Shodh.exe in use (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-ChildItem 'target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'ShodhLocked'
+          $exe = Join-Path $dir 'Shodh.exe'
+          function Start-Install { Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -PassThru }
+          function Set-Lock([bool]$on) {
+            if ($on) { icacls $exe /deny '*S-1-1-0:(WD,AD)' | Out-Null } else { icacls $exe /remove:d '*S-1-1-0' | Out-Null }
+            if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
+          }
+
+          $p = Start-Install; $null = $p.Handle; $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "The first install exited $($p.ExitCode)" }
+          $shipped = (Get-FileHash $exe).Hash
+          # An older Shodh.exe: another file under the same name.
+          [IO.File]::AppendAllText($exe, 'older')
+          $older = (Get-FileHash $exe).Hash
+
+          Set-Lock $true
+          $p = Start-Install; $null = $p.Handle; $p.WaitForExit()
+          Set-Lock $false
+          if ($p.ExitCode -ne 2) { throw "Over a file it could not replace, the installer exited $($p.ExitCode), not 2" }
+          if ((Get-FileHash $exe).Hash -ne $older) { throw 'A refused install changed Shodh.exe' }
+          Write-Host "Locked for good: exit code $($p.ExitCode), the installed app untouched"
+
+          Set-Lock $true
+          $p = Start-Install; $null = $p.Handle
+          Start-Sleep -Seconds 5
+          if ($p.HasExited) { throw "The installer did not wait: it exited $($p.ExitCode)" }
+          Set-Lock $false
+          $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "The installer exited $($p.ExitCode) after the lock was gone" }
+          if ((Get-FileHash $exe).Hash -ne $shipped) { throw 'Shodh.exe was not replaced' }
+          Write-Host 'Locked for 5 s: installed'
+
+          # A program that runs from the file, and does not end by itself for two minutes.
+          Copy-Item "$env:WINDIR\System32\PING.EXE" $exe -Force
+          $running = Start-Process -FilePath $exe -ArgumentList '-n', '120', '127.0.0.1' -WindowStyle Hidden -PassThru
+          $null = $running.Handle
+          Start-Sleep -Seconds 1
+          if ($running.HasExited) { throw "The stand-in for a running Shodh ended with $($running.ExitCode)" }
+          $p = Start-Install; $null = $p.Handle; $p.WaitForExit()
+          if ($p.ExitCode -ne 0) { throw "Over a running program the installer exited $($p.ExitCode)" }
+          if (-not $running.HasExited) { throw 'The running program was not closed' }
+          if ((Get-FileHash $exe).Hash -ne $shipped) { throw 'Shodh.exe was not replaced under the running program' }
+          Write-Host 'Running: closed and installed'
+
       - name: Check the installer (macOS)
         if: runner.os == 'macOS'
         shell: bash

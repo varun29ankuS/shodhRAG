@@ -12,6 +12,8 @@ import { currentStep, isLive, pendingApproval } from '../../features/agent/reduc
 import { StatusLine } from '../../features/agent/StatusLine';
 import { ModePicker } from '../../features/agent/ModePicker';
 import { ApprovalPrompt } from '../../features/agent/ApprovalPrompt';
+import { ApprovalGroup, FailedApprovals } from '../../features/agent/ApprovalGroup';
+import { useAsked } from '../../features/agent/useAsked';
 import { onlyInItsPrompt } from '../../features/agent/emailPreview';
 import { RUN_LOCKED_REASON } from '../../features/agent/composerRow';
 import { Transcript } from '../../features/agent/Transcript';
@@ -98,6 +100,9 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   const hits = useMemo(() => passageHits(transcript?.passages ?? []), [transcript?.passages]);
   const live = transcript !== null && isLive(transcript);
   const waiting = live && transcript ? pendingApproval(transcript) : null;
+  const asked = useAsked(transcript);
+  const listed = asked.items;
+  const alone = listed.length > 0 ? null : waiting;
   const working = live && transcript ? currentStep(transcript) : null;
 
   useLayoutEffect(() => {
@@ -192,7 +197,8 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
     }
     onAction({ kind: 'quiet' });
     if (live) {
-      if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
+      if (listed.length > 0) decideAll(listed.map(step => step.id), false);
+      else if (waiting) onAction({ kind: 'approve', id: waiting.id, allow: false });
       else onAction({ kind: 'cancel' });
       return;
     }
@@ -209,6 +215,8 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
     });
   };
 
+  const decideAll = (ids: string[], allow: boolean) => onAction({ kind: 'approveAll', ids, allow });
+
   const composer = (
     <AgentComposer
       id="dock-composer"
@@ -218,7 +226,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       onSubmit={() => onAction({ kind: 'send' })}
       onSteer={() => onAction({ kind: 'steer' })}
       onStop={() => onAction({ kind: 'cancel' })}
-      onApprove={waiting?.tier === 'write' && !onlyInItsPrompt(waiting.approval?.preview) ? () => onAction({ kind: 'approve', id: waiting.id, allow: true }) : undefined}
+      onApprove={alone?.tier === 'write' && !onlyInItsPrompt(alone.approval?.preview) ? () => onAction({ kind: 'approve', id: alone.id, allow: true }) : undefined}
       running={snapshot.isStreaming}
       canSteer={transcript?.status === 'running'}
       approvalPending={waiting !== null}
@@ -240,13 +248,17 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
         />
       )}
       sendKey={snapshot.sendKey}
-      approvalDock={waiting?.approval ? (
+      approvalDock={alone?.approval ? (
         <ApprovalPrompt
-          key={waiting.id}
-          approval={waiting.approval}
-          onDecide={(approved, forConversation, reviewToken) => decide(waiting.id, approved, forConversation, reviewToken)}
+          key={alone.id}
+          approval={alone.approval}
+          onDecide={(approved, forConversation, reviewToken) => decide(alone.id, approved, forConversation, reviewToken)}
           compact
         />
+      ) : listed.length > 0 ? (
+        <ApprovalGroup items={listed} onRemove={id => decide(id, false)} onDecide={decideAll} compact />
+      ) : asked.failed.length > 0 ? (
+        <FailedApprovals steps={asked.failed} onDismiss={asked.dismissFailed} />
       ) : model.mailNotice}
       modelControl={model.modelControl}
       compact

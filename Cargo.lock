@@ -10643,7 +10643,7 @@ dependencies = [
 
 [[package]]
 name = "shodh-link"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "blake2",
  "data-encoding",
@@ -10698,7 +10698,7 @@ dependencies = [
 
 [[package]]
 name = "shodh-rag"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -10776,7 +10776,7 @@ dependencies = [
 
 [[package]]
 name = "shodh-rag-app"
-version = "0.0.12"
+version = "0.0.13"
 dependencies = [
  "anyhow",
  "async-trait",

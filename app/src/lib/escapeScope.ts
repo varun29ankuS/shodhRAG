@@ -66,6 +66,14 @@ export function voiceEscape(input: VoiceEscapeInput): VoiceEscapeAction {
   return input.live && !input.heard ? 'quiet' : 'quiet-and-take';
 }
 
+/** Where Esc closes or cancels what the user is in: a menu, a list that is open, a dialog over the page. */
+const ESC_CLOSES_SELECTOR = `[role="menu"], [role="alertdialog"], [role="dialog"][aria-modal="true"], [role="combobox"][aria-expanded="true"], [aria-haspopup][aria-expanded="true"], ${ESC_LOCAL_SELECTOR}`;
+
+/** Whether Esc on `target` is not for the conversation that is on, which any other Esc ends. */
+export function escapeIsElsewhere(target: ClosestTarget | null): boolean {
+  return target !== null && target.closest(ESC_CLOSES_SELECTOR) !== null;
+}
+
 /** A trigger whose dialog is open (the Instructions button while its popover shows). */
 export const OPEN_DIALOG_TRIGGER_SELECTOR = '[aria-expanded="true"][aria-haspopup="dialog"]';
 

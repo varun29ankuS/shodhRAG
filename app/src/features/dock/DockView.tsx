@@ -22,6 +22,8 @@ import { RuntimeSetupContext } from '../setup/runtimeSetupHost';
 import type { RuntimeSetupValue } from '../setup/runtimeSetupHost';
 import { CodeReviewContext } from '../code/codeReviewHost';
 import type { CodeReviewValue } from '../code/codeReviewHost';
+import { RemoteConversation } from '../listen/conversing';
+import { useConversationKeys } from '../listen/useConversationKeys';
 import { matchesShortcut } from '../../lib/shortcuts';
 import { parseDockSnapshot } from '../../lib/dockProtocol';
 import type { DockAction, DockSnapshot } from '../../lib/dockProtocol';
@@ -165,6 +167,16 @@ export default function DockView() {
     focusOnOpen.current = false;
   }, [open]);
 
+  // The conversation is main's; its keys work here too.
+  const conversation = snapshot?.conversation ?? null;
+  useConversationKeys(conversation !== null, {
+    speaking: () => conversation === 'speaking',
+    interrupt: () => send({ kind: 'interrupt' }),
+    end: () => send({ kind: 'converse', on: false }),
+    // What is typed reaches main as the draft, which is no longer only what was said.
+    edit: () => undefined,
+  });
+
   // Ctrl+J opens or minimises the chat here too.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -198,7 +210,9 @@ export default function DockView() {
       <RuntimeSetupContext.Provider value={runtime}>
         <CodeReviewContext.Provider value={REMOTE_REVIEW}>
           <TranscriptEffectsContext.Provider value={REMOTE_EFFECTS}>
+            <RemoteConversation.Provider value={conversation !== null}>
             <DockPanel model={model} onExpandAsk={() => send({ kind: 'openInAsk' })} fixed={false} composerRef={composerRef} />
+            </RemoteConversation.Provider>
           </TranscriptEffectsContext.Provider>
         </CodeReviewContext.Provider>
       </RuntimeSetupContext.Provider>

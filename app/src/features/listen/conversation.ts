@@ -15,7 +15,8 @@
  */
 import type { SpeechState } from '../voice/speech';
 import { goByThemselves, joined } from './box.ts';
-import type { Doing, Talk } from './conversing';
+import type { Talk } from './conversing';
+import type { Doing } from './doing';
 import { MicrophoneError, troubleOf } from './take.ts';
 import type { Begun, Feeding, Microphone, MicrophoneEvents, Outcome, Trouble } from './take.ts';
 

@@ -21,8 +21,8 @@ function answer(runId = 'run-1', before = NOTHING_TOLD) {
       add({ type: 'step_started', stepId, parentStepId, tool, label: `${tool} in C:\\Secret\\plan.pdf`, args, tier: 'read', atMs: at }),
     end: (stepId: string, ok = true, more = {}) =>
       add({ type: 'step_finished', stepId, ok, summary: 'Found asha@example.com', detail: { text: 'private' }, durationMs: 1, ...more }),
-    asks: (stepId: string, tool = 'email_send') =>
-      add({ type: 'approval_requested', stepId, tool, label: 'Pay 5000 to Asha', tier: 'destructive', preview: { to: 'asha@example.com', body: 'private' } }),
+    asks: (stepId: string, tool = 'email_send', together = false) =>
+      add({ type: 'approval_requested', stepId, together, tool, label: 'Pay 5000 to Asha', tier: 'destructive', preview: { to: 'asha@example.com', body: 'private' } }),
     say: (at: number, random = 0) => {
       const next = narrate(told, state, at, () => random);
       told = next.told;
@@ -219,6 +219,23 @@ test('words added to an answer are acknowledged after a silence of their own', (
   assert.equal(a.say(9_000), null, 'the answer may come at once');
   assert.equal(a.say(10_000), null);
   assert.equal(a.say(10_600), 'I’m on it.');
+});
+
+test('a list of approvals is asked for once, and not again for what joins it', () => {
+  const a = answer();
+  for (const id of ['t1', 't2', 't3']) a.start(0, id, 'create_task');
+  a.asks('t1', 'create_task', true);
+  a.asks('t2', 'create_task', true);
+  assert.equal(a.say(500), 'I need your OK for this.');
+  a.asks('t3', 'create_task', true);
+  assert.equal(a.say(500 + ASKED_AGAIN_MS), null, 'one more in the list');
+  a.end('t1', false);
+  assert.equal(a.say(600 + ASKED_AGAIN_MS), null, 'one was taken out of it');
+  a.start(1_000, 'mail', 'email_send');
+  a.asks('mail');
+  assert.equal(a.say(700 + ASKED_AGAIN_MS), null, 'it waits behind the list');
+  for (const id of ['t2', 't3']) a.end(id, true);
+  assert.equal(a.say(800 + ASKED_AGAIN_MS), 'I need your OK for this.', 'this one is another question');
 });
 
 test('a view that waits for the user is not said to open', () => {

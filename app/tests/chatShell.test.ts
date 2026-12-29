@@ -16,6 +16,8 @@ const SHOWS_THE_ANSWER = [
   'features/artifacts/ArtifactPage.tsx',
   'features/ask/AskView.tsx',
   'features/ask/ChatActionsMenu.tsx',
+  // Only while the user talks with Shodh, whose answer it waits for.
+  'features/ask/HeldConversation.tsx',
   'features/ask/useConversationModes.ts',
   'features/dock/useDockBridge.ts',
   'features/focus/FocusContext.tsx',

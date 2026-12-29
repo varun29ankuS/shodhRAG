@@ -54,6 +54,7 @@ import {
   initialCoalescer,
   initialGate,
   offerNavigation,
+  inConversation,
   typingActivity,
   viewOpened,
 } from '../../lib/navigationGate';
@@ -61,6 +62,7 @@ import type { CoalescerState, Counted, GateState } from '../../lib/navigationGat
 import { announce } from '../../lib/announcer';
 import { creationsApi, errorText } from '../artifacts/api';
 import { hasEntryPage, showsBuiltPage, startsBuilding } from '../artifacts/model';
+import { isConversing } from '../listen/conversing';
 import type { ModelOverride } from '../modelPicker/modelTypes';
 import type { ChatMessage, SendOptions } from './types';
 import { creatorConfirmed, resolveAgentMode, suggestionIgnored } from '../agent/agentModes';
@@ -213,7 +215,7 @@ export interface HeldNavigation {
    * builds. Anyone else gets the chip, as when typing.
    */
   whenWatching?: boolean;
-  fromConversation?: string;
+  fromConversation: string;
 }
 
 export interface ChatSessionValue {
@@ -618,7 +620,8 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
     const focused = typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null);
     const typing = typingActivity.isTyping(focused, Date.now());
     // The page Creator builds opens by itself only for a user watching it being made.
-    const hold = typing || (move.nav.whenWatching === true && !followsBuildOpen({
+    const talk = inConversation({ held: isConversing() ? activeConversationIdRef.current : null, from: move.nav.fromConversation });
+    const hold = typing || talk === 'wait' || (talk === 'asEver' && move.nav.whenWatching === true && !followsBuildOpen({
       view: currentViewRef.current,
       watchingConversation: move.nav.fromConversation === activeConversationIdRef.current,
       typing,
@@ -700,7 +703,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
       const tab = normalizeViewTab(nav.view);
       if (nav.target?.kind === 'status') {
         // The System status panel opens over whatever view is shown.
-        offer({ view: null, focus: null, target: nav.target, label: nav.label });
+        offer({ view: null, focus: null, target: nav.target, label: nav.label, fromConversation: live.conversationId });
       } else if (tab) {
         // The assistant showing a creation's page (open_artifact on the preview pane): the chat
         // floats over the page, open, so the user sees what it did and can steer.
@@ -708,7 +711,7 @@ export function ChatSessionProvider({ children }: { children: React.ReactNode })
         // The page this Creator answer builds (its design check, open_artifact on it): shown by
         // itself only to a user watching the build, as when it first opened.
         const ownPage = showsBuiltPage(nav.target, live.creationId ?? null);
-        offer({ view: tab, focus: nav.focus, target: nav.target, label: nav.label, openDock, ...(ownPage ? { whenWatching: true, fromConversation: live.conversationId } : {}) });
+        offer({ view: tab, focus: nav.focus, target: nav.target, label: nav.label, openDock, fromConversation: live.conversationId, ...(ownPage ? { whenWatching: true, fromConversation: live.conversationId } : {}) });
       }
     }
     // A Creator answer's page exists: Artifacts opens on its creation (the page live, files

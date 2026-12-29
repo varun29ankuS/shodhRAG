@@ -5,8 +5,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
-import { FIELD, openApp } from './harness.mjs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { FIELD, LATER, openApp } from './harness.mjs';
 import { besideBackend } from './besideBackend.mjs';
 import { listenBackend } from './listenBackend.mjs';
 
@@ -17,7 +17,6 @@ async function open(t, { context = {}, allowed = true, theme = 'dark', ...ear } 
     extra: besideBackend, arg: { arrival: 'appear' }, more: [[listenBackend, ear]],
     context: { ...(allowed ? { permissions: ['microphone'] } : {}), ...context },
   });
-  if (theme === 'light') await page.getByRole('button', { name: 'Switch to light theme' }).click();
   await page.evaluate(() => Object.assign(window.ear, { state: 'waiting', after: 'waiting' }));
   const wave = page.getByTestId('conversation-wave');
   const at = {
@@ -55,14 +54,28 @@ async function open(t, { context = {}, allowed = true, theme = 'dark', ...ear } 
         .catch(() => assert.fail(`${why}: the microphone stayed open`));
       await wave.waitFor({ state: 'detached' });
     },
-    async shot(name) {
+    tab: view => page.evaluate(detail => window.dispatchEvent(new CustomEvent('switchTab', { detail })), view),
+    /** Shodh opens `view` with `tool`. */
+    async shows(tool, view) {
+      await at.step(view, tool, { view });
+      await page.evaluate(to => window.shodh.agent({ type: 'navigated', view: to, focus: null, target: null, label: null }), view);
+      await at.done(view);
+    },
+    /** The button is in the sidebar, which a narrow window folds away. */
+    async theme(wanted) {
+      const button = page.getByRole('button', { name: `Switch to ${wanted} theme`, includeHidden: true });
+      if (await button.count() > 0) await button.evaluate(b => b.click());
+    },
+    async shot(name, wanted) {
       if (!process.env.SHOTS) return;
+      if (wanted) await at.theme(wanted);
       mkdirSync(process.env.SHOTS, { recursive: true });
       await page.waitForTimeout(250);
       await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
     },
   };
   await at.field.waitFor();
+  await at.theme(theme);
   return at;
 }
 
@@ -85,52 +98,57 @@ async function fits(at, why) {
   assert.ok(seen.wide, `${why}: the page scrolls sideways`);
 }
 
-for (const { width, theme } of [1280, 760, 600].flatMap(width => ['dark', 'light'].map(theme => ({ width, theme })))) {
-  test(`two turns after one press, ${width} wide, ${theme}`, async t => {
-    const at = await open(t, { theme, tone: true, sentenceSeconds: 2, context: { viewport: { width, height: 860 } } });
-    const shot = name => at.shot(`${name}-${width}-${theme}`);
-    assert.equal(await at.button.getAttribute('aria-label'), 'Conversation');
-    await fits(at, 'off');
-    await shot('0-off');
-    await at.start();
-    assert.equal(await at.button.getAttribute('aria-label'), 'End conversation');
-    await at.set({ words: QUESTION, state: 'talking' });
-    await at.page.waitForTimeout(900);
-    await shot('1-listening');
-    await at.set({ state: 'ended' });
-    await at.page.waitForFunction(([field, words]) => document.querySelector(field).value === words, [FIELD, QUESTION]);
-    assert.deepEqual(await at.calls('agent_send'), [], 'seen before they go');
-    await shot('2-words');
-    await at.sent(1);
-    assert.match((await at.calls('agent_send'))[0].text, /What is due this week\?/);
-    await at.doing('thinking');
-    assert.equal(await at.field.inputValue(), '');
-    await fits(at, 'while an answer is written');
-    await shot('3-thinking');
-    await at.write('Two things are due. The hall is one. ');
-    await at.doing('speaking');
-    await at.page.waitForFunction(() => [...document.querySelectorAll('.talk-wave > span > span')].some(bar => Number(bar.style.transform.match(/[\d.]+/)[0]) > 0.5), null, { timeout: 3_000 });
-    await shot('4-speaking');
-    await at.finish();
-    await at.doing('listening');
-    await at.say('And next week?');
-    await at.sent(2);
-    assert.match((await at.calls('agent_send'))[1].text, /And next week\?/);
-    await at.page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'Book the hall' } }]; window.shodh.askNext(); });
-    await at.doing('waits');
-    await at.heard('I need your OK for this.');
-    await at.page.waitForTimeout(2_600);
-    await at.doing('waits');
-    await shot('5-needs-click');
-    assert.equal(await at.ear('ear.asked'), 1, 'the microphone was opened once');
-    assert.deepEqual(await at.ear('ear.calls.filter(c => c[0] === "start_listening" && !c[1].goesOn).length'), 1);
-    assert.equal(await at.ear('ear.heard.inOrder'), true);
-    await at.button.click();
-    await at.dark('the button');
-    await fits(at, 'off again');
-    assert.deepEqual(at.problems, []);
-  });
+/** The row at every width and in both themes, with a picture of each. */
+async function everywhere(at, name) {
+  for (const theme of ['dark', 'light']) {
+    await at.theme(theme);
+    for (const width of [1280, 760, 600]) {
+      await at.page.setViewportSize({ width, height: 860 });
+      await fits(at, `${name}, ${width} wide, ${theme}`);
+      await at.shot(`${name}-${width}-${theme}`);
+    }
+  }
 }
+
+test('two turns after one press, at every width and in both themes', async t => {
+  const at = await open(t, { tone: true, sentenceSeconds: 5 });
+  assert.equal(await at.button.getAttribute('aria-label'), 'Conversation');
+  await everywhere(at, '0-off');
+  await at.start();
+  assert.equal(await at.button.getAttribute('aria-label'), 'End conversation');
+  await at.set({ words: QUESTION, state: 'talking' });
+  await everywhere(at, '1-listening');
+  await at.set({ state: 'ended' });
+  await at.page.waitForFunction(([field, words]) => document.querySelector(field).value === words, [FIELD, QUESTION]);
+  assert.deepEqual(await at.calls('agent_send'), [], 'seen before they go');
+  await at.shot('2-words');
+  await at.sent(1);
+  assert.match((await at.calls('agent_send'))[0].text, /What is due this week\?/);
+  await at.doing('thinking');
+  assert.equal(await at.field.inputValue(), '');
+  await everywhere(at, '3-thinking');
+  await at.write('Two things are due. The hall is one. ');
+  await at.doing('speaking');
+  await at.page.waitForFunction(() => [...document.querySelectorAll('.talk-wave > span > span')].some(bar => Number(bar.style.transform.match(/[\d.]+/)[0]) > 0.5), null, { timeout: 3_000 });
+  await everywhere(at, '4-speaking');
+  await at.finish();
+  await at.wave.getByRole('button', { name: 'Stop talking and listen' }).click();
+  await at.doing('listening');
+  await at.say('And next week?');
+  await at.sent(2);
+  assert.match((await at.calls('agent_send'))[1].text, /And next week\?/);
+  await at.page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'delete_task', label: 'Delete a task', tier: 'destructive', preview: { task: 'Book the hall' } }]; window.shodh.askNext(); });
+  await at.heard('I need your OK for this.');
+  await at.doing('waits');
+  await everywhere(at, '5-needs-click');
+  assert.equal(await at.ear('ear.asked'), 1, 'the microphone was opened once');
+  assert.deepEqual(await at.ear('ear.calls.filter(c => c[0] === "start_listening" && !c[1].goesOn).length'), 1);
+  assert.equal(await at.ear('ear.heard.inOrder'), true);
+  await at.button.click();
+  await at.dark('the button');
+  await fits(at, 'off again');
+  assert.deepEqual(at.problems, []);
+});
 
 test('in a column too narrow for all of them no control covers another, and a conversation can be ended', async t => {
   const at = await open(t, { context: { viewport: { width: 480, height: 860 } } });
@@ -170,22 +188,263 @@ test('a noise and a long silence during an answer leave it spoken', async t => {
   assert.deepEqual(at.problems, []);
 });
 
-test('a page Shodh opens waits for the user, who is not told that it opens', async t => {
+test('it goes on over every page, whoever opens it, and its end is always on screen', async t => {
+  const at = await open(t);
+  const { page } = at;
+  const chip = page.getByTestId('open-microphone');
+  await at.start();
+  assert.equal(await chip.count(), 0, 'Ask shows it itself');
+  await at.say('Open my tasks');
+  await at.sent(1);
+  await at.shows('open_view', 'tasks');
+  await page.locator('[data-ask-body]').waitFor();
+  await at.heard('Opening your tasks.');
+  assert.equal(await page.getByRole('button', { name: 'Go there' }).count(), 0);
+  await chip.waitFor();
+  for (const theme of ['dark', 'light']) {
+    await at.theme(theme);
+    for (const width of [1280, 600]) {
+      await page.setViewportSize({ width, height: 860 });
+      await at.shot(`away-${width}-${theme}`);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await at.tell('Two are due. ');
+  await at.heard('Two are due.');
+  await at.doing('speaking');
+  await chip.getByRole('button', { name: 'Stop talking and listen' }).click();
+  await at.finish();
+  await at.doing('listening');
+  await at.say('And next week?');
+  await at.sent(2);
+  await at.tell('Nothing is. ');
+  await at.heard('Nothing is.');
+  await at.finish();
+
+  // The user goes elsewhere themselves.
+  await page.getByRole('button', { name: 'Library', exact: true }).first().click();
+  await page.locator('[data-ask-body]').waitFor();
+  await at.doing('listening');
+  await at.say('Thank you.');
+  await at.sent(3);
+  await at.finish();
+  await at.tab('ask');
+  await at.field.waitFor();
+  await chip.waitFor({ state: 'detached' });
+  await at.doing('listening');
+  assert.deepEqual(await at.ear('[ear.asked, ear.tracks.map(track => track.readyState).join()]'), [1, 'live'], 'one microphone, open all along');
+
+  await at.tab('tasks');
+  await chip.getByRole('button', { name: 'End conversation (Esc)' }).click();
+  await at.dark('End on another page');
+  await at.tab('ask');
+  await at.start();
+  await at.tab('tasks');
+  await chip.waitFor();
+  await page.keyboard.press('Escape');
+  await at.dark('Esc on another page');
+  await at.tab('ask');
+  await at.start();
+  await at.tab('tasks');
+  await chip.waitFor();
+  await page.keyboard.press('Control+n');
+  await at.dark('another chat from another page');
+  assert.deepEqual(at.problems, []);
+});
+
+test('the floating chat and the bubble hold it as Ask does', async t => {
+  const at = await open(t, { tone: true, sentenceSeconds: 4 });
+  const { page } = at;
+  const chip = page.getByTestId('open-microphone');
+  const bubble = page.locator('.beside-bubble');
+  await at.tab('tasks');
+  await page.locator('[data-ask-body]').waitFor();
+  await page.keyboard.press('Control+j');
+  await bubble.getByRole('button', { name: 'Open chat' }).click();
+  const chat = page.locator('[data-ask-body]');
+  await fits(at, 'the floating chat, off');
+  await at.shot('chat-off-light', 'light');
+  await at.start();
+  assert.equal(await chip.count(), 0, 'the chat shows it');
+  await fits(at, 'the floating chat, on');
+  await at.say(QUESTION);
+  await at.sent(1);
+  await at.write('Two things are due. The hall is one. ');
+  await at.doing('speaking');
+  for (const theme of ['dark', 'light']) await at.shot(`chat-speaking-${theme}`, theme);
+  await chat.getByRole('button', { name: 'Stop talking and listen' }).click();
+  await page.waitForFunction(() => document.querySelector('[data-testid="conversation-wave"]').dataset.doing !== 'speaking', null, { timeout: 1_000 });
+  await at.finish();
+  // Minimised or closed, something else says that the microphone is open.
+  await chat.getByRole('button', { name: /^Minimise/ }).click();
+  await chip.waitFor();
+  await page.keyboard.press('Control+j');
+  await bubble.getByRole('button', { name: 'Open chat' }).click();
+  await chip.waitFor({ state: 'detached' });
+  await chat.getByRole('button', { name: 'Close', exact: true }).click();
+  await chip.waitFor();
+  await page.keyboard.press('Control+j');
+  await page.locator('.beside-bubble[data-shown="open"]').waitFor();
+  await chip.waitFor({ state: 'detached' });
+  // The chat was open when it was closed, and came back with Shodh.
+  await chat.getByRole('button', { name: /^Minimise/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="conversation-wave"]').length === 1);
+  assert.equal(await chip.count(), 0, 'the bubble shows it');
+  await at.doing('listening');
+  await at.say('And next week?');
+  await at.sent(2);
+  await at.write('Nothing is due then. You are free. ');
+  await bubble.getByText('Nothing is due then. You are free.').waitFor();
+  await at.doing('speaking');
+  for (const theme of ['dark', 'light']) await at.shot(`bubble-speaking-${theme}`, theme);
+  await bubble.getByRole('button', { name: 'End conversation (Esc)' }).click();
+  await at.dark('End in the bubble');
+  assert.equal(await page.locator('.beside-bubble[data-shown="open"]').count(), 1);
+  assert.deepEqual(at.problems, []);
+});
+
+test('away from Ask an approval is answered by a press only, whatever is said and wherever the focus went', async t => {
+  const at = await open(t);
+  const { page } = at;
+  await at.start();
+  await at.say('Clean up');
+  await at.sent(1);
+  await page.evaluate(() => window.shodh.agent({ type: 'navigated', view: 'tasks', focus: null, target: { kind: 'issues', view: null, workspaceId: null, projectId: null, taskId: 't1' }, label: null }));
+  await page.locator('[data-ask-body]').waitFor();
+  await page.keyboard.press('Control+j');
+  await page.locator('.beside-bubble').getByRole('button', { name: 'Open chat' }).click();
+  await page.locator('#dock-composer-input').waitFor();
+  // The focus is where the page left it: on nothing.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'update_task', label: 'Change a task', tier: 'write', preview: { task: 'Book the hall' } }]; window.shodh.askNext(); });
+  await at.heard('I need your OK for this.');
+  await at.doing('waits');
+  const yes = page.getByTestId('approval-dock').getByRole('button', { name: 'Approve' });
+  await page.waitForFunction(() => document.activeElement?.textContent.startsWith('Approve'));
+  await page.waitForTimeout(LATER);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await at.say('Yes, approve it.');
+  await page.waitForTimeout(2_600);
+  assert.equal(await page.locator('#dock-composer-input').inputValue(), 'Yes, approve it.');
+  for (const command of ['agent_approve', 'agent_steer']) assert.deepEqual(await at.calls(command), [], command);
+  for (const theme of ['dark', 'light']) await at.shot(`chat-needs-click-${theme}`, theme);
+  await yes.click();
+  await at.sent(1, 'agent_approve');
+  assert.deepEqual((await at.calls('agent_approve')).map(c => c.approved), [true]);
+  assert.deepEqual(at.problems, []);
+});
+
+test('a list of approvals is asked for once and answered by a press only', async t => {
+  const at = await open(t, { sentenceSeconds: 3 });
+  const { page } = at;
+  const ask = (...ids) => page.evaluate(list => {
+    for (const stepId of list) {
+      window.shodh.agent({ type: 'step_started', stepId, parentStepId: null, tool: 'create_task', label: `Add task ${stepId}`, args: {}, tier: 'write', atMs: Date.now() });
+      window.shodh.agent({ type: 'approval_requested', stepId, tool: 'create_task', label: `Add task ${stepId}`, tier: 'write', preview: { title: stepId }, together: true });
+    }
+  }, ids);
+  await at.start();
+  await at.say('Plan my week');
+  await at.sent(1);
+  await at.doing('thinking');
+  await ask('one', 'two');
+  const all = page.getByRole('button', { name: 'Add all 2' });
+  await all.waitFor();
+  await at.doing('speaking');
+  await all.focus();
+  await page.waitForTimeout(LATER);
+  await page.keyboard.press('Space');
+  await at.doing('waits');
+  await ask('three');
+  await page.getByRole('button', { name: 'Add all 3' }).waitFor();
+  await at.say('Yes, add them all.');
+  await page.waitForTimeout(2_600);
+  assert.equal(await at.field.inputValue(), 'Yes, add them all.');
+  assert.deepEqual((await at.said()).filter(line => line === 'I need your OK for this.').length, 1);
+  await page.keyboard.press('Escape');
+  await at.dark('Esc with a list');
+  for (const command of ['agent_approve', 'agent_steer']) assert.deepEqual(await at.calls(command), [], command);
+  await page.keyboard.press('Escape');
+  await at.sent(3, 'agent_approve');
+  assert.deepEqual((await at.calls('agent_approve')).map(c => c.approved), [false, false, false], 'the next Esc is the list’s');
+});
+
+test('Esc is named where it ends the conversation, and nowhere else until it is over', async t => {
+  const at = await open(t);
+  const { page } = at;
+  const named = () => page.evaluate(() => [...document.querySelectorAll('kbd, textarea, [data-testid="answer-status"], main *')]
+    .filter(e => e.checkVisibility() && (/Esc/.test(e.placeholder ?? '') || [...e.childNodes].some(n => n.nodeType === 3 && /\bEsc\b/.test(n.data))))
+    .map(e => e.closest('[data-testid="conversation-end"]') ? 'end' : e.placeholder ?? e.textContent));
+  await at.start();
+  await at.say('Clean up');
+  await at.sent(1);
+  await at.doing('thinking');
+  assert.deepEqual(await named(), ['end']);
+  await page.evaluate(() => { window.shodh.prompts = [{ stepId: 'one', tool: 'update_task', label: 'Change a task', tier: 'write', preview: { task: 'Book the hall' } }]; window.shodh.askNext(); });
+  await at.doing('waits');
+  await page.getByRole('button', { name: /^Deny/ }).waitFor();
+  assert.deepEqual(await named(), ['end']);
+  await page.keyboard.press('Escape');
+  await at.dark('Esc with an approval');
+  assert.deepEqual(await at.calls('agent_approve'), []);
+  assert.ok((await named()).length >= 3, 'the button, the status and the box name it again');
+  await page.keyboard.press('Escape');
+  await at.sent(1, 'agent_approve');
+  assert.deepEqual((await at.calls('agent_approve')).map(c => c.approved), [false]);
+});
+
+test('a page Shodh opens waits while the user types, who is not told that it opens', async t => {
   const at = await open(t);
   await at.start();
   await at.say(QUESTION);
   await at.sent(1);
   await at.doing('thinking');
-  await at.step('v1', 'open_view', { view: 'tasks' });
-  await at.page.evaluate(() => window.shodh.agent({ type: 'navigated', view: 'tasks', focus: null, target: null, label: null }));
+  await at.field.pressSequentially('Dear');
+  await at.shows('open_view', 'tasks');
   await at.page.getByRole('button', { name: 'Go there' }).waitFor();
-  await at.done('v1');
   await at.page.waitForTimeout(1_500);
   assert.equal((await at.said()).some(line => line.includes('Opening')), false);
+  assert.ok(await at.field.isVisible());
   await at.button.click();
   await at.wave.waitFor({ state: 'detached' });
   await at.page.waitForTimeout(2_000);
   assert.ok(await at.field.isVisible(), 'it does not go there by itself afterwards either');
+});
+
+test('in the floating chat’s own window it shows the state, and asks the main window for the rest', async t => {
+  const { page, problems } = await openApp(t);
+  await page.addInitScript(() => {
+    window.sent = [];
+    window.shodh.commands.dock_layer_action = ({ action }) => { window.sent.push(action); return null; };
+    window.shodh.commands.dock_layer_size = () => null;
+  });
+  await page.goto(new URL('/dock-view', page.url()).href);
+  // As Rust sends it (`launch_probe.rs`).
+  const [, json] = /serde_json::json!\((\{\s+"v": 1[\s\S]*?\n {4}\})\)/.exec(readFileSync(new URL('../src-tauri/src/launch_probe.rs', import.meta.url), 'utf8'));
+  const show = async change => {
+    await page.waitForFunction(snapshot => { window.shodh.emit('dock-snapshot', snapshot); return document.querySelector('[data-testid="composer-row"]'); }, { ...JSON.parse(json), voiceSupported: true, converses: true, ...change });
+  };
+  const sent = () => page.evaluate(() => window.sent.splice(0));
+  const wave = doing => page.locator(`[data-testid="conversation-wave"][data-doing="${doing}"]`);
+  await show({});
+  await page.getByTestId('composer-converse').click();
+  assert.deepEqual(await sent(), [{ kind: 'converse', on: true }]);
+  await show({ conversation: 'listening' });
+  await wave('listening').waitFor();
+  await show({ conversation: 'speaking' });
+  await wave('speaking').waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.talk-wave > span > span')].some(bar => Number(bar.style.transform.match(/[\d.]+/)[0]) > 0.3));
+  await sent();
+  await wave('speaking').getByRole('button', { name: 'Stop talking and listen' }).click();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Escape');
+  await wave('speaking').getByRole('button', { name: 'End conversation (Esc)' }).click();
+  assert.deepEqual(await sent(), [{ kind: 'interrupt' }, { kind: 'interrupt' }, { kind: 'converse', on: false }, { kind: 'converse', on: false }]);
+  await page.waitForTimeout(500);
+  assert.deepEqual(await sent(), [], 'nothing is sent while it goes on');
+  assert.deepEqual(problems, []);
 });
 
 test('while Shodh thinks, more words go into the answer', async t => {
@@ -251,12 +510,6 @@ test('whatever ends it closes the microphone, sends nothing and leaves the answe
     'the page unloaded': () => at.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide'))),
     'an error of the engine': () => at.set({ feedFails: 'Listening stopped. Try again.' }),
     'the microphone pulled out': () => at.page.evaluate(() => window.ear.tracks.at(-1).dispatchEvent(new Event('ended'))),
-    'another page': async () => {
-      await at.page.evaluate(() => window.dispatchEvent(new CustomEvent('switchTab', { detail: 'tasks' })));
-      await at.page.locator('[data-ask-body]').waitFor();
-      await at.page.evaluate(() => window.dispatchEvent(new CustomEvent('switchTab', { detail: 'ask' })));
-      await at.field.waitFor();
-    },
   };
   for (const [way, leave] of Object.entries(ways)) {
     await at.set({ feedFails: null, state: 'waiting', after: 'waiting' });
@@ -454,39 +707,37 @@ test('one press makes it quiet at once and for the rest of the answer, which goe
       await at.page.locator('#dock-composer-input').waitFor();
     },
   };
-  for (const theme of ['dark', 'light']) {
-    for (const [place, go] of Object.entries(places)) {
-      const at = await open(t, { speakAnswers: true, theme });
-      await at.page.exposeFunction('stoppedAnswer', () => { stopped += 1; });
-      await at.page.evaluate(() => { window.shodh.commands.agent_abort = () => { window.stoppedAnswer(); return null; }; });
-      await at.field.fill('Plan my week');
-      await at.field.press('Enter');
-      await at.sent(1);
-      await go(at);
-      await at.page.waitForTimeout(200);
-      await at.step('s1', 'search_documents');
-      await at.heard('Looking through your documents.');
-      await at.stop.waitFor();
-      assert.equal(await at.stop.count(), 1, place);
-      assert.match(await at.stop.getAttribute('title'), /^Stop talking( \(Esc\))?$/);
-      await at.shot(`stop-${place}-${theme}`);
-      const before = await at.said();
-      const ms = await at.page.evaluate(async () => {
-        const from = performance.now();
-        document.querySelector('[data-testid="stop-talking"]').click();
-        while (document.querySelector('[data-testid="stop-talking"]')) await new Promise(done => setTimeout(done));
-        return performance.now() - from;
-      });
-      assert.ok(ms < 100, `${place}: ${ms} ms`);
-      await at.done('s1');
-      await at.step('s2', 'web_search');
-      await at.page.waitForTimeout(1_800);
-      await at.tell('Your week is planned. ');
-      await at.page.waitForTimeout(600);
-      assert.deepEqual(await at.said(), before, `${place}: it went on`);
-      assert.equal(stopped, 0, `${place}: the answer was stopped`);
-      assert.deepEqual(at.problems, []);
-    }
+  for (const [place, go] of Object.entries(places)) {
+    const at = await open(t, { speakAnswers: true, sentenceSeconds: 3 });
+    await at.page.exposeFunction('stoppedAnswer', () => { stopped += 1; });
+    await at.page.evaluate(() => { window.shodh.commands.agent_abort = () => { window.stoppedAnswer(); return null; }; });
+    await at.field.fill('Plan my week');
+    await at.field.press('Enter');
+    await at.sent(1);
+    await go(at);
+    await at.page.waitForTimeout(200);
+    await at.step('s1', 'search_documents');
+    await at.heard('Looking through your documents.');
+    await at.stop.waitFor();
+    assert.equal(await at.stop.count(), 1, place);
+    assert.match(await at.stop.getAttribute('title'), /^Stop talking( \(Esc\))?$/);
+    for (const theme of ['dark', 'light']) await at.shot(`stop-${place}-${theme}`, theme);
+    const before = await at.said();
+    const ms = await at.page.evaluate(async () => {
+      const from = performance.now();
+      document.querySelector('[data-testid="stop-talking"]').click();
+      while (document.querySelector('[data-testid="stop-talking"]')) await new Promise(done => setTimeout(done));
+      return performance.now() - from;
+    });
+    assert.ok(ms < 100, `${place}: ${ms} ms`);
+    await at.done('s1');
+    await at.step('s2', 'web_search');
+    await at.page.waitForTimeout(1_800);
+    await at.tell('Your week is planned. ');
+    await at.page.waitForTimeout(600);
+    assert.deepEqual(await at.said(), before, `${place}: it went on`);
+    assert.equal(stopped, 0, `${place}: the answer was stopped`);
+    assert.deepEqual(at.problems, []);
   }
 });
 

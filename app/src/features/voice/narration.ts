@@ -15,6 +15,8 @@
 import { tr } from '../../i18n/tr.ts';
 import { awaitingRetry, isLive, notAnswerBlocks, pendingApproval } from '../agent/reducer.ts';
 import type { TranscriptState, TranscriptStep } from '../agent/reducer';
+import { askedNow } from '../agent/approvalList.ts';
+import type { OpenGroup } from '../agent/approvalList';
 import type { Line } from './speech';
 
 /** Work shorter than this is not mentioned. */
@@ -176,11 +178,13 @@ export interface Told {
   work: { kind: Kind; first: string; at: number } | null;
   /** The approval that was said last, and when. */
   asked: { id: string; at: number } | null;
+  /** The approvals that are asked as one list: the user is told of it once, whatever joins it. */
+  group: OpenGroup | null;
   /** Failures that were said. */
   failures: readonly string[];
 }
 
-export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, added: null, work: null, asked: null, failures: [] };
+export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, added: null, work: null, asked: null, group: null, failures: [] };
 
 /**
  * What to say now, when nothing else is being said. `random` (0 to 1) picks among lines that
@@ -190,12 +194,15 @@ export const NOTHING_TOLD: Told = { runId: null, acknowledged: -1, any: false, a
 export function narrate(before: Told, transcript: TranscriptState, now: number, random: () => number, moves = true): { told: Told; line: Line | null } {
   const same: Told = before.runId === transcript.runId ? before : { ...NOTHING_TOLD, runId: transcript.runId, acknowledged: before.acknowledged };
   const count = transcript.blocks.filter(block => block.kind === 'steer').length;
-  const told: Told = count === (same.added?.count ?? 0) ? same : { ...same, added: { count, at: now } };
+  const { group } = askedNow(same.group, transcript);
+  const added = count === (same.added?.count ?? 0) ? same.added : { count, at: now };
+  const told: Told = added === same.added && group === same.group ? same : { ...same, added, group };
   const nothing = { told, line: null };
   if (!isLive(transcript) || transcript.interrupting) return nothing;
 
-  const id = waitingFor(transcript);
-  if (id !== null) {
+  const waits = waitingFor(transcript);
+  if (waits !== null) {
+    const id = group?.ids.includes(waits) ? group.ids[0] : waits;
     if (told.asked?.id === id) return nothing;
     const asked = { id, at: now };
     // Still being answered, one after the other.

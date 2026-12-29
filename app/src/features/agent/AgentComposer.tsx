@@ -84,7 +84,7 @@ interface AgentComposerProps {
    */
   voice?: { supported: boolean; phase: Phase; toggle: () => void; mark?: React.ReactNode };
   /**
-   * Talking with Shodh without a press, where Ask runs it (`useConversation`): its button
+   * Talking with Shodh without a press (`ask/ConversationHost.tsx` runs it): its button
    * stands just before Send. `view`: what it is doing, shown above the text while it is on.
    */
   conversation?: { supported: boolean; on: boolean; toggle: () => void; view: React.ReactNode };
@@ -201,7 +201,9 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
 
   const effectivePlaceholder = running
     ? approvalPending
-      ? onApprove
+      ? conversation?.on
+        ? 'Approve or deny above…'
+        : onApprove
         ? `${shortcutText(sendShortcut(sendKey), IS_MAC_PLATFORM)} to approve · Esc to deny · or type to steer…`
         : 'Approve or deny above · Esc to deny…'
       : !canSteer && runningPlaceholder
@@ -337,7 +339,7 @@ export const AgentComposer = forwardRef<AgentComposerHandle, AgentComposerProps>
               onClick={conversation.toggle}
               aria-pressed={conversation.on}
               aria-label={converses}
-              title={converses}
+              title={conversation.on ? withShortcut(converses, 'interrupt', IS_MAC_PLATFORM) : converses}
               data-conversation=""
               data-testid={COMPOSER_TEST_IDS.converse}
               className={cn(

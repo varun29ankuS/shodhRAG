@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FileText, Mail, TriangleAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useConversationOn } from '../listen/conversing';
 import { formatNumber } from '../../i18n/format';
 import { tr } from '../../i18n/tr';
 import { APPROVAL_SETTLE_MS } from './approvalGuard';
@@ -93,6 +94,7 @@ export function EmailPrompt({
   plain?: boolean;
 }) {
   const noRef = useRef<HTMLButtonElement>(null);
+  const keys = !useConversationOn() && !plain;
   useEffect(() => {
     if (plain) return;
     const active = document.activeElement;
@@ -244,7 +246,7 @@ export function EmailPrompt({
           className={cn('inline-flex items-center gap-2 h-8 px-3 rounded-lg text-small font-medium text-shodh-text-secondary bg-shodh-raised-2 hover:bg-shodh-pressed hover:text-shodh-text transition-colors duration-micro', FOCUS_RING)}
         >
           {sends ? tr('ask.emailPrompt.noSend') : tr('ask.emailPrompt.noDraft')}
-          {!plain && <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>}
+          {keys && <kbd className="font-mono text-caption opacity-70">{tr('ask.emailPrompt.esc')}</kbd>}
         </button>
       </div>
       <div ref={endRef} aria-hidden="true" className="h-px -mt-2 shrink-0" />

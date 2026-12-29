@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { useConversationOn } from '../listen/conversing';
 import type { StepApproval } from './reducer';
 import { DiffView } from '../workspaces/DiffView';
 import { parseDiff } from '../workspaces/model';
@@ -129,6 +130,8 @@ interface ApprovalPromptProps {
 export function ApprovalPrompt({ approval, onDecide, compact = false, plain = false }: ApprovalPromptProps) {
   const promptRef = useRef<HTMLDivElement>(null);
   const approveRef = useRef<HTMLButtonElement>(null);
+  // The keys are the conversation's while one is on.
+  const keys = !useConversationOn() && !plain;
   const denyRef = useRef<HTMLButtonElement>(null);
   const pending = approval.decision === 'pending';
   const destructive = approval.tier === 'destructive';
@@ -295,7 +298,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false, plain = fa
           )}
         >
           Approve
-          {!destructive && !plain && <kbd className="font-mono text-caption opacity-80">Enter</kbd>}
+          {!destructive && keys && <kbd className="font-mono text-caption opacity-80">Enter</kbd>}
         </button>
         {allowance && !destructive && (
           <button
@@ -321,7 +324,7 @@ export function ApprovalPrompt({ approval, onDecide, compact = false, plain = fa
           )}
         >
           Deny
-          {!plain && <kbd className="font-mono text-caption opacity-70">Esc</kbd>}
+          {keys && <kbd className="font-mono text-caption opacity-70">Esc</kbd>}
         </button>
       </div>
       {allowance && allowanceNote && !destructive && (

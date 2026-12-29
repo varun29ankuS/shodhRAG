@@ -11,7 +11,7 @@ import { parseDockAction } from '../src/lib/dockProtocol.ts';
 import { source, withoutComments } from './moduleGraph.ts';
 
 /** A target that records every call, as `name(args)`. */
-function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean; takesSteer?: boolean } = {}) {
+function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & { listening?: boolean; conversing?: boolean; takesSteer?: boolean } = {}) {
   const calls: string[] = [];
   const target: DockTarget = {
     isStreaming: state.isStreaming ?? false,
@@ -31,6 +31,7 @@ function recording(state: Partial<Pick<DockTarget, 'isStreaming' | 'draft'>> & {
       toggle: () => calls.push('toggle()'),
       cancel: () => calls.push('drop()'),
     },
+    conversation: { on: state.conversing ?? false, toggle: () => calls.push('converse()'), interrupt: () => calls.push('interrupt()') },
     setOpen: open => calls.push(`setOpen(${open})`),
     openInAsk: () => calls.push('openInAsk()'),
     close: () => calls.push('close()'),
@@ -77,6 +78,20 @@ test('dictate on starts dictation once and dictate off stops it', () => {
   // Esc drops it, and is no "that was all".
   act({ kind: 'undictate' }, listening.target);
   assert.deepEqual(listening.calls, ['toggle()', 'drop()']);
+});
+
+test('a conversation is started, ended and interrupted once each', () => {
+  const off = recording();
+  act({ kind: 'converse', on: false }, off.target);
+  assert.deepEqual(off.calls, []);
+  act({ kind: 'converse', on: true }, off.target);
+  assert.deepEqual(off.calls, ['converse()']);
+  const on = recording({ conversing: true });
+  act({ kind: 'converse', on: true }, on.target);
+  assert.deepEqual(on.calls, [], 'a second press on the way does not end it');
+  act({ kind: 'interrupt' }, on.target);
+  act({ kind: 'converse', on: false }, on.target);
+  assert.deepEqual(on.calls, ['interrupt()', 'converse()']);
 });
 
 test('send steer cancel approve reach the session', () => {

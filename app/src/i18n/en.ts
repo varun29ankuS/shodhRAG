@@ -1304,6 +1304,7 @@ export const en = {
   "ask.listen.readyHint": "Press the microphone",
   "ask.listen.sending": "Sending… Esc stops",
   "ask.listen.talk": "Talk",
+  "ask.talk.end": "End",
   "ask.talk.ended": "Conversation ended",
   "ask.talk.listening": "Listening",
   "ask.talk.needsClick": "Needs your click",

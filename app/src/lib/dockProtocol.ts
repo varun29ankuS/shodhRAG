@@ -14,6 +14,8 @@ import type { WorkKind } from '../features/agent/composerRow';
 import type { AgentMode } from '../features/agent/agentModes';
 import { DOTS } from '../features/connection/connectionStatus.ts';
 import type { Dot } from '../features/connection/connectionStatus.ts';
+import { DOINGS } from '../features/listen/doing.ts';
+import type { Doing } from '../features/listen/doing.ts';
 import { PHASES } from '../features/listen/take.ts';
 import type { Phase } from '../features/listen/take.ts';
 import { SEND_KEYS } from './sendKey.ts';
@@ -54,6 +56,10 @@ export interface DockSnapshot {
   dictating: Phase;
   /** Main can dictate (it holds the microphone; the dock never does). */
   voiceSupported: boolean;
+  /** Main can hold a conversation. */
+  converses: boolean;
+  /** What the conversation in main is doing; null: there is none. Never how loud anybody is. */
+  conversation: Doing | null;
   /** An answer is being read aloud (main plays the sound). */
   speaking: boolean;
   /** It is being read aloud, also where nothing is heard for a moment: it can be made quiet. */
@@ -119,6 +125,10 @@ export type DockAction =
   | { kind: 'dictate'; on: boolean }
   /** Drop what is being dictated (Esc): words that are there stay, and are not sent. */
   | { kind: 'undictate' }
+  /** Hold a conversation, or end it. */
+  | { kind: 'converse'; on: boolean }
+  /** In a conversation: Shodh stops speaking and listens. */
+  | { kind: 'interrupt' }
   | { kind: 'open'; open: boolean }
   | { kind: 'openInAsk' }
   | { kind: 'close' }
@@ -163,6 +173,8 @@ const ACTION_FIELDS: Record<Kind, Record<string, Field>> = {
   draft: { text: { type: 'string' } },
   dictate: { on: { type: 'boolean' } },
   undictate: {},
+  converse: { on: { type: 'boolean' } },
+  interrupt: {},
   open: { open: { type: 'boolean' } },
   openInAsk: {},
   close: {},
@@ -325,6 +337,8 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     && typeof s.draft === 'string'
     && PHASES.includes(s.dictating as Phase)
     && typeof s.voiceSupported === 'boolean'
+    && typeof s.converses === 'boolean'
+    && (s.conversation === null || DOINGS.includes(s.conversation as Doing))
     && typeof s.speaking === 'boolean'
     && typeof s.saying === 'boolean'
     && typeof s.open === 'boolean'
@@ -352,6 +366,8 @@ export function parseDockSnapshot(value: unknown): DockSnapshot | null {
     draft: s.draft as string,
     dictating: s.dictating as Phase,
     voiceSupported: s.voiceSupported as boolean,
+    converses: s.converses as boolean,
+    conversation: s.conversation as Doing | null,
     speaking: s.speaking as boolean,
     saying: s.saying as boolean,
     open: s.open as boolean,
@@ -383,6 +399,8 @@ export interface SnapshotInput {
   draft: string;
   dictating: Phase;
   voiceSupported: boolean;
+  converses: boolean;
+  conversation: Doing | null;
   speaking: boolean;
   saying: boolean;
   open: boolean;
@@ -482,6 +500,8 @@ export function snapshotOf(input: SnapshotInput, relay = true): DockSnapshot {
     draft: relay && input.draft.length > MAX_DRAFT_CHARS ? input.draft.slice(0, MAX_DRAFT_CHARS) : input.draft,
     dictating: input.dictating,
     voiceSupported: input.voiceSupported,
+    converses: input.converses,
+    conversation: input.conversation,
     speaking: input.speaking,
     saying: input.saying,
     open: input.open,

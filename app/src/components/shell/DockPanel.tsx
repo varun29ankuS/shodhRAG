@@ -9,6 +9,7 @@ import { AgentComposer } from '../../features/agent/AgentComposer';
 import type { AgentComposerHandle } from '../../features/agent/AgentComposer';
 import { passageHits } from '../../features/agent/citations';
 import { currentStep, isLive, pendingApproval } from '../../features/agent/reducer';
+import { ConversationRow } from '../../features/listen/ConversationRow';
 import { StatusLine } from '../../features/agent/StatusLine';
 import { ModePicker } from '../../features/agent/ModePicker';
 import { ApprovalPrompt } from '../../features/agent/ApprovalPrompt';
@@ -190,7 +191,7 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
   const onPanelKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
     if (e.key !== 'Escape') return;
     e.preventDefault();
-    // The microphone first, and nothing else with the same key.
+    // The microphone first, and nothing else with the same key. A conversation's is taken before (`useConversationKeys`).
     if (snapshot.dictating !== 'idle') {
       onAction({ kind: 'undictate' });
       return;
@@ -237,6 +238,20 @@ export function DockPanel({ model, onExpandAsk, fixed, view = '', shodh, pillRef
       voice={snapshot.voiceSupported
         ? { supported: true, phase: snapshot.dictating, toggle: () => onAction({ kind: 'dictate', on: snapshot.dictating === 'idle' }) }
         : undefined}
+      conversation={{
+        supported: snapshot.converses,
+        on: snapshot.conversation !== null,
+        toggle: () => onAction({ kind: 'converse', on: snapshot.conversation === null }),
+        // Minimised, the chat is there and unseen: the title bar shows it then.
+        view: snapshot.open && snapshot.conversation && (
+          <ConversationRow
+            doing={snapshot.conversation}
+            compact
+            // In a window of its own it neither hears nor speaks: main does.
+            remote={fixed ? undefined : { interrupt: () => onAction({ kind: 'interrupt' }), end: () => onAction({ kind: 'converse', on: false }) }}
+          />
+        ),
+      }}
       talking={{ on: snapshot.saying, stop: () => onAction({ kind: 'quiet' }), esc: snapshot.speaking || !live }}
       modeControl={(
         <ModePicker

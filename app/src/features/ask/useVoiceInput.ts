@@ -6,7 +6,7 @@ import { tr } from '../../i18n/tr';
 import { typingActivity } from '../../lib/navigationGate';
 import { answerAloud, openVoiceSettings } from '../voice/voice';
 import { goByThemselves, joined, keyInTake } from '../listen/box';
-import { endConversation } from '../listen/conversing';
+import { endConversation, offerConversation } from '../listen/conversing';
 import { CAN_LISTEN, takes, useTake } from '../listen/listen';
 import type { Listener, Phase, Trouble } from '../listen/take';
 
@@ -97,6 +97,7 @@ export function useVoiceInput(box: VoiceBox): VoiceInput {
     written.current = null;
     asked.current = false;
     endConversation();
+    offerConversation(false);
     takes.begin(listener);
   }, [listener]);
   const finish = useCallback(() => {

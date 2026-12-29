@@ -1,9 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import { tr } from '../../i18n/tr';
 import { cn } from '../../lib/utils';
+import { IS_MAC_PLATFORM, withShortcut } from '../../lib/shortcuts';
 import { voiceSound } from '../voice/voice';
 import { conversationTalk } from './conversing';
-import type { Doing } from './conversing';
+import type { ConversationActs } from './ConversationRow';
+import type { Doing } from './doing';
 import { loudness } from './sound';
 
 const BARS = 21;
@@ -30,8 +32,10 @@ const shape = (bar: number) => Math.cos((Math.PI * (bar - MIDDLE)) / (BARS + 3))
  * What the conversation is doing: the user's loudness from the middle outwards, a slow swell
  * while Shodh thinks, its voice while it speaks, and flat where it needs a click. The bars are
  * moved by hand, by their transform alone; with reduced motion each state stands still.
+ * `hears`: the microphone and the voice are this window's; elsewhere the bars move by the state
+ * alone. `chip`: by itself, and not in a message box.
  */
-export default function ConversationWave({ doing, compact }: { doing: Doing; compact: boolean }) {
+export default function ConversationWave({ doing, compact, acts, hears, chip = false }: { doing: Doing; compact: boolean; acts: ConversationActs; hears: boolean; chip?: boolean }) {
   const bars = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -59,7 +63,7 @@ export default function ConversationWave({ doing, compact }: { doing: Doing; com
 
     // The latest first; the middle bar is now.
     const heard = Array.from({ length: MIDDLE + 1 }, () => 0);
-    const deafen = doing === 'listening' ? conversationTalk()?.onLevel(level => {
+    const deafen = hears && doing === 'listening' ? conversationTalk()?.onLevel(level => {
       heard.unshift(level);
       heard.length = MIDDLE + 1;
     }) : undefined;
@@ -72,10 +76,10 @@ export default function ConversationWave({ doing, compact }: { doing: Doing; com
       last = at;
       const share = 1 - SETTLES ** passed;
       const t = at / 1000;
-      if (doing === 'speaking') loud += ((voiceSound(voice) ? loudness(voice) : 0) - loud) * share;
+      if (doing === 'speaking') loud += ((!hears ? 0.6 : voiceSound(voice) ? loudness(voice) : 0) - loud) * share;
       for (let bar = 0; bar < BARS; bar += 1) {
         const away = Math.abs(bar - MIDDLE);
-        const goal = doing === 'listening' ? heard[away] * (1 - 0.05 * away)
+        const goal = doing === 'listening' ? hears ? heard[away] * (1 - 0.05 * away) : 0.22 * (0.5 + 0.5 * Math.sin(t * 3 - away * 0.6)) * shape(bar)
           : doing === 'thinking' ? 0.3 * (0.5 + 0.5 * Math.sin(t * 2.2 - bar * 0.45)) * shape(bar)
             : loud * shape(bar) * (0.62 + 0.38 * Math.sin(t * 9 + bar * 1.7) * Math.cos(t * 5.3 - bar * 0.9));
         draw(bar, now[bar] + (STILL + (1 - STILL) * goal - now[bar]) * share);
@@ -94,15 +98,16 @@ export default function ConversationWave({ doing, compact }: { doing: Doing; com
       cancelAnimationFrame(frame);
       deafen?.();
     };
-  }, [doing]);
+  }, [doing, hears]);
 
   const speaking = doing === 'speaking';
   const label = tr('ask.talk.stopSpeaking');
+  const ends = withShortcut(tr('ask.talk.stop'), 'interrupt', IS_MAC_PLATFORM);
   return (
-    <div data-conversation="" data-testid="conversation-wave" data-doing={doing} className={cn('flex items-center gap-2.5 min-w-0', compact ? 'px-2 pt-2' : 'px-3 pt-3')}>
+    <div data-conversation="" data-testid="conversation-wave" data-doing={doing} className={cn('flex items-center gap-2.5 min-w-0', chip ? 'ps-1.5 pe-1 h-9' : compact ? 'px-2 pt-2' : 'px-3 pt-3')}>
       <button
         type="button"
-        onClick={() => conversationTalk()?.interrupt()}
+        onClick={acts.interrupt}
         disabled={!speaking}
         aria-label={label}
         title={speaking ? label : undefined}
@@ -116,7 +121,21 @@ export default function ConversationWave({ doing, compact }: { doing: Doing; com
           {Array.from({ length: BARS }, (_, i) => <span key={i} style={{ transform: `scaleY(${STILL})` }} />)}
         </span>
       </button>
-      <p role="status" className={cn('m-0 shrink-0 whitespace-nowrap text-caption', doing === 'waits' ? 'font-semibold text-shodh-text' : 'text-shodh-text-muted')}>{WORDS[doing]()}</p>
+      <p role="status" className={cn('m-0 min-w-0 truncate text-caption', doing === 'waits' ? 'font-semibold text-shodh-text' : 'text-shodh-text-muted')}>{WORDS[doing]()}</p>
+      <button
+        type="button"
+        onClick={acts.end}
+        aria-label={ends}
+        title={ends}
+        data-testid="conversation-end"
+        className={cn(
+          'ms-auto shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full whitespace-nowrap text-caption font-semibold bg-shodh-accent-soft text-shodh-accent-text hover:bg-shodh-raised transition-colors duration-micro',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        )}
+      >
+        {tr('ask.talk.end')}
+        <kbd aria-hidden="true" className="font-mono font-normal opacity-80">{tr('ask.emailPrompt.esc')}</kbd>
+      </button>
     </div>
   );
 }

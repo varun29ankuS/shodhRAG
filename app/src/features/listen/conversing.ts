@@ -1,11 +1,12 @@
 /**
- * The conversation there is, for those who must know of it: the voice, the message box and
- * whatever ends it. What runs it is loaded when the user starts one (`conversation.ts`).
+ * The conversation there is, for those who must know of it: the voice, the message boxes, the
+ * bubble and whatever ends it. `ask/ConversationHost.tsx` runs it, over every page, and is
+ * loaded when the user starts one.
  */
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useLayoutEffect, useSyncExternalStore } from 'react';
+import type { Doing } from './doing';
 
-/** `waits`: words are in the box, or a question is on screen, and it takes the user's click. */
-export type Doing = 'opening' | 'listening' | 'thinking' | 'speaking' | 'waits';
+export type { Doing };
 
 export interface Talk {
   end: () => void;
@@ -27,12 +28,20 @@ export interface Place {
 let doing: Doing | null = null;
 let talk: Talk | null = null;
 let place: Place | null = null;
+/** What listens, or what speaks, is missing, and the user asked for it. */
+let offers = false;
+/** Shodh's bubble asks something that takes a yes. */
+let asksInBubble = false;
 const listeners = new Set<() => void>();
+
+function changed(): void {
+  for (const listener of [...listeners]) listener();
+}
 
 function show(next: Doing | null): void {
   if (next === doing) return;
   doing = next;
-  for (const listener of [...listeners]) listener();
+  changed();
 }
 
 /** A new conversation, in place of the one before. */
@@ -63,15 +72,66 @@ export function endConversation(): void {
   else place?.show(null);
 }
 
+/** The button, in Ask and in the floating chat: start one, or end it. */
+export function toggleConversation(): void {
+  offerConversation(false);
+  if (place) endConversation();
+  else openConversation();
+}
+
 export const conversationTalk = (): Talk | null => talk;
+/** The conversation that was started, for who runs it. */
+export const openPlace = (): Place | null => place;
+export const isConversing = (): boolean => place !== null;
+
+export function offerConversation(on: boolean): void {
+  if (offers === on) return;
+  offers = on;
+  changed();
+}
+
+export function bubbleAsks(on: boolean): void {
+  if (asksInBubble === on) return;
+  asksInBubble = on;
+  changed();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** Where the wave shows, for all to see. */
+let waves = 0;
+
+/** From a place that shows the conversation, while `shown`. */
+export function useShowsConversation(shown: boolean): void {
+  useLayoutEffect(() => {
+    if (!shown) return undefined;
+    waves += 1;
+    changed();
+    return () => {
+      waves -= 1;
+      changed();
+    };
+  }, [shown]);
+}
+
+export const useConversationShown = (): boolean => useSyncExternalStore(subscribe, () => waves > 0);
 
 /** What the conversation is doing, or null when there is none. */
-export function useConversing(): Doing | null {
-  return useSyncExternalStore(
-    listener => {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    () => doing,
-  );
+export const useConversing = (): Doing | null => useSyncExternalStore(subscribe, () => doing);
+export const useConversationOffer = (): boolean => useSyncExternalStore(subscribe, () => offers && doing === null);
+export const useBubbleAsks = (): boolean => useSyncExternalStore(subscribe, () => asksInBubble);
+
+/** In the floating chat's own webview: whether main holds a conversation. Null elsewhere. */
+export const RemoteConversation = createContext<boolean | null>(null);
+
+/**
+ * Whether a conversation is on. Esc ends it then, and an approval takes a press on its button:
+ * no key is named for either anywhere else.
+ */
+export function useConversationOn(): boolean {
+  const here = useConversing() !== null;
+  return useContext(RemoteConversation) ?? here;
 }

@@ -13,6 +13,7 @@ import type { Manner, createWalker } from '../../lib/walk/walker';
 import { assistantState } from '../agent/assistantState';
 import { approvalGuard } from '../agent/approvalGuard';
 import type { AttachedContext } from '../ask/imageAttachments';
+import { useAsBoxOnScreen } from '../ask/boxOnScreen';
 import { useVoiceInput } from '../ask/useVoiceInput';
 import { onApprovalAnswered } from '../inbox/approvalBus';
 import { openLink } from '../inbox/openLink';
@@ -20,6 +21,7 @@ import type { LinkHost } from '../inbox/openLink';
 import { takesYes } from '../inbox/model';
 import type { InboxItem } from '../inbox/model';
 import { useInbox } from '../inbox/useInbox';
+import { bubbleAsks, isConversing } from '../listen/conversing';
 import { CAN_LISTEN, listeningStatus, refreshListeningStatus } from '../listen/listen';
 import { useHoldSpace } from '../listen/useHoldSpace';
 import { waitsTogether } from '../agent/approvalList';
@@ -440,16 +442,25 @@ export function BesideHost(props: BesideHostProps) {
   const answering = answeringOf(now);
   const blocked = dock.blockedReason !== null || (snapshot.isStreaming && snapshot.transcript?.status !== 'running');
   const item = now.subject?.kind === 'visit' ? now.subject.visit.item : null;
+  const itemAsks = item !== null && !now.talking && takesYes(item);
+  // Nor does a conversation answer it.
+  const asksHere = itemAsks && now.phase === 'open';
+  useEffect(() => {
+    bubbleAsks(asksHere);
+    return () => bubbleAsks(false);
+  }, [asksHere]);
   const voice = useVoiceInput({
     text: snapshot.draft,
     setText: text => dock.onAction({ kind: 'draft', text }),
     chat: snapshot.conversationId,
     blocked,
-    asks: (snapshot.transcript !== null && pendingApproval(snapshot.transcript) !== null) || (item !== null && !now.talking && takesYes(item)),
+    asks: (snapshot.transcript !== null && pendingApproval(snapshot.transcript) !== null) || itemAsks,
     send: () => say(answering),
     offer: 'here',
   });
   talks.current = voice.phase !== 'idle';
+  // What is said in a conversation answers the bubble too, and is answered in it.
+  useAsBoxOnScreen(now.phase === 'open' && snapshot.conversation !== null, dock.blockedReason !== null, () => say(answering));
 
   // It listens only with its bubble open.
   const { cancel } = voice;
@@ -463,7 +474,7 @@ export function BesideHost(props: BesideHostProps) {
     if (CAN_LISTEN) refreshListeningStatus().catch(error => console.error('What listens was not read:', error));
   }, []);
   useHoldSpace({
-    ready: () => CAN_LISTEN && props.onTalk !== null && !chatOpen && listeningStatus()?.installed === true && !busyNow(),
+    ready: () => CAN_LISTEN && !isConversing() && props.onTalk !== null && !chatOpen && listeningStatus()?.installed === true && !busyNow(),
     begin: () => {
       if (now.phase === 'open') dispatch({ type: 'taken' });
       else props.onTalk?.();

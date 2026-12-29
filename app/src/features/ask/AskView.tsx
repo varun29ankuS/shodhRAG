@@ -44,7 +44,10 @@ import type { SideSummaryRef } from '../focus/summary';
 import { UserText } from './UserText';
 import { useChatSession } from './ChatSessionContext';
 import { useDraft } from './useDraft';
-import { useConversation } from './useConversation';
+import { useAsBoxOnScreen } from './boxOnScreen';
+import { offerConversation, toggleConversation, useConversationOffer, useConversing } from '../listen/conversing';
+import { ConversationRow } from '../listen/ConversationRow';
+import { CAN_LISTEN } from '../listen/listen';
 import { useVoiceInput } from './useVoiceInput';
 import { LevelMark } from '../listen/LevelMark';
 import { SpeakButton } from '../voice/SpeakButton';
@@ -127,7 +130,6 @@ const ConversationFind = lazy(() => import('./ConversationFind').then(m => ({ de
 const TodayBlock = lazy(() => import('./TodayBlock').then(m => ({ default: m.TodayBlock })));
 // A cited source's document, and its viewers, load when one is first opened.
 const ListenOffer = lazy(() => import('../listen/ListenOffer'));
-const ConversationWave = lazy(() => import('../listen/ConversationWave'));
 const SourcePreview = lazy(() => import('./SourcePreview').then(m => ({ default: m.SourcePreview })));
 const EnhancedArtifactPanel = lazy(() => import('../../components/EnhancedArtifactPanel').then(m => ({ default: m.EnhancedArtifactPanel })));
 
@@ -1207,16 +1209,10 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
     send: isStreaming ? submitSteer : submit,
     offer: 'here',
   });
-  const conversation = useConversation({
-    text: draft,
-    setText: setDraft,
-    chat: session.activeConversationId,
-    blocked: blockedReason !== null,
-    starting: isStreaming && liveTranscript?.status !== 'running',
-    asks: waitingStepId !== null,
-    busy: isStreaming,
-    send: isStreaming ? submitSteer : submit,
-  });
+  // A conversation (`ConversationHost`) sends as this box does while it is on screen.
+  const conversing = useConversing();
+  const offersConversation = useConversationOffer();
+  useAsBoxOnScreen(true, blockedReason !== null, isStreaming ? submitSteer : submit);
 
   const approveWaiting = useCallback(() => {
     if (waitingStepId) approve(waitingStepId, true);
@@ -1428,14 +1424,14 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
   const composer = (autoFocus: boolean) => (
     <SnippetDropZone onInsert={insertContext}>
       <ControlBar />
-      {(voice.offers || conversation.offers) && (
+      {(voice.offers || offersConversation) && (
         <Suspense fallback={null}>
           <div className="mb-2">
             <ListenOffer
               conversation={!voice.offers}
               onClose={() => {
                 voice.closeOffer();
-                conversation.closeOffer();
+                offerConversation(false);
               }}
             />
           </div>
@@ -1473,15 +1469,13 @@ export function AskView({ sources, searched, llmStatus, onNavigate, onAddFolder,
         ) : <MailNotice conversationId={conversationId} />}
         voice={{ supported: voice.supported, phase: voice.phase, toggle: voice.toggle, mark: <LevelMark /> }}
         conversation={{
-          supported: conversation.supported,
-          on: conversation.doing !== null,
+          supported: CAN_LISTEN,
+          on: conversing !== null,
           toggle: () => {
             voice.closeOffer();
-            conversation.toggle();
+            toggleConversation();
           },
-          view: conversation.doing && (
-            <Suspense fallback={<div className="h-11" />}><ConversationWave doing={conversation.doing} compact={false} /></Suspense>
-          ),
+          view: conversing && <ConversationRow doing={conversing} compact={false} />,
         }}
         talking={{ on: sayingKey !== null, stop: speech.quiet, esc: saying === 'speaking' || !isStreaming }}
         modeControl={(

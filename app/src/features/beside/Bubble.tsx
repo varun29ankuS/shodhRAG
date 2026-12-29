@@ -9,6 +9,7 @@ import type { Inbox } from '../inbox/useInbox';
 import { PRIMARY_LABEL, SECONDARY_LABEL } from '../inbox/labels';
 import { actionsFor } from '../inbox/model';
 import ListenOffer from '../listen/ListenOffer';
+import { ConversationRow } from '../listen/ConversationRow';
 import { takeWords } from '../listen/takeWords';
 import { StopTalking } from '../voice/StopTalking';
 import type { Course } from './course';
@@ -187,6 +188,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
       <div className="flex flex-col gap-1.5 border-t border-shodh-border-subtle pt-2.5">
         {dock.setupCard}
         {dock.composerExtras}
+        {snapshot.conversation && <ConversationRow doing={snapshot.conversation} compact shown={open} />}
         {voice.offers && <ListenOffer onClose={voice.closeOffer} />}
         {dock.blockedReason && <p className="m-0 text-caption text-shodh-text-muted">{dock.blockedReason}</p>}
         {(dock.wrapComposer ?? (box => box))(
@@ -205,7 +207,7 @@ export function Bubble({ course, standing, inbox, dock, boxRef, blocked, voice, 
         )}
         <div className="flex items-center justify-between gap-2">
           <p role="status" className="m-0 min-w-0 truncate text-caption text-shodh-text-muted empty:hidden">{heard}</p>
-          {heard === null && snapshot.saying && <StopTalking stop={hush} esc />}
+          {heard === null && snapshot.conversation === null && snapshot.saying && <StopTalking stop={hush} esc />}
           <button type="button" onClick={onOpenChat} className={cn('ms-auto shrink-0 h-6 px-1.5 rounded text-caption text-shodh-text-muted hover:text-shodh-text', FOCUS_RING)}>
             {tr('shell.beside.openChat')}
           </button>
